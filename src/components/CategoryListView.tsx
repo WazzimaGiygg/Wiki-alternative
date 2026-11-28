@@ -1,50 +1,99 @@
 /**
  * @file CategoryListView.tsx
- * @description Exibe a listagem de páginas e artigos categorizados sob uma categoria específica do WikiWorldWeb.
+ * @description Exibe a listagem alfabética automática de todas as páginas e artigos vinculados a uma categoria no WikiWorldWeb.
  */
 
-import React, { useState, useEffect } from 'react';
-import { Tag, BookOpen, Clock, ArrowLeft, Layers, Search, RefreshCw } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Tag, BookOpen, Clock, ArrowLeft, Search, RefreshCw, FilePlus2, FolderOpen } from 'lucide-react';
 import { PageService } from '../services/PageService';
-import { Page } from '../types';
+import { Page, WikiArticle } from '../types';
 import { useLanguage } from '../context/LanguageContext';
+import {
+  findCategoryArticle,
+  getPagesInCategory,
+  groupCategoryMembersAlphabetically,
+  ResolvedCategoryMember,
+} from '../utils/categoryResolver';
 
 interface CategoryListViewProps {
   categoryName: string;
+  allArticles?: WikiArticle[];
   onNavigateToArticle: (pageIdOrTitle: string) => void;
+  onNavigateToArticleById?: (articleId: string) => void;
+  onCreateCategoryPage?: (categoryName: string) => void;
   onBack?: () => void;
 }
 
 export const CategoryListView: React.FC<CategoryListViewProps> = ({
   categoryName,
+  allArticles = [],
   onNavigateToArticle,
+  onNavigateToArticleById,
+  onCreateCategoryPage,
   onBack,
 }) => {
   const { currentLanguage, isUniversalTranslationActive, translateText } = useLanguage();
-  const [pages, setPages] = useState<Page[]>([]);
+  const [servicePages, setServicePages] = useState<Page[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchFilter, setSearchFilter] = useState('');
 
   useEffect(() => {
-    loadCategoryPages();
+    let cancelled = false;
+    setLoading(true);
+    PageService.getAllPages()
+      .then((results) => {
+        if (!cancelled && Array.isArray(results)) {
+          setServicePages(results);
+        }
+      })
+      .catch((err) => {
+        console.error('Erro ao carregar páginas da categoria:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [categoryName]);
 
-  const loadCategoryPages = async () => {
-    setLoading(true);
-    try {
-      const results = await PageService.getPagesByCategory(categoryName);
-      setPages(results);
-    } catch (err) {
-      console.error('Erro ao carregar páginas da categoria:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const safePages = Array.isArray(pages) ? pages : [];
-  const filteredPages = safePages.filter((p) =>
-    p?.title?.toLowerCase().includes(searchFilter.toLowerCase())
+  const existingCategoryArticle = useMemo(
+    () => findCategoryArticle(categoryName, allArticles),
+    [categoryName, allArticles]
   );
+
+  const members = useMemo(
+    () =>
+      getPagesInCategory(categoryName, {
+        articles: allArticles,
+        pages: servicePages,
+        excludeArticleId: existingCategoryArticle?.id,
+      }),
+    [categoryName, allArticles, servicePages, existingCategoryArticle?.id]
+  );
+
+  const filteredMembers = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    if (!q) return members;
+    return members.filter((m) => m.title.toLowerCase().includes(q));
+  }, [members, searchFilter]);
+
+  const groupedMembers = useMemo(
+    () => groupCategoryMembersAlphabetically(filteredMembers),
+    [filteredMembers]
+  );
+
+  const handleOpenMember = (member: ResolvedCategoryMember) => {
+    if (member.kind === 'article' && member.article) {
+      if (onNavigateToArticleById) {
+        onNavigateToArticleById(member.article.id);
+      } else {
+        onNavigateToArticle(member.article.titulo);
+      }
+      return;
+    }
+    onNavigateToArticle(member.title);
+  };
 
   return (
     <div className="max-w-5xl mx-auto p-4 sm:p-6 lg:p-8 font-sans space-y-6">
@@ -55,7 +104,7 @@ export const CategoryListView: React.FC<CategoryListViewProps> = ({
             <button
               type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 mb-1"
+              className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 mb-1 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Voltar</span>
@@ -70,15 +119,46 @@ export const CategoryListView: React.FC<CategoryListViewProps> = ({
                 Categoria: {isUniversalTranslationActive ? translateText(categoryName, currentLanguage.code) : categoryName}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Páginas e artigos classificados sob este tópico na enciclopédia
+                Páginas e artigos com a tag ou link desta categoria, em ordem alfabética automática
               </p>
             </div>
           </div>
         </div>
 
-        <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 self-start sm:self-auto">
-          {pages.length} {pages.length === 1 ? 'página' : 'páginas'}
-        </span>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300">
+            {members.length} {members.length === 1 ? 'página' : 'páginas'} (A–Z)
+          </span>
+
+          {existingCategoryArticle ? (
+            <button
+              type="button"
+              onClick={() => handleOpenMember({
+                id: existingCategoryArticle.id,
+                title: existingCategoryArticle.titulo,
+                sortKey: existingCategoryArticle.titulo,
+                kind: 'article',
+                matchReasons: [],
+                article: existingCategoryArticle,
+              })}
+              className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white inline-flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>Abrir página da categoria</span>
+            </button>
+          ) : (
+            onCreateCategoryPage && (
+              <button
+                type="button"
+                onClick={() => onCreateCategoryPage(categoryName)}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white inline-flex items-center gap-1.5 shadow-xs cursor-pointer transition"
+              >
+                <FilePlus2 className="w-3.5 h-3.5" />
+                <span>Criar página Categoria:{categoryName}</span>
+              </button>
+            )
+          )}
+        </div>
       </div>
 
       {/* Busca rápida */}
@@ -93,51 +173,69 @@ export const CategoryListView: React.FC<CategoryListViewProps> = ({
         />
       </div>
 
-      {/* Lista */}
-      {loading ? (
+      {/* Lista alfabética agrupada */}
+      {loading && members.length === 0 ? (
         <div className="p-12 text-center text-slate-500 space-y-3">
           <RefreshCw className="w-6 h-6 animate-spin mx-auto text-emerald-600" />
           <p className="text-xs font-medium">Carregando artigos da categoria...</p>
         </div>
-      ) : filteredPages.length === 0 ? (
+      ) : groupedMembers.length === 0 ? (
         <div className="p-10 text-center bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
           <BookOpen className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
           <h3 className="text-sm font-bold text-slate-700 dark:text-slate-300">
             Nenhuma página encontrada nesta categoria
           </h3>
-          <p className="text-xs text-slate-500 max-w-sm mx-auto">
-            Você pode adicionar a categoria <code>[[Categoria:{categoryName}]]</code> ao editar qualquer artigo existente.
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            Adicione <code>[[Categoria:{categoryName}]]</code> ou um link{' '}
+            <code>[[:Categoria:{categoryName}]]</code> ao editar qualquer artigo para citá-lo aqui automaticamente.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          {filteredPages.map((page) => (
-            <div
-              key={page.id}
-              onClick={() => onNavigateToArticle(page.id)}
-              className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl hover:border-emerald-500/50 hover:shadow-xs transition-all cursor-pointer group flex flex-col justify-between space-y-3"
-            >
-              <div>
-                <div className="flex items-center gap-1.5 mb-1 text-[10px] font-mono font-bold uppercase text-slate-400">
-                  <span>{page.namespace}</span>
-                  {page.version && <span>• v{page.version}</span>}
-                </div>
-                <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
-                  {isUniversalTranslationActive ? translateText(page.title, currentLanguage.code) : page.title}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1">
-                  {page.content.replace(/\[\[.*?\]\]/g, '').replace(/[#*='_]/g, '').trim()}
-                </p>
+        <div className="space-y-6">
+          {groupedMembers.map((group) => (
+            <div key={group.letter} className="space-y-2.5">
+              <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-1">
+                <span className="text-sm font-bold font-mono text-emerald-700 dark:text-emerald-400">
+                  {group.letter}
+                </span>
+                <span className="text-[11px] text-slate-400 font-mono">
+                  ({group.items.length})
+                </span>
               </div>
 
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-400">
-                <div className="flex items-center gap-1">
-                  <Clock className="w-3 h-3" />
-                  <span>{new Date(page.updatedAt).toLocaleDateString('pt-BR')}</span>
-                </div>
-                <span className="font-semibold text-emerald-600 dark:text-emerald-400 group-hover:underline">
-                  Ler artigo →
-                </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {group.items.map((member) => (
+                  <div
+                    key={`${member.kind}-${member.id}`}
+                    onClick={() => handleOpenMember(member)}
+                    className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl hover:border-emerald-500/50 hover:shadow-xs transition-all cursor-pointer group flex flex-col justify-between space-y-3"
+                  >
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors break-words">
+                        {isUniversalTranslationActive ? translateText(member.title, currentLanguage.code) : member.title}
+                      </h3>
+                      {member.summary && (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 mt-1">
+                          {member.summary}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/60 text-[10px] text-slate-400">
+                      <div className="flex items-center gap-1">
+                        <Clock className="w-3 h-3" />
+                        <span>
+                          {member.updatedAt
+                            ? new Date(member.updatedAt).toLocaleDateString('pt-BR')
+                            : 'Enciclopédia'}
+                        </span>
+                      </div>
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400 group-hover:underline">
+                        Ler artigo →
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           ))}

@@ -230,9 +230,9 @@ export function parseWikitext(
     }
   });
 
-  // 1. Extract Categories: [[Categoria:Nome]] or [[Category:Name]]
+  // 1. Extract Categories: [[Categoria:Nome]] or [[Category:Name]] (supporting optional |sortKey)
   text = text.replace(/\[\[(?:Categoria|Category):(.*?)\]\]/gi, (_m, cat) => {
-    const cleanCat = cat.trim();
+    const cleanCat = cat.split('|')[0].trim();
     if (cleanCat && !categories.includes(cleanCat)) {
       categories.push(cleanCat);
     }
@@ -917,10 +917,15 @@ export function formatInline(text: string, inlineMap?: Map<string, string>): str
     '<code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-blue-700 dark:text-blue-300 font-mono text-xs border border-slate-200 dark:border-slate-700 font-semibold">$1</code>'
   );
 
-  // Internal Wiki Links: [[Destino|Texto]] or [[Destino]]
+  // Internal Wiki Links: [[Destino|Texto]] or [[Destino]] (also [[:Categoria:Nome]] inline links)
   res = res.replace(/\[\[(.*?)(?:\|(.*?))?\]\]/g, (_m, target, title) => {
-    const cleanTarget = target.trim();
-    if (cleanTarget.toLowerCase().startsWith('categoria:') || cleanTarget.toLowerCase().startsWith('category:')) {
+    const rawTarget = target.trim();
+    const hasLeadingColon = rawTarget.startsWith(':');
+    const cleanTarget = rawTarget.replace(/^:\s*/, '').trim();
+    if (
+      !hasLeadingColon &&
+      (cleanTarget.toLowerCase().startsWith('categoria:') || cleanTarget.toLowerCase().startsWith('category:'))
+    ) {
       return '';
     }
     const label = title ? title.trim() : cleanTarget;

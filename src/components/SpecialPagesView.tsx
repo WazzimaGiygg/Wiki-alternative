@@ -53,6 +53,11 @@ import {
 import { WikiArticle, WikiPage, WatchlistItem, UserProfile } from '../types';
 import { StorageService } from '../services/storageService';
 import { buildUidPermalink } from '../utils/urlRouter';
+import {
+  extractAllCategoriesFromArticle,
+  isCategoryPageTitle,
+  normalizeCategoryKey,
+} from '../utils/categoryResolver';
 import { PdfExportModal } from './PdfExportModal';
 import { StandardUidDictionaryModal } from './StandardUidDictionaryModal';
 const WikiStatisticsPanel = React.lazy(() =>
@@ -94,6 +99,7 @@ interface SpecialPagesViewProps {
   onNavigateToNews?: () => void;
   onNavigateToAntiplagio?: () => void;
   onNavigateToAboutWikiWorldWeb?: (tab?: any) => void;
+  onNavigateToCategory?: (categoryName: string) => void;
   initialTab?: 'all' | 'orphans' | 'watchlist' | 'stats' | 'stubs' | 'categories';
 }
 
@@ -132,6 +138,7 @@ export const SpecialPagesView: React.FC<SpecialPagesViewProps> = ({
   onNavigateToNews,
   onNavigateToAntiplagio,
   onNavigateToAboutWikiWorldWeb,
+  onNavigateToCategory,
   initialTab = 'all',
 }) => {
   const [activeTab, setActiveTab] = useState<'all' | 'orphans' | 'watchlist' | 'stats' | 'stubs' | 'categories'>(
@@ -173,17 +180,36 @@ export const SpecialPagesView: React.FC<SpecialPagesViewProps> = ({
     );
   }, [safeArticles]);
 
-  // Categories aggregation
+  // Categories aggregation (combines article.categoria, article.tags, and [[Categoria:...]] sorted alphabetically)
   const categoryMap = useMemo(() => {
-    const map = new Map<string, WikiArticle[]>();
+    const grouped = new Map<string, { displayName: string; articles: WikiArticle[] }>();
     safeArticles.forEach((art) => {
-      if (!art) return;
-      const cat = art.categoria || 'Geral';
-      const list = map.get(cat) || [];
-      list.push(art);
-      map.set(cat, list);
+      if (!art || isCategoryPageTitle(art.titulo)) return;
+      const cats = extractAllCategoriesFromArticle(art);
+      const effectiveCats = cats.length > 0 ? cats : ['Geral'];
+      effectiveCats.forEach((cat) => {
+        const key = normalizeCategoryKey(cat) || 'geral';
+        const existing = grouped.get(key);
+        if (existing) {
+          if (!existing.articles.some((a) => a.id === art.id)) {
+            existing.articles.push(art);
+          }
+        } else {
+          grouped.set(key, { displayName: cat, articles: [art] });
+        }
+      });
     });
-    return map;
+
+    const sortedEntries = Array.from(grouped.values())
+      .map(({ displayName, articles: list }) => [
+        displayName,
+        [...list].sort((a, b) =>
+          (a.titulo || '').localeCompare(b.titulo || '', 'pt-BR', { sensitivity: 'base', numeric: true })
+        ),
+      ] as [string, WikiArticle[]])
+      .sort(([a], [b]) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base', numeric: true }));
+
+    return new Map<string, WikiArticle[]>(sortedEntries);
   }, [safeArticles]);
 
   // General Wiki Statistics
@@ -1452,12 +1478,16 @@ export const SpecialPagesView: React.FC<SpecialPagesViewProps> = ({
                 key={cat}
                 className="p-3.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-2"
               >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5 font-bold text-xs text-slate-800 dark:text-slate-200">
-                    <Folder size={14} className="text-amber-500" />
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateToCategory?.(cat)}
+                    className="flex items-center gap-1.5 font-bold text-xs text-slate-800 dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 hover:underline cursor-pointer text-left"
+                  >
+                    <Folder size={14} className="text-amber-500 shrink-0" />
                     <span>{cat}</span>
-                  </div>
-                  <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px] font-mono font-bold">
+                  </button>
+                  <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px] font-mono font-bold shrink-0">
                     {arts.length} {arts.length === 1 ? 'artigo' : 'artigos'}
                   </span>
                 </div>

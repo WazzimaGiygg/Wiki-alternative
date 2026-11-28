@@ -1,9 +1,11 @@
 import { WikiArticle, WikiPage, ViewMode } from '../types';
 import { getStandardEntryByUid } from './standardUidRegistry';
+import { findCategoryArticle, parseCategoryPageTitle } from './categoryResolver';
 
 export type ResolvedNavigationTarget =
   | { type: 'article'; articleId: string; article?: WikiArticle }
   | { type: 'article-title'; title: string }
+  | { type: 'category'; categoryName: string }
   | { type: 'page'; pageUid: string }
   | { type: 'view'; view: ViewMode; initialTab?: string; initialProtocol?: string }
   | { type: 'user'; username: string; initialTab?: 'profile' | 'talk' | 'contributions' | 'admin' }
@@ -185,6 +187,10 @@ export function getFriendlyUidLabel(uid: string | null | undefined): string {
   if (clean.startsWith('Edit:')) {
     return `Editar: ${clean.substring(5)}`;
   }
+  const catName = parseCategoryPageTitle(clean);
+  if (catName) {
+    return `Categoria: ${catName}`;
+  }
 
   return clean;
 }
@@ -211,6 +217,7 @@ export function getCanonicalUid(
   options: {
     selectedArticle?: WikiArticle | null;
     selectedPageUid?: string | null;
+    selectedCategoryName?: string;
     targetUserIdentifier?: string;
     selectedFileName?: string;
     uploadInitialTargetName?: string;
@@ -228,6 +235,11 @@ export function getCanonicalUid(
         return options.selectedArticle.id || options.selectedArticle.titulo.replace(/\s+/g, '_');
       }
       return 'Special:Articles';
+
+    case 'category':
+      return options.selectedCategoryName
+        ? `Categoria:${options.selectedCategoryName.trim().replace(/\s+/g, '_')}`
+        : 'Special:SpecialPages';
 
     case 'file-page':
       return options.selectedFileName ? `File:${options.selectedFileName}` : 'Special:ListFiles';
@@ -982,6 +994,16 @@ export function resolveNavigationUid(
   // 8b. Unrecognized Special namespace
   if (/^(?:Special|Especial):/i.test(uid)) {
     return { type: 'not-found', query: uid };
+  }
+
+  // 8c. Category namespace prefix: Categoria:..., Category:..., :Categoria:...
+  const categoryName = parseCategoryPageTitle(uid);
+  if (categoryName) {
+    const existingCatArticle = findCategoryArticle(categoryName, articles);
+    if (existingCatArticle) {
+      return { type: 'article', articleId: existingCatArticle.id, article: existingCatArticle };
+    }
+    return { type: 'category', categoryName };
   }
 
   // 9. Exact Match on Article ID (e.g. art-1, art-wiki-001, etc.)

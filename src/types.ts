@@ -608,6 +608,7 @@ export interface AdminContactTicket {
 export type ViewMode =
   | 'hub'
   | 'article'
+  | 'category'
   | 'search'
   | 'editor'
   | 'create-page'

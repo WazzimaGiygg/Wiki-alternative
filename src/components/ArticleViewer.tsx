@@ -45,10 +45,12 @@ import {
   AlignLeft,
   Globe2,
   LogIn,
+  Search,
 } from 'lucide-react';
 import {
   WikiArticle,
   WikiPage,
+  Page,
   UserProfile,
   ArticleHistoryItem,
   ArticleRatingData,
@@ -56,6 +58,13 @@ import {
 } from '../types';
 import { parseWikitext, TocItem } from '../utils/wikitextParser';
 import { templateService } from '../services/templateService';
+import { PageService } from '../services/PageService';
+import {
+  parseCategoryPageTitle,
+  getPagesInCategory,
+  groupCategoryMembersAlphabetically,
+  extractAllCategoriesFromArticle,
+} from '../utils/categoryResolver';
 import { buildUidPermalink } from '../utils/urlRouter';
 import { CANONICAL_BASE_URL } from '../utils/seoManager';
 import { attachSortableWikitables } from '../utils/tableSorter';
@@ -158,6 +167,8 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
   const [translatedArticle, setTranslatedArticle] = useState<{ title: string; content: string; langCode: string } | null>(null);
   const [isTranslating, setIsTranslating] = useState<boolean>(false);
   const [showTranslateDropdown, setShowTranslateDropdown] = useState<boolean>(false);
+  const [servicePages, setServicePages] = useState<Page[]>([]);
+  const [categoryFilter, setCategoryFilter] = useState<string>('');
 
   const isWazzimaGiyggArticle =
     localArticle.id === 'curated-wazzimagiygg-biography' ||
@@ -656,12 +667,27 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
     };
   }, [article.descricao, onNavigateToArticleByTitle, html, activeTab]);
 
-  // Attach interactive sortable headers to wikitext tables in Reader Mode
+  // Attach interactive sortable headers and wiki link clicks in Reader Mode
   useEffect(() => {
     const el = readerContentRef.current;
     if (!el || !isReaderMode) return;
-    return attachSortableWikitables(el);
-  }, [isReaderMode, html]);
+    const handleReaderLinkClick = (e: MouseEvent) => {
+      const target = (e.target as HTMLElement).closest('[data-wiki-target]');
+      if (target) {
+        e.preventDefault();
+        const wikiTarget = target.getAttribute('data-wiki-target');
+        if (wikiTarget) {
+          onNavigateToArticleByTitle(wikiTarget);
+        }
+      }
+    };
+    el.addEventListener('click', handleReaderLinkClick);
+    const cleanupTables = attachSortableWikitables(el);
+    return () => {
+      el.removeEventListener('click', handleReaderLinkClick);
+      cleanupTables();
+    };
+  }, [isReaderMode, html, onNavigateToArticleByTitle]);
 
   // Handle Speech Reader
   const toggleSpeech = () => {
@@ -866,13 +892,75 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
   const talkThreads = StorageService.getTalkThreads(article.id);
   const backlinks = StorageService.getBacklinks(article.titulo, allArticles);
 
-  // All extracted or explicitly assigned categories
+  // All extracted, tagged, or explicitly assigned categories
   const allCategories = useMemo(() => {
-    const set = new Set<string>();
-    if (article.categoria) set.add(article.categoria);
-    categories.forEach((c) => set.add(c));
-    return Array.from(set);
-  }, [article.categoria, categories]);
+    const seen = new Map<string, string>();
+    const addCat = (raw?: string) => {
+      if (!raw) return;
+      const clean = raw.replace(/^#/, '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) seen.set(key, clean);
+    };
+    extractAllCategoriesFromArticle(localArticle).forEach(addCat);
+    categories.forEach(addCat);
+    return Array.from(seen.values());
+  }, [localArticle, categories]);
+
+  // Detect if the current article is a Category page (e.g. "Categoria:História" / "Category:Science")
+  const activeCategoryPageName = useMemo(() => {
+    return parseCategoryPageTitle(localArticle.titulo) || parseCategoryPageTitle(currentTitle);
+  }, [localArticle.titulo, currentTitle]);
+
+  useEffect(() => {
+    setCategoryFilter('');
+    if (!activeCategoryPageName) return;
+    let cancelled = false;
+    PageService.getAllPages()
+      .then((loaded) => {
+        if (!cancelled && Array.isArray(loaded)) {
+          setServicePages(loaded);
+        }
+      })
+      .catch(() => {
+        // Silent fallback to local articles only
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCategoryPageName, localArticle.id]);
+
+  const categoryMembers = useMemo(() => {
+    if (!activeCategoryPageName) return [];
+    return getPagesInCategory(activeCategoryPageName, {
+      articles: allArticles,
+      pages: servicePages,
+      excludeArticleId: localArticle.id,
+    });
+  }, [activeCategoryPageName, allArticles, servicePages, localArticle.id]);
+
+  const filteredCategoryMembers = useMemo(() => {
+    const q = categoryFilter.trim().toLowerCase();
+    if (!q) return categoryMembers;
+    return categoryMembers.filter((m) => m.title.toLowerCase().includes(q));
+  }, [categoryMembers, categoryFilter]);
+
+  const groupedCategoryMembers = useMemo(
+    () => groupCategoryMembersAlphabetically(filteredCategoryMembers),
+    [filteredCategoryMembers]
+  );
+
+  const handleOpenCategoryMember = (member: (typeof categoryMembers)[number]) => {
+    if (member.kind === 'article' && member.article) {
+      if (onNavigateToArticleById) {
+        onNavigateToArticleById(member.article.id);
+      } else {
+        onNavigateToArticleByTitle(member.article.titulo);
+      }
+      return;
+    }
+    onNavigateToArticleByTitle(member.title);
+  };
 
   const handleRestore = (item: ArticleHistoryItem) => {
     if (onRestoreRevision) {
@@ -1348,6 +1436,50 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
             }`}
             dangerouslySetInnerHTML={{ __html: sanitizeHtml(html) }}
           />
+
+          {/* Automatic Alphabetical Category Member List (Reader Mode) */}
+          {activeCategoryPageName && (
+            <section
+              aria-label={`Páginas na categoria ${activeCategoryPageName}`}
+              className="mt-10 pt-6 border-t border-current/15 space-y-4 not-prose"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-lg sm:text-xl font-bold font-serif flex items-center gap-2">
+                  <Folder size={18} className="text-amber-500 shrink-0" />
+                  <span>Páginas na categoria “{activeCategoryPageName}”</span>
+                </h2>
+                <span className="text-xs font-mono opacity-80">
+                  {categoryMembers.length} {categoryMembers.length === 1 ? 'página' : 'páginas'} (A–Z)
+                </span>
+              </div>
+              {groupedCategoryMembers.length === 0 ? (
+                <p className="text-xs opacity-75">
+                  Nenhuma página possui a tag <code>[[Categoria:{activeCategoryPageName}]]</code> ou link para esta categoria ainda.
+                </p>
+              ) : (
+                <div className="columns-1 sm:columns-2 gap-6 space-y-4">
+                  {groupedCategoryMembers.map((group) => (
+                    <div key={group.letter} className="break-inside-avoid space-y-1.5 pb-2">
+                      <h3 className="text-sm font-bold border-b border-current/20 pb-0.5">{group.letter}</h3>
+                      <ul className="space-y-1 text-sm">
+                        {group.items.map((item) => (
+                          <li key={`${item.kind}-${item.id}`}>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenCategoryMember(item)}
+                              className="text-left hover:underline font-medium cursor-pointer"
+                            >
+                              {item.title}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* End-of-article Navigation & Licensing Footer */}
           <footer className="reader-mode-footer mt-12 sm:mt-16 pt-6 sm:pt-8 border-t border-current/15 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs opacity-70 text-center sm:text-left">
@@ -2123,12 +2255,15 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
             {/* Article Header */}
             <header className="border-b border-slate-200 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2 mb-1 flex-wrap">
-                <span
-                  className="no-print print:hidden article-category-badge text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800"
+                <button
+                  type="button"
+                  onClick={() => onNavigateToArticleByTitle(`Categoria:${localArticle.categoria || currentCategory}`)}
+                  title={`Ver páginas da categoria ${currentCategory}`}
+                  className="no-print print:hidden article-category-badge text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded bg-blue-50 hover:bg-blue-100 dark:bg-blue-950 dark:hover:bg-blue-900/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 cursor-pointer transition"
                   data-print-hide-category="true"
                 >
                   {currentCategory}
-                </span>
+                </button>
                 <span className="text-[10px] text-slate-400 font-mono">
                   Versão {localArticle.versao || 1}.0
                 </span>
@@ -2337,6 +2472,89 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
               </div>
             )}
 
+            {/* Automatic MediaWiki-style Alphabetical Index for Category Pages */}
+            {activeCategoryPageName && (
+              <section
+                aria-label={`Páginas na categoria ${activeCategoryPageName}`}
+                className="mt-6 p-4 sm:p-5 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/80 space-y-4 not-prose"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-200 dark:border-slate-700/80 pb-3">
+                  <div className="space-y-0.5">
+                    <h2 className="text-base sm:text-lg font-bold font-serif-heading text-slate-900 dark:text-white flex items-center gap-2">
+                      <Folder size={17} className="text-amber-500 shrink-0" />
+                      <span>Páginas na categoria “{activeCategoryPageName}”</span>
+                    </h2>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Listagem automática em ordem alfabética das páginas com a tag ou link desta categoria no artigo.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full bg-blue-50 dark:bg-blue-950/70 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 text-xs font-mono font-bold self-start sm:self-auto shrink-0">
+                    {categoryMembers.length} {categoryMembers.length === 1 ? 'página' : 'páginas'}
+                  </span>
+                </div>
+
+                {categoryMembers.length > 6 && (
+                  <div className="relative max-w-sm no-print print:hidden">
+                    <Search size={13} className="absolute left-3 top-2.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={categoryFilter}
+                      onChange={(e) => setCategoryFilter(e.target.value)}
+                      placeholder="Filtrar páginas desta categoria..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                )}
+
+                {groupedCategoryMembers.length === 0 ? (
+                  <div className="p-4 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400 space-y-1">
+                    <p className="font-semibold text-slate-700 dark:text-slate-300">
+                      {categoryFilter.trim()
+                        ? 'Nenhuma página corresponde ao filtro informado.'
+                        : 'Nenhuma página associada a esta categoria ainda.'}
+                    </p>
+                    {!categoryFilter.trim() && (
+                      <p>
+                        Para incluir um artigo aqui automaticamente, adicione{' '}
+                        <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400">
+                          [[Categoria:{activeCategoryPageName}]]
+                        </code>{' '}
+                        ou um link{' '}
+                        <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400">
+                          [[:Categoria:{activeCategoryPageName}]]
+                        </code>{' '}
+                        no conteúdo do artigo.
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="columns-1 sm:columns-2 lg:columns-3 gap-6 space-y-4">
+                    {groupedCategoryMembers.map((group) => (
+                      <div key={group.letter} className="break-inside-avoid space-y-1.5 pb-2">
+                        <div className="text-xs font-bold font-mono uppercase tracking-wider text-slate-700 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700 pb-0.5">
+                          {group.letter}
+                        </div>
+                        <ul className="space-y-1 text-xs">
+                          {group.items.map((item) => (
+                            <li key={`${item.kind}-${item.id}`} className="flex items-start gap-1.5">
+                              <span className="text-slate-400 select-none mt-0.5">•</span>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenCategoryMember(item)}
+                                className="text-left text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 hover:underline font-medium cursor-pointer break-words"
+                              >
+                                {item.title}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* Wikidot / Fandom Categories Footer Bar */}
             {allCategories.length > 0 && (
               <div
@@ -2349,12 +2567,15 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {allCategories.map((cat) => (
-                    <span
+                    <button
+                      type="button"
                       key={cat}
-                      className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-blue-600 dark:text-blue-400 hover:underline cursor-pointer font-medium text-[11px]"
+                      onClick={() => onNavigateToArticleByTitle(`Categoria:${cat}`)}
+                      title={`Abrir categoria ${cat}`}
+                      className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 hover:bg-blue-50 dark:hover:bg-blue-950/60 border border-slate-300 dark:border-slate-700 text-blue-600 dark:text-blue-400 hover:underline cursor-pointer font-medium text-[11px] transition"
                     >
                       {cat}
-                    </span>
+                    </button>
                   ))}
                 </div>
               </div>

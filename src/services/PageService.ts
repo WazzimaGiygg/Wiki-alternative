@@ -168,15 +168,15 @@ export class PageService {
   }
 
   /**
-   * Extrai categorias declaradas no wikitext (ex: [[Categoria:História]] ou [[Category:History]]).
+   * Extrai categorias declaradas no wikitext (ex: [[Categoria:História]], [[Category:History]] ou [[:Categoria:História]]).
    */
   public static extractCategoriesFromContent(content: string): string[] {
-    const categoryRegex = /\[\[(?:Categoria|Category):([^\]|]+)(?:\|[^\]]*)?\]\]/gi;
+    const categoryRegex = /\[\[\s*:?\s*(?:Categoria|Category)\s*:\s*([^\]|]+)(?:\|[^\]]*)?\]\]/gi;
     const categories = new Set<string>();
     let match: RegExpExecArray | null;
 
     while ((match = categoryRegex.exec(content)) !== null) {
-      const cat = match[1].trim();
+      const cat = match[1].replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
       if (cat) {
         categories.add(cat);
       }
@@ -423,35 +423,53 @@ export class PageService {
   }
 
   /**
-   * Retorna todas as páginas associadas a uma categoria específica.
+   * Retorna todas as páginas associadas a uma categoria específica, ordenadas alfabeticamente.
    *
    * @param category Nome da categoria (ex: 'História', 'Ciência')
    */
   public static async getPagesByCategory(category: string): Promise<Page[]> {
     if (!category || !category.trim()) return [];
-    const cleanCategory = category.trim();
+    const cleanCategory = category.trim().replace(/^(?:categoria|category)\s*:\s*/i, '');
+    const normalizeCat = (val: string) =>
+      val
+        .trim()
+        .replace(/^(?:categoria|category)\s*:\s*/i, '')
+        .replace(/_/g, ' ')
+        .replace(/\s+/g, ' ')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+
+    const targetNorm = normalizeCat(cleanCategory);
+    if (!targetNorm) return [];
+
+    const matchesCategory = (p: Page): boolean => {
+      if (!p) return false;
+      if (p.namespace === 'category' && normalizeCat(p.title || '') === targetNorm) return false;
+      const inCategories = p.categories?.some((c) => c && normalizeCat(c) === targetNorm);
+      const inContent = this.extractCategoriesFromContent(p.content || '').some(
+        (c) => normalizeCat(c) === targetNorm
+      );
+      return Boolean(inCategories || inContent);
+    };
 
     try {
-      const db = getDb();
-      const q = query(
-        collection(db, COLLECTION_NAME),
-        where('categories', 'array-contains', cleanCategory)
-      );
-
-      const snap = await getDocs(q);
-      if (!snap.empty) {
-        const pages = snap.docs.map((d) => d.data() as Page);
-        pages.forEach((p) => this.saveToLocalCache(p));
-        return pages;
-      }
+      const allPages = await this.getAllPages();
+      return (allPages || [])
+        .filter(matchesCategory)
+        .sort((a, b) =>
+          (a.title || '').localeCompare(b.title || '', 'pt-BR', { sensitivity: 'base', numeric: true })
+        );
     } catch (error) {
       console.warn('[PageService] Erro ao buscar páginas por categoria no Firestore, usando cache:', error);
     }
 
     const localPages = this.getFromLocalCache();
-    return (localPages || []).filter((p) =>
-      p && p.categories?.some((c) => c && c.toLowerCase() === cleanCategory.toLowerCase())
-    );
+    return (localPages || [])
+      .filter(matchesCategory)
+      .sort((a, b) =>
+        (a.title || '').localeCompare(b.title || '', 'pt-BR', { sensitivity: 'base', numeric: true })
+      );
   }
 
   /**

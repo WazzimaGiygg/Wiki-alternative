@@ -26,6 +26,7 @@ const LazyFallbackSpinner = () => (
 
 const RecentChanges = React.lazy(() => import('./components/RecentChanges').then((m) => ({ default: m.RecentChanges })));
 const ArticleViewer = React.lazy(() => import('./components/ArticleViewer').then((m) => ({ default: m.ArticleViewer })));
+const CategoryListView = React.lazy(() => import('./components/CategoryListView').then((m) => ({ default: m.CategoryListView })));
 const WikitextEditor = React.lazy(() => import('./components/WikitextEditor').then((m) => ({ default: m.WikitextEditor })));
 const SpecialPagesView = React.lazy(() => import('./components/SpecialPagesView').then((m) => ({ default: m.SpecialPagesView })));
 const UserPageView = React.lazy(() => import('./components/UserPageView').then((m) => ({ default: m.UserPageView })));
@@ -112,6 +113,11 @@ import { StorageService } from './services/storageService';
 import { ExtensionManager } from './core/ExtensionManager';
 import { WikiSecurityGatekeeper } from './components/WikiSecurityGatekeeper';
 import { siteAutoUpdateService } from './services/siteAutoUpdateService';
+import {
+  findCategoryArticle,
+  normalizeTitleKey,
+  parseCategoryPageTitle,
+} from './utils/categoryResolver';
 import {
   WikiPage,
   WikiArticle,
@@ -343,6 +349,7 @@ export default function App() {
   }, [currentView]);
   const [selectedPageUid, setSelectedPageUid] = useState<string | null>(null);
   const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null);
+  const [selectedCategoryName, setSelectedCategoryName] = useState<string>('');
   const [editingArticle, setEditingArticle] = useState<WikiArticle | null>(null);
   const [editorHasUnsavedChanges, setEditorHasUnsavedChanges] = useState<boolean>(false);
   const [editorIsNewArticle, setEditorIsNewArticle] = useState<boolean>(false);
@@ -673,7 +680,7 @@ export default function App() {
       return;
     }
 
-    const target = resolveNavigationUid(rawUid, articles, pages);
+    const target = resolveNavigationUid(rawUid, allEncyclopediaArticles, pages);
 
     switch (target.type) {
       case 'not-found':
@@ -683,6 +690,11 @@ export default function App() {
         setSelectedArticleId(target.articleId);
         StorageService.incrementArticleViews(target.articleId);
         setCurrentView('article');
+        break;
+
+      case 'category':
+        setSelectedCategoryName(target.categoryName);
+        setCurrentView('category');
         break;
 
       case 'article-title':
@@ -827,7 +839,17 @@ export default function App() {
             StorageService.incrementArticleViews(target.articleId);
             setCurrentView('article');
             break;
-          case 'article-title':
+          case 'category':
+            setSelectedCategoryName(target.categoryName);
+            setCurrentView('category');
+            break;
+          case 'article-title': {
+            const catFromTitle = parseCategoryPageTitle(target.title);
+            if (catFromTitle) {
+              setSelectedCategoryName(catFromTitle);
+              setCurrentView('category');
+              break;
+            }
             const matchArt = await StorageService.getArticleByTitle(target.title);
             if (matchArt) {
               setSelectedArticleId(matchArt.id);
@@ -837,6 +859,7 @@ export default function App() {
               handleShowNotFound(target.title, 'article');
             }
             break;
+          }
           case 'page':
             setSelectedPageUid(target.pageUid);
             const pageArticles = (a || []).filter((item) => item && item.pageUid === target.pageUid);
@@ -1017,6 +1040,7 @@ export default function App() {
     const canonicalUid = getCanonicalUid(currentView, {
       selectedArticle: currentActiveArticle,
       selectedPageUid,
+      selectedCategoryName,
       targetUserIdentifier,
       selectedFileName,
       uploadInitialTargetName,
@@ -1046,6 +1070,7 @@ export default function App() {
     currentView,
     selectedArticleId,
     selectedPageUid,
+    selectedCategoryName,
     targetUserIdentifier,
     selectedFileName,
     uploadInitialTargetName,
@@ -1068,6 +1093,7 @@ export default function App() {
   const currentCanonicalUid = getCanonicalUid(currentView, {
     selectedArticle: currentActiveArticle,
     selectedPageUid,
+    selectedCategoryName,
     targetUserIdentifier,
     selectedFileName,
     uploadInitialTargetName,
@@ -1338,9 +1364,33 @@ export default function App() {
 
   const handleNavigateToArticleByTitle = async (title: string) => {
     confirmNavigationIfDirty(async () => {
-      let art = await StorageService.getArticleByTitle(title);
+      const cleanRaw = title.trim().replace(/^:\s*/, '').replace(/_/g, ' ');
+
+      // Handle Category namespace navigation (Categoria:... / Category:...)
+      const categoryName = parseCategoryPageTitle(cleanRaw);
+      if (categoryName) {
+        const existingCatArticle =
+          findCategoryArticle(categoryName, allEncyclopediaArticles) ||
+          (await StorageService.getArticleByTitle(cleanRaw));
+        if (existingCatArticle) {
+          setSelectedArticleId(existingCatArticle.id);
+          StorageService.incrementArticleViews(existingCatArticle.id);
+          setCurrentView('article');
+        } else {
+          setSelectedCategoryName(categoryName);
+          setCurrentView('category');
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      const normTarget = normalizeTitleKey(cleanRaw);
+      let art =
+        allEncyclopediaArticles.find((a) => normalizeTitleKey(a.titulo) === normTarget) ||
+        (await StorageService.getArticleByTitle(cleanRaw));
+
       if (!art) {
-        const cleanTitle = title.trim().toLowerCase();
+        const cleanTitle = cleanRaw.toLowerCase();
         const curated = CURATED_FEATURED_ARTICLES.find(
           (c) => c.titulo.toLowerCase() === cleanTitle || c.id.toLowerCase() === cleanTitle
         );
@@ -1382,7 +1432,7 @@ export default function App() {
     if (
       query.startsWith('?') ||
       /^uid=/i.test(query) ||
-      /^(?:Special|User|File|Arquivo|Case|Page|CheckUser):/i.test(query) ||
+      /^(?:Special|User|File|Arquivo|Case|Page|CheckUser|Categoria|Category):/i.test(query) ||
       query.startsWith('@')
     ) {
       handleNavigateByUid(query);
@@ -2074,6 +2124,42 @@ export default function App() {
             )
           )}
 
+          {currentView === 'category' && (
+            <CategoryListView
+              categoryName={selectedCategoryName || 'Geral'}
+              allArticles={allEncyclopediaArticles}
+              onNavigateToArticle={handleNavigateToArticleByTitle}
+              onNavigateToArticleById={handleSelectArticle}
+              onCreateCategoryPage={(catName) => {
+                confirmNavigationIfDirty(() => {
+                  const editPerm = PermissionService.getEditPermissionStatus(user, null);
+                  if (!editPerm.allowed) {
+                    if (editPerm.requiresLogin) {
+                      handleNotify(editPerm.message, 'warning');
+                      setShowLoginModal(true);
+                      return;
+                    }
+                    handleNotify(editPerm.message, 'warning');
+                    return;
+                  }
+                  setEditingArticle({
+                    id: '',
+                    pageUid: pages[0]?.uid || 'wikiworldweb_info',
+                    titulo: `Categoria:${catName}`,
+                    descricao: `= Categoria:${catName} =\nEsta página reúne automaticamente, em ordem alfabética, todos os artigos marcados com a categoria '''${catName}'''.\n\nEscreva aqui uma introdução ou descrição sobre este tema.`,
+                    categoria: catName,
+                    idioma: 'Português',
+                    dataCriacao: new Date().toISOString(),
+                  });
+                  setEditorHasUnsavedChanges(false);
+                  setCurrentView('editor');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                });
+              }}
+              onBack={() => handleNavigate('hub')}
+            />
+          )}
+
           {currentView === 'special-pages' && (
             <SpecialPagesView
               articles={articles}
@@ -2122,6 +2208,7 @@ export default function App() {
                 if (tab) setAboutWikiWorldWebInitialTab(tab);
                 handleNavigate('about-wikiworldweb');
               }}
+              onNavigateToCategory={(cat) => handleNavigateToArticleByTitle(`Categoria:${cat}`)}
               initialTab="all"
             />
           )}
@@ -2174,6 +2261,7 @@ export default function App() {
                 if (tab) setAboutWikiWorldWebInitialTab(tab);
                 handleNavigate('about-wikiworldweb');
               }}
+              onNavigateToCategory={(cat) => handleNavigateToArticleByTitle(`Categoria:${cat}`)}
               initialTab="watchlist"
             />
           )}
