@@ -175,6 +175,19 @@ export function wikitextToFormattedHtml(
     }
   );
 
+  // 1b. Protege código inline (`...` e <code>...</code>) antes de extrair categorias/templates
+  const inlineCodeTokens: Array<{ key: string; html: string }> = [];
+  text = text.replace(/<code(?:\s+[^>]*)?>([\s\S]*?)<\/code>/gi, (_raw, code) => {
+    const k = `@@MWINLINECODE_${inlineCodeTokens.length}@@`;
+    inlineCodeTokens.push({ key: k, html: `<code>${escapeHtmlText(String(code || ''))}</code>` });
+    return k;
+  });
+  text = text.replace(/`([^`\n]+)`/g, (_raw, code) => {
+    const k = `@@MWINLINECODE_${inlineCodeTokens.length}@@`;
+    inlineCodeTokens.push({ key: k, html: `<code>${escapeHtmlText(String(code || ''))}</code>` });
+    return k;
+  });
+
   // 2. Tags de transclusão (<includeonly>, <noinclude>, <onlyinclude>)
   text = text.replace(/<\/?(?:includeonly|noinclude|onlyinclude)\s*>/gi, (raw) =>
     pushToken(
@@ -248,13 +261,18 @@ export function wikitextToFormattedHtml(
   );
 
   // 7. Categorias, Ficheiros/Imagens MediaWiki e Imagens Markdown
-  text = text.replace(/\[\[(?:Categoria|Category):([^\]]+)\]\]/gi, (raw, cat) =>
-    pushToken(
+  text = text.replace(/\[\[\s*(?:Categoria|Category)\s*:\s*([^\]\r\n]+?)\s*\]\]/gi, (raw, cat) => {
+    const displayCat = String(cat)
+      .split('|')[0]
+      .replace(/_/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return pushToken(
       raw,
       false,
-      `<span class="px-1.5 py-0.5 mx-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300">Categoria: ${escapeHtmlText(String(cat).trim())}</span>`
-    )
-  );
+      `<span class="px-1.5 py-0.5 mx-0.5 rounded bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-[11px] font-medium text-amber-800 dark:text-amber-200">Categoria: ${escapeHtmlText(displayCat)}</span>`
+    );
+  });
   text = text.replace(
     /\[\[(?:Ficheiro|Arquivo|Imagem|File|Image):[\s\S]*?\]\]/gi,
     (raw) => pushToken(raw, true)
@@ -291,8 +309,11 @@ export function wikitextToFormattedHtml(
     inlineTagTokens.forEach((t) => {
       out = out.replaceAll(t.key, t.html);
     });
+    inlineCodeTokens.forEach((t) => {
+      out = out.replaceAll(t.key, t.html);
+    });
 
-    // Código inline `...`
+    // Código inline `...` fallback
     out = out.replace(/`([^`\n]+)`/g, (_, code) => `<code>${code}</code>`);
 
     // Riscado ~~...~~

@@ -89,6 +89,7 @@ function stripCodeAndNowiki(raw: string): string {
     .replace(/<nowiki>[\s\S]*?<\/nowiki>/gi, ' ')
     .replace(/<pre(?:\s+[^>]*)?>[\s\S]*?<\/pre>/gi, ' ')
     .replace(/<syntaxhighlight(?:\s+[^>]*)?>[\s\S]*?<\/syntaxhighlight>/gi, ' ')
+    .replace(/<code(?:\s+[^>]*)?>[\s\S]*?<\/code>/gi, ' ')
     .replace(/```[a-zA-Z0-9_-]*\n[\s\S]*?```/g, ' ')
     .replace(/`[^`\n]+`/g, ' ');
 }
@@ -103,7 +104,7 @@ export function extractCategoryEntriesFromContent(content: string): ExtractedCat
   const results: ExtractedCategoryEntry[] = [];
 
   // 1. Wikitext category tags and explicit category links: [[Categoria:X]], [[Categoria:X|Sort]], [[:Categoria:X]]
-  const wikiCatRegex = /\[\[\s*(:?)\s*(?:Categoria|Category)\s*:\s*([^\]|]+?)(?:\|([^\]]*))?\]\]/gi;
+  const wikiCatRegex = /\[\[\s*(:?)\s*(?:Categoria|Category)\s*:\s*([^\]|\r\n]+?)(?:\|([^\r\n\]]*))?\]\]/gi;
   let match: RegExpExecArray | null;
   while ((match = wikiCatRegex.exec(cleanContent)) !== null) {
     const leadingColon = match[1] === ':';
@@ -149,7 +150,12 @@ export function extractAllCategoriesFromArticle(article: WikiArticle): string[] 
 
   const register = (raw?: string) => {
     if (!raw) return;
-    const cleaned = raw.replace(/^#/, '').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    const cleaned = raw
+      .replace(/^#/, '')
+      .split('|')[0]
+      .replace(/_/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
     if (!cleaned) return;
     const key = normalizeCategoryKey(cleaned);
     if (key && !seen.has(key)) {
@@ -157,18 +163,26 @@ export function extractAllCategoriesFromArticle(article: WikiArticle): string[] 
     }
   };
 
-  if (article.categoria) {
-    register(article.categoria);
-  }
-  if (Array.isArray(article.tags)) {
-    article.tags.forEach((tag) => register(tag));
-  }
+  // 1. Explicit [[Categoria:...]] tags in wikitext source (preserves author tag order)
   const entries = extractCategoryEntriesFromContent(article.descricao || '');
   entries.forEach((entry) => {
     if (entry.kind === 'tag') {
       register(entry.name);
     }
   });
+
+  // 2. Stored tags metadata
+  if (Array.isArray(article.tags)) {
+    article.tags.forEach((tag) => register(tag));
+  }
+
+  // 3. Explicit article.categoria field (only prepend/include 'Geral' when no other tags exist)
+  if (article.categoria) {
+    const catKey = normalizeCategoryKey(article.categoria);
+    if (catKey && catKey !== 'geral') {
+      register(article.categoria);
+    }
+  }
 
   return Array.from(seen.values());
 }

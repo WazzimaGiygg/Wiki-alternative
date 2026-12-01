@@ -119,7 +119,7 @@ export function cleanWikitextForPdf(raw: string): string {
 
   text = text
     .replace(/__(?:TOC|NOTOC|SUM[AÁ]RIO|SEM_SUM[AÁ]RIO)__/gi, '')
-    .replace(/\[\[(?:Categoria|Category):.*?\]\]/gi, '')
+    .replace(/\[\[\s*(?:Categoria|Category)\s*:[^\]\r\n]*\]\]/gi, '')
     .replace(/\[\[(?:Arquivo|Ficheiro|File|Imagem|Image):([^|\]]+)(?:\|[^\]]*)?\]\]/gi, '[Imagem: $1]')
     .replace(/!\[(.*?)\]\((.*?)\)/g, (_m, alt) => (alt ? `[Figura: ${alt.trim()}]` : '[Figura]'))
     .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1')
@@ -581,7 +581,7 @@ export function parseArticleIntoStructuredSections(expandedWikitext: string, art
       continue;
     }
 
-    if (/^\[\[(?:Categoria|Category):.*?\]\]$/i.test(trimmed) || /^-{3,}$/.test(trimmed)) {
+    if (/^(?:\[\[\s*(?:Categoria|Category)\s*:[^\]\r\n]*\]\]\s*)+$/i.test(trimmed) || /^-{3,}$/.test(trimmed)) {
       i++;
       continue;
     }

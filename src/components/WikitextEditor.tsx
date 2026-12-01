@@ -49,6 +49,7 @@ import {
   Minus,
   Check,
   Type,
+  Folder,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { WikiArticle, WikiPage, UserProfile, DailyEditLimitStatus, CustomEditorPluginConfig, WikiTemplate } from '../types';
@@ -87,6 +88,10 @@ import {
   looksLikeWikitext,
   normalizePastedHtmlForWikiEditor,
 } from '../utils/wikitextFormattedBridge';
+import {
+  extractCategoryEntriesFromContent,
+  normalizeCategoryKey,
+} from '../utils/categoryResolver';
 
 interface WikitextEditorProps {
   initialArticle?: WikiArticle | null;
@@ -324,10 +329,35 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
   }, []);
 
   // Real-time parse for preview and read-only final view
-  const { html: renderedHtml } = useMemo(
+  const { html: renderedHtml, categories: parsedCategories } = useMemo(
     () => parseWikitext(descricao, undefined, titulo, customTemplates),
     [descricao, titulo, customTemplates]
   );
+
+  // Live extracted category tags from wikitext code (and expanded templates)
+  const editorCategories = useMemo(() => {
+    const seen = new Map<string, string>();
+    const addCat = (raw?: string) => {
+      if (!raw) return;
+      const clean = raw
+        .replace(/^#/, '')
+        .split('|')[0]
+        .replace(/_/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean) return;
+      const key = normalizeCategoryKey(clean);
+      if (key && !seen.has(key)) seen.set(key, clean);
+    };
+    extractCategoryEntriesFromContent(descricao).forEach((entry) => {
+      if (entry.kind === 'tag') addCat(entry.name);
+    });
+    parsedCategories.forEach(addCat);
+    if (categoria && normalizeCategoryKey(categoria) !== 'geral') {
+      addCat(categoria);
+    }
+    return Array.from(seen.values());
+  }, [descricao, parsedCategories, categoria]);
 
   // Word and Char calculations
   const charCount = descricao.length;
@@ -1020,12 +1050,25 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
         setCategoria(finalCategoria);
       }
 
+      const syncedTagsMap = new Map<string, string>();
+      extractCategoryEntriesFromContent(finalDescricao).forEach((entry) => {
+        if (entry.kind === 'tag') {
+          const key = normalizeCategoryKey(entry.name);
+          if (key && !syncedTagsMap.has(key)) syncedTagsMap.set(key, entry.name);
+        }
+      });
+      parsedCategories.forEach((cat) => {
+        const key = normalizeCategoryKey(cat);
+        if (key && !syncedTagsMap.has(key)) syncedTagsMap.set(key, cat);
+      });
+
       await onSave(
         {
           id: initialArticle?.id,
           titulo: titulo.trim(),
           pageUid,
           categoria: finalCategoria,
+          tags: Array.from(syncedTagsMap.values()),
           idioma,
           descricao: finalDescricao,
           resumo: editSummary || finalDescricao.slice(0, 140) + '...',
@@ -2719,12 +2762,30 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
                   onPasteFeedback={showTempPasteFeedback}
                 />
               ) : (
-                <div
-                  onMouseMove={handleCitationHover}
-                  onMouseLeave={handleCitationLeave}
-                  className="wiki-rendered-content font-wiki-body text-xs flex-1 min-h-[420px] max-h-[600px] p-4 sm:p-5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 overflow-y-auto leading-relaxed"
-                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderedHtml) }}
-                />
+                <div className="flex-1 flex flex-col gap-2 min-h-[420px] max-h-[600px] overflow-y-auto rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-4 sm:p-5">
+                  <div
+                    onMouseMove={handleCitationHover}
+                    onMouseLeave={handleCitationLeave}
+                    className="wiki-rendered-content font-wiki-body text-xs leading-relaxed"
+                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderedHtml) }}
+                  />
+                  {editorCategories.length > 0 && (
+                    <div className="mt-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 text-xs flex items-center gap-2 flex-wrap not-prose">
+                      <span className="flex items-center gap-1 font-bold text-slate-600 dark:text-slate-300 font-mono text-[11px]">
+                        <Folder size={13} className="text-amber-500" />
+                        <span>Categorias:</span>
+                      </span>
+                      {editorCategories.map((cat) => (
+                        <span
+                          key={cat}
+                          className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-blue-600 dark:text-blue-400 font-medium text-[11px]"
+                        >
+                          {cat}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -2914,12 +2975,30 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
                     minHeightClassName="min-h-[420px]"
                   />
                 ) : (
-                  <div
-                    onMouseMove={handleCitationHover}
-                    onMouseLeave={handleCitationLeave}
-                    className="wiki-rendered-content font-wiki-body text-xs flex-1 min-h-[420px] max-h-[600px] p-4 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 overflow-y-auto leading-relaxed"
-                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderedHtml) }}
-                  />
+                  <div className="flex-1 flex flex-col gap-2 min-h-[420px] max-h-[600px] p-4 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 overflow-y-auto">
+                    <div
+                      onMouseMove={handleCitationHover}
+                      onMouseLeave={handleCitationLeave}
+                      className="wiki-rendered-content font-wiki-body text-xs leading-relaxed"
+                      dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderedHtml) }}
+                    />
+                    {editorCategories.length > 0 && (
+                      <div className="mt-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 text-xs flex items-center gap-2 flex-wrap not-prose">
+                        <span className="flex items-center gap-1 font-bold text-slate-600 dark:text-slate-300 font-mono text-[11px]">
+                          <Folder size={13} className="text-amber-500" />
+                          <span>Categorias:</span>
+                        </span>
+                        {editorCategories.map((cat) => (
+                          <span
+                            key={cat}
+                            className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-blue-600 dark:text-blue-400 font-medium text-[11px]"
+                          >
+                            {cat}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -2930,7 +3009,7 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
             <div
               onMouseMove={handleCitationHover}
               onMouseLeave={handleCitationLeave}
-              className="p-6 overflow-y-auto max-h-[600px] bg-white dark:bg-slate-950"
+              className="p-6 overflow-y-auto max-h-[600px] bg-white dark:bg-slate-950 space-y-4"
             >
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-1 font-mono">
                 <Eye size={12} /> Pré-visualização Completa da Página
@@ -2939,9 +3018,43 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
                 className="wiki-rendered-content font-wiki-body text-xs"
                 dangerouslySetInnerHTML={{ __html: sanitizeHtml(renderedHtml) }}
               />
+              {editorCategories.length > 0 && (
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 text-xs flex items-center gap-2 flex-wrap not-prose">
+                  <span className="flex items-center gap-1 font-bold text-slate-600 dark:text-slate-300 font-mono text-[11px]">
+                    <Folder size={13} className="text-amber-500" />
+                    <span>Categorias:</span>
+                  </span>
+                  {editorCategories.map((cat) => (
+                    <span
+                      key={cat}
+                      className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-blue-600 dark:text-blue-400 font-medium text-[11px]"
+                    >
+                      {cat}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
+
+        {/* Live Category Tags Bar */}
+        {editorCategories.length > 0 && (
+          <div className="px-3 py-1.5 bg-amber-50/60 dark:bg-slate-900/80 border-t border-slate-200 dark:border-slate-800 flex items-center gap-1.5 flex-wrap text-[11px]">
+            <span className="inline-flex items-center gap-1 font-mono font-bold text-amber-700 dark:text-amber-400">
+              <Folder size={12} />
+              <span>Tags de categoria no código ({editorCategories.length}):</span>
+            </span>
+            {editorCategories.map((cat) => (
+              <span
+                key={cat}
+                className="px-2 py-0.5 rounded-full bg-white dark:bg-slate-800 border border-amber-300/80 dark:border-amber-700/70 text-slate-700 dark:text-slate-200 font-medium"
+              >
+                {cat}
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* High Density Bottom Bar */}
         <div className="bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 p-2.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
@@ -3384,11 +3497,24 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
             setConflictModalData(null);
           }}
           onForceOverwrite={async () => {
+            const forcedTagsMap = new Map<string, string>();
+            extractCategoryEntriesFromContent(descricao).forEach((entry) => {
+              if (entry.kind === 'tag') {
+                const key = normalizeCategoryKey(entry.name);
+                if (key && !forcedTagsMap.has(key)) forcedTagsMap.set(key, entry.name);
+              }
+            });
+            parsedCategories.forEach((cat) => {
+              const key = normalizeCategoryKey(cat);
+              if (key && !forcedTagsMap.has(key)) forcedTagsMap.set(key, cat);
+            });
+
             const dataToForce = {
               id: initialArticle?.id,
               titulo: titulo.trim(),
               pageUid,
               categoria,
+              tags: Array.from(forcedTagsMap.values()),
               idioma,
               descricao,
               resumo: conflictModalData.editSummary || descricao.slice(0, 140) + '...',

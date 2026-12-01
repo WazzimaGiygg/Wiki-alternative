@@ -32,6 +32,7 @@ import {
   buildDefaultUserInfoboxWikitext,
   hasInfoboxInWikitext,
 } from '../utils/infoboxCatalog';
+import { extractAllCategoriesFromArticle } from '../utils/categoryResolver';
 
 export class EditConflictError extends Error {
   currentServerArticle: WikiArticle;
@@ -1158,6 +1159,7 @@ export const StorageService = {
         });
 
         // 3. Coleção unificada de páginas do sistema /pages/{id}
+        const resolvedPageCategories = extractAllCategoriesFromArticle(article);
         await setDoc(
           doc(db, 'pages', `main:${article.id}`),
           {
@@ -1165,7 +1167,10 @@ export const StorageService = {
             namespace: 'main',
             title: article.titulo,
             content: article.descricao,
-            categories: article.categoria ? [article.categoria] : ['Geral'],
+            categories:
+              resolvedPageCategories.length > 0
+                ? resolvedPageCategories
+                : [article.categoria || 'Geral'],
             authorName: article.autor,
             authorUid: article.autorUid || effectiveUser.uid,
             version: article.versao || 1,

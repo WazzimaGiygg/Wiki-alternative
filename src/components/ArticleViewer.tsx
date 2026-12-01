@@ -64,6 +64,7 @@ import {
   getPagesInCategory,
   groupCategoryMembersAlphabetically,
   extractAllCategoriesFromArticle,
+  normalizeCategoryKey,
 } from '../utils/categoryResolver';
 import { buildUidPermalink } from '../utils/urlRouter';
 import { CANONICAL_BASE_URL } from '../utils/seoManager';
@@ -892,20 +893,30 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
   const talkThreads = StorageService.getTalkThreads(article.id);
   const backlinks = StorageService.getBacklinks(article.titulo, allArticles);
 
-  // All extracted, tagged, or explicitly assigned categories
+  // All extracted, tagged, or explicitly assigned categories (normalized & deduplicated)
   const allCategories = useMemo(() => {
     const seen = new Map<string, string>();
     const addCat = (raw?: string) => {
       if (!raw) return;
-      const clean = raw.replace(/^#/, '').trim();
+      const clean = raw
+        .replace(/^#/, '')
+        .split('|')[0]
+        .replace(/_/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
       if (!clean) return;
-      const key = clean.toLowerCase();
-      if (!seen.has(key)) seen.set(key, clean);
+      const key = normalizeCategoryKey(clean);
+      if (key && !seen.has(key)) seen.set(key, clean);
     };
-    extractAllCategoriesFromArticle(localArticle).forEach(addCat);
     categories.forEach(addCat);
+    extractAllCategoriesFromArticle(localArticle).forEach(addCat);
+    if (seen.size === 0 && currentCategory) {
+      addCat(currentCategory);
+    }
     return Array.from(seen.values());
-  }, [localArticle, categories]);
+  }, [localArticle, categories, currentCategory]);
+
+  const primaryCategory = allCategories[0] || currentCategory;
 
   // Detect if the current article is a Category page (e.g. "Categoria:História" / "Category:Science")
   const activeCategoryPageName = useMemo(() => {
@@ -1326,12 +1337,18 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
           <header className="reader-article-header mb-8 sm:mb-10 pb-5 sm:pb-6 border-b border-current/15 text-center sm:text-left">
             <div className="flex items-center justify-center sm:justify-start gap-2 mb-3 flex-wrap">
               {/* Categoria oculta rigorosamente no momento da impressão (3.05.6.d) */}
-              <span
-                className="no-print print:hidden article-category-badge reader-category-badge px-2.5 py-0.5 rounded-full text-[11px] font-semibold uppercase tracking-wider border border-current/25 bg-current/5"
+              <button
+                type="button"
+                onClick={() => {
+                  handleToggleReaderMode(false);
+                  onNavigateToArticleByTitle(`Categoria:${primaryCategory}`);
+                }}
+                title={`Ver páginas da categoria ${primaryCategory}`}
+                className="no-print print:hidden article-category-badge reader-category-badge px-2.5 py-0.5 rounded-full text-[11px] font-semibold uppercase tracking-wider border border-current/25 bg-current/5 hover:bg-current/10 transition cursor-pointer"
                 data-print-hide-category="true"
               >
-                {currentCategory}
-              </span>
+                {primaryCategory}
+              </button>
               <span className={`text-xs font-mono ${
                 readerTheme === 'sepia'
                   ? 'text-[#5c4328]'
@@ -1478,6 +1495,36 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
                   ))}
                 </div>
               )}
+            </section>
+          )}
+
+          {/* Clickable Category Tags Footer (Reader Mode) */}
+          {allCategories.length > 0 && (
+            <section
+              aria-label="Categorias do artigo"
+              className="no-print print:hidden article-categories-footer mt-8 p-3.5 rounded-xl border border-current/15 bg-current/5 text-xs flex items-center gap-2 flex-wrap not-prose"
+              data-print-hide-category="true"
+            >
+              <div className="flex items-center gap-1 font-bold font-mono text-[11px] opacity-80">
+                <Folder size={13} className="text-amber-500 shrink-0" />
+                <span>Categorias:</span>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {allCategories.map((cat) => (
+                  <button
+                    type="button"
+                    key={cat}
+                    onClick={() => {
+                      handleToggleReaderMode(false);
+                      onNavigateToArticleByTitle(`Categoria:${cat}`);
+                    }}
+                    title={`Abrir categoria ${cat}`}
+                    className="px-2.5 py-0.5 rounded-full border border-current/20 hover:border-current/40 bg-current/5 hover:bg-current/10 font-medium text-[11px] transition cursor-pointer"
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
             </section>
           )}
 
@@ -2257,12 +2304,12 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
               <div className="flex items-center gap-2 mb-1 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => onNavigateToArticleByTitle(`Categoria:${localArticle.categoria || currentCategory}`)}
-                  title={`Ver páginas da categoria ${currentCategory}`}
+                  onClick={() => onNavigateToArticleByTitle(`Categoria:${primaryCategory}`)}
+                  title={`Ver páginas da categoria ${primaryCategory}`}
                   className="no-print print:hidden article-category-badge text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded bg-blue-50 hover:bg-blue-100 dark:bg-blue-950 dark:hover:bg-blue-900/70 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 cursor-pointer transition"
                   data-print-hide-category="true"
                 >
-                  {currentCategory}
+                  {primaryCategory}
                 </button>
                 <span className="text-[10px] text-slate-400 font-mono">
                   Versão {localArticle.versao || 1}.0
@@ -2558,7 +2605,7 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
             {/* Wikidot / Fandom Categories Footer Bar */}
             {allCategories.length > 0 && (
               <div
-                className="no-print print:hidden article-categories-footer p-3 rounded-lg bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 text-xs flex items-center gap-2 flex-wrap not-prose"
+                className="no-print print:hidden article-categories-footer p-3 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 text-xs flex items-center gap-2 flex-wrap not-prose"
                 data-print-hide-category="true"
               >
                 <div className="flex items-center gap-1 font-bold text-slate-600 dark:text-slate-400 font-mono text-[11px]">

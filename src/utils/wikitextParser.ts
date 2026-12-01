@@ -4,6 +4,7 @@ import { formatExternalUrl } from './linkUtils';
 import { FileStorageService } from '../services/fileStorageService';
 import { templateService } from '../services/templateService';
 import { INFOBOX_THEME_COLORS } from './infoboxCatalog';
+import { normalizeCategoryKey } from './categoryResolver';
 import { WikiTemplate } from '../types';
 
 export interface TocItem {
@@ -42,7 +43,8 @@ export function parseWikitext(
     .replace(/<nowiki>[\s\S]*?<\/nowiki>/gi, protectPreHookLiteral)
     .replace(/```[a-zA-Z0-9_-]*\n[\s\S]*?```/g, protectPreHookLiteral)
     .replace(/<pre(?:\s+[^>]*)?>[\s\S]*?<\/pre>/gi, protectPreHookLiteral)
-    .replace(/<syntaxhighlight(?:\s+[^>]*)?>[\s\S]*?<\/syntaxhighlight>/gi, protectPreHookLiteral)
+    .replace(/<(?:syntaxhighlight|source)(?:\s+[^>]*)?>[\s\S]*?<\/(?:syntaxhighlight|source)>/gi, protectPreHookLiteral)
+    .replace(/<code(?:\s+[^>]*)?>[\s\S]*?<\/code>/gi, protectPreHookLiteral)
     .replace(/`[^`\n]+`/g, protectPreHookLiteral);
 
   // Aplica filtros registrados por extensões antes de iniciar o parsing do Wikitext
@@ -137,7 +139,8 @@ export function parseWikitext(
   text = text
     .replace(/```[a-zA-Z0-9_-]*\n[\s\S]*?```/g, protectPreTplLiteral)
     .replace(/<pre(?:\s+[^>]*)?>[\s\S]*?<\/pre>/gi, protectPreTplLiteral)
-    .replace(/<syntaxhighlight(?:\s+[^>]*)?>[\s\S]*?<\/syntaxhighlight>/gi, protectPreTplLiteral)
+    .replace(/<(?:syntaxhighlight|source)(?:\s+[^>]*)?>[\s\S]*?<\/(?:syntaxhighlight|source)>/gi, protectPreTplLiteral)
+    .replace(/<code(?:\s+[^>]*)?>[\s\S]*?<\/code>/gi, protectPreTplLiteral)
     .replace(/`[^`\n]+`/g, protectPreTplLiteral);
 
   // 0.22 Expand user-defined MediaWiki templates {{NomeDaPredefinição|parâmetro}} via templateService
@@ -230,36 +233,79 @@ export function parseWikitext(
     }
   });
 
-  // 1. Extract Categories: [[Categoria:Nome]] or [[Category:Name]] (supporting optional |sortKey)
-  text = text.replace(/\[\[(?:Categoria|Category):(.*?)\]\]/gi, (_m, cat) => {
-    const cleanCat = cat.split('|')[0].trim();
-    if (cleanCat && !categories.includes(cleanCat)) {
+  // 1. Extract Code Blocks & Inline Code BEFORE category extraction so literal examples (e.g. `[[Categoria:Exemplo]]`) are never stripped or treated as live tags
+  const renderCodeBlockHtml = (lang: string, code: string) => {
+    const cleanLang = (lang || '').trim();
+    const langLabel = cleanLang
+      ? `<div class="text-[10px] font-mono text-slate-400 border-b border-slate-700/60 pb-1 mb-2 uppercase">${escapeHtml(cleanLang)}</div>`
+      : '';
+    return `
+      <div class="wiki-code-block my-4 rounded-lg bg-slate-900 border border-slate-800 p-3.5 text-slate-100 font-mono text-xs overflow-x-auto shadow-xs not-prose">
+        ${langLabel}
+        <pre class="leading-relaxed"><code>${escapeHtml(code.trim())}</code></pre>
+      </div>
+    `;
+  };
+
+  text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, lang, code) =>
+    addBlockPlaceholder(renderCodeBlockHtml(lang, code))
+  );
+
+  text = text.replace(
+    /<pre(?:\s+(?:lang=["']?([^"'>]+)["']?|[^>]*))?>([\s\S]*?)<\/pre>/gi,
+    (_m, lang, code) => addBlockPlaceholder(renderCodeBlockHtml(lang || '', code))
+  );
+
+  text = text.replace(
+    /<(?:syntaxhighlight|source)(?:\s+lang=["']?([a-zA-Z0-9_-]+)["']?[^>]*)?>([\s\S]*?)<\/(?:syntaxhighlight|source)>/gi,
+    (_m, lang, code) => addBlockPlaceholder(renderCodeBlockHtml(lang || '', code))
+  );
+
+  text = text.replace(/<code(?:\s+[^>]*)?>([\s\S]*?)<\/code>/gi, (fullCode, codeInner) =>
+    addInlinePlaceholder(
+      `<code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-blue-700 dark:text-blue-300 font-mono text-xs border border-slate-200 dark:border-slate-700 font-semibold">${escapeHtml(String(codeInner || ''))}</code>`,
+      fullCode
+    )
+  );
+
+  text = text.replace(/`([^`\n]+)`/g, (fullCode, codeInner) =>
+    addInlinePlaceholder(
+      `<code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-blue-700 dark:text-blue-300 font-mono text-xs border border-slate-200 dark:border-slate-700 font-semibold">${escapeHtml(String(codeInner || ''))}</code>`,
+      fullCode
+    )
+  );
+
+  // 2. Extract Categories: [[Categoria:Nome]] or [[Category:Name]] (supporting optional whitespace, underscores, and |sortKey)
+  const categorySeen = new Set<string>();
+  const registerParsedCategory = (rawCat: string) => {
+    const cleanCat = rawCat
+      .split('|')[0]
+      .replace(/_/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const normKey = normalizeCategoryKey(cleanCat);
+    if (cleanCat && normKey && !categorySeen.has(normKey)) {
+      categorySeen.add(normKey);
       categories.push(cleanCat);
     }
+  };
+
+  text = text.replace(
+    /^[ \t]*(?:\[\[\s*(?:Categoria|Category)\s*:\s*[^\]\r\n]+?\s*\]\][ \t]*)+(?:\r?\n|$)/gim,
+    (fullLine) => {
+      const innerMatches = fullLine.matchAll(
+        /\[\[\s*(?:Categoria|Category)\s*:\s*([^\]\r\n]+?)\s*\]\]/gi
+      );
+      for (const m of innerMatches) {
+        registerParsedCategory(m[1]);
+      }
+      return '';
+    }
+  );
+
+  text = text.replace(/\[\[\s*(?:Categoria|Category)\s*:\s*([^\]\r\n]+?)\s*\]\]/gi, (_m, cat) => {
+    registerParsedCategory(cat);
     return '';
-  });
-
-  // 2. Extract Code Blocks: ```lang ... ``` or <pre>...</pre>
-  text = text.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_m, lang, code) => {
-    const langLabel = lang ? `<div class="text-[10px] font-mono text-slate-400 border-b border-slate-700/60 pb-1 mb-2 uppercase">${escapeHtml(lang)}</div>` : '';
-    const html = `
-      <div class="wiki-code-block my-4 rounded-lg bg-slate-900 border border-slate-800 p-3.5 text-slate-100 font-mono text-xs overflow-x-auto shadow-xs not-prose">
-        ${langLabel}
-        <pre class="leading-relaxed"><code>${escapeHtml(code.trim())}</code></pre>
-      </div>
-    `;
-    return addBlockPlaceholder(html);
-  });
-
-  text = text.replace(/<pre(?:\s+lang="([^"]*)")?>([\s\S]*?)<\/pre>/gi, (_m, lang, code) => {
-    const langLabel = lang ? `<div class="text-[10px] font-mono text-slate-400 border-b border-slate-700/60 pb-1 mb-2 uppercase">${escapeHtml(lang)}</div>` : '';
-    const html = `
-      <div class="wiki-code-block my-4 rounded-lg bg-slate-900 border border-slate-800 p-3.5 text-slate-100 font-mono text-xs overflow-x-auto shadow-xs not-prose">
-        ${langLabel}
-        <pre class="leading-relaxed"><code>${escapeHtml(code.trim())}</code></pre>
-      </div>
-    `;
-    return addBlockPlaceholder(html);
   });
 
   // 3. Extract MediaWiki Tables: {| ... |} (supports whitespace/newlines like {\n|)
@@ -274,7 +320,7 @@ export function parseWikitext(
   // Handle standard <ref> tags first to populate namedRefsMap
   text = text.replace(/<ref(?:\s+name=["']([^"']+)["'])?>([\s\S]*?)<\/ref>/gi, (fullRef, name, refContent) => {
     const cleanContent = refContent.trim();
-    const cleanTooltip = cleanContent
+    const cleanTooltip = resolveRawInline(cleanContent)
       .replace(/<[^>]*>/g, '')
       .replace(/\[\[(.*?)(?:\|(.*?))?\]\]/g, (_m, p1, p2) => p2 || p1)
       .replace(/"/g, '&quot;');
@@ -379,7 +425,7 @@ export function parseWikitext(
     onSeeAlso: (targets) => addBlockPlaceholder(renderSeeAlso(targets)),
     onCitationNeeded: () => addInlinePlaceholder(renderCitationNeeded(), '{{Carece de fontes}}'),
     onDisambig: (content) => addBlockPlaceholder(renderDisambig(content)),
-    onCitationTemplate: (content) => addInlinePlaceholder(renderCitationTemplate(content), `{{${content}}}`),
+    onCitationTemplate: (content) => addInlinePlaceholder(renderCitationTemplate(resolveRawInline(content)), `{{${resolveRawInline(content)}}}`),
     onCollapsible: (content) => addBlockPlaceholder(renderCollapsibleTemplate(content, inlinePlaceholders)),
     onAmbox: (kind, content) => addBlockPlaceholder(renderAmbox(kind, content, inlinePlaceholders)),
     onNavbox: (content) => addBlockPlaceholder(renderNavbox(content, inlinePlaceholders)),
@@ -387,7 +433,7 @@ export function parseWikitext(
     onHatnote: (content) => addBlockPlaceholder(renderHatnote(content, inlinePlaceholders)),
     onColumns: (content) => addBlockPlaceholder(renderColumns(content, inlinePlaceholders)),
     onReflist: () => addBlockPlaceholder('___WIKI_REFLIST_PLACEHOLDER___'),
-    onGenericTemplate: (name, params) => addInlinePlaceholder(renderGenericBadge(name, params), `{{${name}${params.length ? '|' + params.join('|') : ''}}}`),
+    onGenericTemplate: (name, params) => addInlinePlaceholder(renderGenericBadge(name, params.map(resolveRawInline)), `{{${name}${params.length ? '|' + params.map(resolveRawInline).join('|') : ''}}}`),
   });
 
   // 9. Line-by-Line Section & Block Parsing
@@ -924,7 +970,7 @@ export function formatInline(text: string, inlineMap?: Map<string, string>): str
     const cleanTarget = rawTarget.replace(/^:\s*/, '').trim();
     if (
       !hasLeadingColon &&
-      (cleanTarget.toLowerCase().startsWith('categoria:') || cleanTarget.toLowerCase().startsWith('category:'))
+      /^(?:categoria|category)\s*:/i.test(cleanTarget)
     ) {
       return '';
     }
