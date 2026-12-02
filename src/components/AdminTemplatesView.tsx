@@ -58,6 +58,7 @@ export const AdminTemplatesView: React.FC<AdminTemplatesViewProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<SortOption>('name_asc');
+  const [visibleLimit, setVisibleLimit] = useState<number>(80);
 
   // Seleção e inspetor
   const [selectedId, setSelectedId] = useState<string | null>(() => {
@@ -196,6 +197,10 @@ export const AdminTemplatesView: React.FC<AdminTemplatesViewProps> = ({
       return a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' });
     });
   }, [templates, searchQuery, categoryFilter, sortBy]);
+
+  useEffect(() => {
+    setVisibleLimit(80);
+  }, [searchQuery, categoryFilter, sortBy]);
 
   const selectedTemplate = useMemo(
     () => templates.find((t) => t.id === selectedId) || filteredTemplates[0] || null,
@@ -980,7 +985,7 @@ export const AdminTemplatesView: React.FC<AdminTemplatesViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
-                  {filteredTemplates.map((tpl) => {
+                  {filteredTemplates.slice(0, visibleLimit).map((tpl) => {
                     const isSelected = selectedTemplate?.id === tpl.id;
                     const paramList = (
                       tpl.parameters?.length
@@ -1054,6 +1059,20 @@ export const AdminTemplatesView: React.FC<AdminTemplatesViewProps> = ({
                   })}
                 </tbody>
               </table>
+              {filteredTemplates.length > visibleLimit && (
+                <div className="p-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900/60 text-xs">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Exibindo {visibleLimit} de {filteredTemplates.length} pré-definições
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((n) => n + 80)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                  >
+                    Mostrar mais (+80)
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

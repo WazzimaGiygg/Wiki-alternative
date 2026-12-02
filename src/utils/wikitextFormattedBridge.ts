@@ -230,18 +230,28 @@ export function wikitextToFormattedHtml(
     )
   );
 
-  // 4. Galerias e Blocos Recolhíveis
+  // 4. Galerias e Blocos Wikidot / Recolhíveis
   text = text.replace(/<gallery(?:\s+[^>]*)?>[\s\S]*?<\/gallery>/gi, (raw) => pushToken(raw, true));
+  text = text.replace(/\[\[code(?:\s+[^\]]*)?\]\][\s\S]*?\[\[\/code\]\]/gi, (raw) => pushToken(raw, true));
+  text = text.replace(/\[\[note\]\][\s\S]*?\[\[\/note\]\]/gi, (raw) => pushToken(raw, true));
+  text = text.replace(/\[\[callout(?:\s+[^\]]*)?\]\][\s\S]*?\[\[\/callout\]\]/gi, (raw) => pushToken(raw, true));
+  text = text.replace(/\[\[quote(?:\s+[^\]]*)?\]\][\s\S]*?\[\[\/quote\]\]/gi, (raw) => pushToken(raw, true));
+  text = text.replace(/\[\[tabview\]\][\s\S]*?\[\[\/tabview\]\]/gi, (raw) => pushToken(raw, true));
   text = text.replace(/\[\[collapsible(?:\s+[^\]]*)?\]\][\s\S]*?\[\[\/collapsible\]\]/gi, (raw) =>
     pushToken(raw, true)
   );
+  text = text.replace(/\[\[div(?:\s+[^\]]*)?\]\][\s\S]*?\[\[\/div\]\]/gi, (raw) => pushToken(raw, true));
+  text = text.replace(/\[\[(?:toc|module\s+[^\]]+)(?:\s+[^\]]*)?\]\]/gi, (raw) => pushToken(raw, true));
+  text = text.replace(/\[\[footnote\]\][\s\S]*?\[\[\/footnote\]\]/gi, (raw) => pushToken(raw, false));
+  text = text.replace(/\[\[size\s+[^\]]+\]\][\s\S]*?\[\[\/size\]\]/gi, (raw) => pushToken(raw, false));
+  text = text.replace(/\[\[span(?:\s+[^\]]*)?\]\][\s\S]*?\[\[\/span\]\]/gi, (raw) => pushToken(raw, false));
 
   // 5. Tabelas MediaWiki {| ... |} (aceita quebra após '{')
   text = text.replace(/\{\s*\|[\s\S]*?\|\}/g, (raw) => pushToken(raw, true));
 
   // 6. Predefinições, Infoboxes, ParserFunctions e Variáveis Mágicas {{...}}
   const inlineTemplateNames =
-    /^(?:sim|não|nao|parcial|atalho|carece de fontes|cn|citation needed|pagename|sitename|currentyear|currentmonth|currentday|currentdate|numberofpages|versão|versao|!|lc:|uc:|lcfirst:|ucfirst:|#expr:|citar\b)/i;
+    /^(?:sim|não|nao|yes|no|check|cross|done|feito|talvez|parcial|atalho|afi|ipa|etiqueta|badge|sic|convert|converter|calcular idade|falecimento e idade|idade|flag|bandeira|bnf|viaf|orcid|gnd|lccn|isbn|issn|doi|rfc|pmid|pmc|arxiv|oclc|jstor|ol|hal|carece de fontes|cn|citation needed|pagename|fullpagename|talkpagename|sitename|currentyear|currentmonth|currentmonthname|currentday|currentdate|currenttime|numberofpages|versão|versao|!|lc:|uc:|lcfirst:|ucfirst:|#expr:|citar\b|cite\b)/i;
   text = extractBalancedCurlyBlocks(
     text,
     (raw, isBlock) => pushToken(raw, isBlock),
@@ -250,7 +260,7 @@ export function wikitextToFormattedHtml(
       if (raw.includes('\n')) return true;
       if (inlineTemplateNames.test(inner)) return false;
       if (
-        /^(?:infobox|info\/|aviso|notice|info\b|nota|destaque|atenção|atencao|ambox|esboço|esboco|carece_de_fontes|atualizar|citação|citacao|portal|reflist|navbox|artigo principal|ver também|desambiguação|colunas|oculto|userbox|galeria)\b/i.test(
+        /^(?:infobox|infocaixa|info\/|ficha|aviso|notice|info\b|nota|destaque|atenção|atencao|ambox|esboço|esboco|carece_de_fontes|atualizar|citação|citacao|portal|reflist|navbox|artigo principal|ver também|desambiguação|colunas|oculto|userbox|galeria|poema|sucessão|sucessao|pedido)\b/i.test(
           inner
         )
       ) {

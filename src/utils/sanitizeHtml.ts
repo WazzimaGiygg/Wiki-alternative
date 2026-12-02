@@ -14,17 +14,19 @@ export function sanitizeHtml(dirty: string | null | undefined): string {
     return DOMPurify.sanitize(dirty, {
       ALLOWED_TAGS: [
         'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'span', 'strong', 'em', 'b', 'i', 'u', 's',
-        'sub', 'sup', 'small', 'mark', 'code', 'pre', 'blockquote', 'cite', 'center', 'hr', 'br',
+        'sub', 'sup', 'small', 'big', 'mark', 'code', 'pre', 'blockquote', 'cite', 'center', 'hr', 'br',
         'ul', 'ol', 'li', 'dl', 'dt', 'dd',
         'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption',
-        'a', 'img', 'div', 'section', 'article', 'aside', 'details', 'summary',
-        'figure', 'figcaption', 'abbr', 'time', 'kbd', 'var', 'samp', 'del', 'ins',
+        'a', 'img', 'div', 'section', 'article', 'aside', 'details', 'summary', 'footer', 'header', 'nav',
+        'figure', 'figcaption', 'abbr', 'time', 'kbd', 'var', 'samp', 'del', 'ins', 'q', 'font',
+        'ruby', 'rp', 'rt',
         'math', 'semantics', 'mrow', 'mi', 'mo', 'mn', 'msup', 'msub', 'mfrac', 'msqrt', 'mspace', 'mtext', 'annotation'
       ],
       ALLOWED_ATTR: [
         'href', 'target', 'rel', 'title', 'src', 'alt', 'width', 'height',
         'class', 'id', 'name', 'align', 'colspan', 'rowspan', 'border', 'cellpadding', 'cellspacing',
-        'loading', 'decoding', 'encoding', 'xmlns', 'data-*', 'aria-*', 'role', 'tabindex'
+        'loading', 'decoding', 'encoding', 'xmlns', 'datetime', 'open', 'cite', 'scope', 'referrerpolicy',
+        'data-*', 'aria-*', 'role', 'tabindex'
       ],
       ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|mailto|tel|callto|cid|xmpp):|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
       ADD_ATTR: ['target', 'rel'],

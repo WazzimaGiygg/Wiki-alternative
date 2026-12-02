@@ -20,6 +20,8 @@ import {
 } from 'firebase/firestore';
 import { getDb, getAuthSafe, handleFirestoreError, OperationType } from './firebase';
 import { WikiTemplate, CreateTemplateInput, UpdateTemplateInput } from '../types';
+import { IMPORTED_REPO_TEMPLATES } from '../data/importedRepoTemplates';
+import { processParserFunctionsAndVariables } from '../utils/parserFunctions';
 
 const COLLECTION_NAME = 'templates';
 const LOCAL_STORAGE_KEY = 'wikizero_templates_cache_v1';
@@ -103,8 +105,8 @@ const BUILTIN_PARSER_TEMPLATES = new Set<string>([
   'referencias',
 ]);
 
-// Templates iniciais reutilizáveis (seed para quando o banco estiver vazio ou offline)
-const SEED_TEMPLATES: WikiTemplate[] = [
+// Templates iniciais reutilizáveis (4 modelos base + pré-definições importadas dos repositórios Wiki-WazzimaGiygg-World e NotMediaWiki-Beta-)
+const BASE_SEED_TEMPLATES: WikiTemplate[] = [
   {
     id: 'tpl-dica',
     name: 'Dica',
@@ -163,31 +165,67 @@ const SEED_TEMPLATES: WikiTemplate[] = [
   },
 ];
 
+function computeSeedKey(rawName: string): string {
+  return (rawName || '')
+    .replace(/^:\s*/, '')
+    .replace(/^(?:Predefini[çc][ãa]o|Template|MW)\s*:\s*/i, '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[_\s]+/g, ' ')
+    .trim();
+}
+
+const SEED_TEMPLATES: WikiTemplate[] = (() => {
+  const seen = new Set<string>(BASE_SEED_TEMPLATES.map((t) => computeSeedKey(t.name)));
+  const merged = [...BASE_SEED_TEMPLATES];
+  for (const tpl of IMPORTED_REPO_TEMPLATES) {
+    const key = computeSeedKey(tpl.name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    merged.push(tpl);
+  }
+  return merged;
+})();
+
+const SEED_LOOKUP_MAP = new Map<string, WikiTemplate>(
+  SEED_TEMPLATES.map((t) => [computeSeedKey(t.name), t])
+);
+
 type TemplatesListener = (templates: WikiTemplate[]) => void;
 
 export class TemplateService {
   private static listeners = new Set<TemplatesListener>();
   private static hasSyncedFirestore = false;
   private static syncPromise: Promise<WikiTemplate[]> | null = null;
+  private static cachedMergedList: WikiTemplate[] | null = null;
+  private static cachedLookupMap: Map<string, WikiTemplate> | null = null;
+
+  private static invalidateMemoryCache(): void {
+    this.cachedMergedList = null;
+    this.cachedLookupMap = null;
+  }
 
   /**
    * Normaliza o nome de exibição do template (remove prefixos Template: / Predefinição:).
    */
   public static normalizeTemplateName(name: string): string {
     return (name || '')
+      .replace(/^:\s*/, '')
       .replace(/^(?:Predefini[çc][ãa]o|Template|MW)\s*:\s*/i, '')
       .trim();
   }
 
   /**
-   * Chave canônica para comparação case-insensitive e sem acentos.
+   * Chave canônica para comparação case-insensitive, sem acentos e tratando `_` como espaço.
    */
   public static toLookupKey(name: string): string {
     return this.normalizeTemplateName(name)
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
-      .replace(/\s+/g, ' ')
+      .replace(/[_\s]+/g, ' ')
       .trim();
   }
 
@@ -451,35 +489,49 @@ export class TemplateService {
   public static processWikitext(
     wikitext: string,
     customTemplates?: WikiTemplate[],
-    maxDepth: number = 5
+    maxDepth: number = 5,
+    articleTitle?: string
   ): string {
-    return this.expandWikitextTemplates(wikitext, customTemplates, maxDepth);
+    return this.expandWikitextTemplates(wikitext, customTemplates, maxDepth, articleTitle);
+  }
+
+  private static getExpandableTemplateMap(customTemplates?: WikiTemplate[]): Map<string, WikiTemplate> {
+    if (!customTemplates && this.cachedLookupMap) {
+      return this.cachedLookupMap;
+    }
+
+    const templates = customTemplates ?? this.getFromLocalCache();
+    const map = new Map<string, WikiTemplate>();
+    if (templates) {
+      for (const tpl of templates) {
+        if (!tpl || !tpl.name) continue;
+        const key = this.toLookupKey(tpl.name);
+        if (!this.isBuiltInParserTemplate(key)) {
+          map.set(key, tpl);
+        }
+      }
+    }
+
+    if (!customTemplates) {
+      this.cachedLookupMap = map;
+    }
+    return map;
   }
 
   /**
    * Expande invocações de pré-definições customizadas {{NomeDaPredefinição|parâmetro}}
-   * em um texto wikitexto, com suporte a recursão controlada, parâmetros posicionais/nomeados
-   * e diretivas MediaWiki <noinclude> / <includeonly>.
+   * em um texto wikitexto, com suporte a recursão controlada, parâmetros posicionais/nomeados,
+   * funções de parser (#if, #ifeq, #switch, #expr) e diretivas MediaWiki <onlyinclude>/<noinclude>/<includeonly>.
    */
   public static expandWikitextTemplates(
     wikitext: string,
     customTemplates?: WikiTemplate[],
-    maxDepth: number = 5
+    maxDepth: number = 5,
+    articleTitle?: string
   ): string {
     if (!wikitext || !wikitext.includes('{{')) return wikitext;
 
-    const templates = customTemplates ?? this.getCachedTemplatesSync();
-    if (!templates || templates.length === 0) return wikitext;
-
-    const templateMap = new Map<string, WikiTemplate>();
-    for (const tpl of templates) {
-      if (!tpl || !tpl.name) continue;
-      const key = this.toLookupKey(tpl.name);
-      if (!this.isBuiltInParserTemplate(key)) {
-        templateMap.set(key, tpl);
-      }
-    }
-
+    const templateMap = this.getExpandableTemplateMap(customTemplates);
     if (templateMap.size === 0) return wikitext;
 
     const expandPass = (input: string, depth: number, activeStack: Set<string>): string => {
@@ -498,8 +550,12 @@ export class TemplateService {
               i = closeIdx + 9;
               continue;
             }
-          } else if (/^<(?:pre|syntaxhighlight)(?:\s|>)/i.test(lowerTail)) {
-            const tagName = lowerTail.startsWith('<pre') ? 'pre' : 'syntaxhighlight';
+          } else if (/^<(?:pre|syntaxhighlight|source)(?:\s|>)/i.test(lowerTail)) {
+            const tagName = lowerTail.startsWith('<pre')
+              ? 'pre'
+              : lowerTail.startsWith('<source')
+              ? 'source'
+              : 'syntaxhighlight';
             const closeIdx = input.toLowerCase().indexOf(`</${tagName}>`, i + tagName.length + 1);
             if (closeIdx !== -1) {
               const endPos = closeIdx + tagName.length + 3;
@@ -561,13 +617,31 @@ export class TemplateService {
               const matched = templateMap.get(lookupKey);
 
               if (matched && !activeStack.has(lookupKey)) {
-                const args = this.parseInvocationArgs(rawBody);
-                // Na transclusão MediaWiki: remove <noinclude>...</noinclude> e mantém <includeonly>...</includeonly>
-                let transcludedBody = matched.content
+                const expandedBodyForArgs =
+                  rawBody && rawBody.includes('{{')
+                    ? expandPass(rawBody, depth + 1, activeStack)
+                    : rawBody;
+                const args = this.parseInvocationArgs(expandedBodyForArgs);
+
+                // Na transclusão MediaWiki: aplica <onlyinclude>, remove <noinclude> e desembrulha <includeonly>
+                let transcludedBody = matched.content;
+                const onlyMatches = Array.from(
+                  transcludedBody.matchAll(/<onlyinclude>([\s\S]*?)<\/onlyinclude>/gi)
+                );
+                if (onlyMatches.length > 0) {
+                  transcludedBody = onlyMatches.map((m) => m[1]).join('');
+                }
+                transcludedBody = transcludedBody
                   .replace(/<noinclude>[\s\S]*?<\/noinclude>/gi, '')
-                  .replace(/<\/?includeonly>/gi, '');
+                  .replace(/<\/?(?:includeonly|onlyinclude)>/gi, '');
 
                 transcludedBody = this.render(transcludedBody, args, args['1'] || '');
+                if (transcludedBody.includes('{{')) {
+                  transcludedBody = processParserFunctionsAndVariables(
+                    transcludedBody,
+                    articleTitle
+                  );
+                }
 
                 const nextStack = new Set(activeStack);
                 nextStack.add(lookupKey);
@@ -841,14 +915,7 @@ export class TemplateService {
     } catch {
       // ignore
     }
-    for (const seed of SEED_TEMPLATES) {
-      const exists = this.getFromLocalCache().some(
-        (t) => t && (t.id === seed.id || this.toLookupKey(t.name) === this.toLookupKey(seed.name))
-      );
-      if (!exists) {
-        this.saveToLocalCache(seed);
-      }
-    }
+    this.invalidateMemoryCache();
     this.notifyListeners();
     return this.getFromLocalCache();
   }
@@ -949,61 +1016,80 @@ export class TemplateService {
     }
   }
 
-  private static getFromLocalCache(): WikiTemplate[] {
-    const deletedSeeds = this.getDeletedSeedKeys();
-    const activeSeeds = SEED_TEMPLATES.filter(
-      (seed) => !deletedSeeds.has(seed.id) && !deletedSeeds.has(this.toLookupKey(seed.name))
-    );
-
+  private static readStoredCustomOverrides(): WikiTemplate[] {
     try {
       const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          const merged = [...parsed];
-          for (const seed of activeSeeds) {
-            if (!merged.some((t) => t && this.toLookupKey(t.name) === this.toLookupKey(seed.name))) {
-              merged.push(seed);
-            }
-          }
-          return merged;
+          return parsed.filter((t): t is WikiTemplate => Boolean(t && typeof t === 'object' && t.name));
         }
       }
     } catch {
       // Ignora erro de JSON
     }
+    return [];
+  }
+
+  private static persistCustomOverrides(list: WikiTemplate[]): void {
+    // Armazena apenas pré-definições criadas ou modificadas pelo usuário/Firestore para evitar estourar cota do localStorage com seeds estáticos
+    const overridesOnly = list.filter((tpl) => {
+      const seed = SEED_LOOKUP_MAP.get(this.toLookupKey(tpl.name));
+      if (!seed) return true;
+      return tpl.content !== seed.content || tpl.description !== seed.description || tpl.category !== seed.category;
+    });
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(activeSeeds));
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(overridesOnly));
     } catch {
-      // ignore
+      // ignore storage quota errors
     }
-    return [...activeSeeds];
+  }
+
+  private static getFromLocalCache(): WikiTemplate[] {
+    if (this.cachedMergedList) {
+      return this.cachedMergedList;
+    }
+
+    const deletedSeeds = this.getDeletedSeedKeys();
+    const activeSeeds = SEED_TEMPLATES.filter(
+      (seed) => !deletedSeeds.has(seed.id) && !deletedSeeds.has(this.toLookupKey(seed.name))
+    );
+
+    const stored = this.readStoredCustomOverrides();
+    const merged: WikiTemplate[] = [...stored];
+    const seenKeys = new Set<string>(stored.map((t) => this.toLookupKey(t.name)));
+
+    for (const seed of activeSeeds) {
+      const key = this.toLookupKey(seed.name);
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        merged.push(seed);
+      }
+    }
+
+    this.cachedMergedList = merged;
+    return merged;
   }
 
   private static saveToLocalCache(template: WikiTemplate): void {
     const list = [...this.getFromLocalCache()];
+    const targetKey = this.toLookupKey(template.name);
     const idx = list.findIndex(
-      (t) => t && (t.id === template.id || this.toLookupKey(t.name) === this.toLookupKey(template.name))
+      (t) => t && (t.id === template.id || this.toLookupKey(t.name) === targetKey)
     );
     if (idx >= 0) {
       list[idx] = template;
     } else {
       list.push(template);
     }
-    try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(list));
-    } catch {
-      // ignore storage quota errors
-    }
+    this.invalidateMemoryCache();
+    this.persistCustomOverrides(list);
   }
 
   private static deleteFromLocalCache(id: string): void {
     const list = (this.getFromLocalCache() || []).filter((t) => t && t.id !== id);
-    try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(list));
-    } catch {
-      // ignore
-    }
+    this.invalidateMemoryCache();
+    this.persistCustomOverrides(list);
   }
 }
 
@@ -1020,10 +1106,10 @@ export const templateService = {
   buildInvocationSnippet: (template: WikiTemplate) => TemplateService.buildInvocationSnippet(template),
   render: (templateContent: string, params?: Record<string, string>, fallbackContent?: string) =>
     TemplateService.render(templateContent, params, fallbackContent),
-  processWikitext: (wikitext: string, customTemplates?: WikiTemplate[], maxDepth?: number) =>
-    TemplateService.processWikitext(wikitext, customTemplates, maxDepth),
-  expandWikitextTemplates: (wikitext: string, customTemplates?: WikiTemplate[], maxDepth?: number) =>
-    TemplateService.expandWikitextTemplates(wikitext, customTemplates, maxDepth),
+  processWikitext: (wikitext: string, customTemplates?: WikiTemplate[], maxDepth?: number, articleTitle?: string) =>
+    TemplateService.processWikitext(wikitext, customTemplates, maxDepth, articleTitle),
+  expandWikitextTemplates: (wikitext: string, customTemplates?: WikiTemplate[], maxDepth?: number, articleTitle?: string) =>
+    TemplateService.expandWikitextTemplates(wikitext, customTemplates, maxDepth, articleTitle),
   getCachedTemplatesSync: () => TemplateService.getCachedTemplatesSync(),
   subscribe: (listener: TemplatesListener) => TemplateService.subscribe(listener),
   refreshFromFirestore: (force?: boolean) => TemplateService.refreshFromFirestore(force),

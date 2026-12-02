@@ -57,6 +57,8 @@ export const PredefinicoesModal: React.FC<PredefinicoesModalProps> = ({
     MEDIAWIKI_PREDEFINICOES[0].snippet
   );
   const [copied, setCopied] = useState(false);
+  const [catalogVisibleLimit, setCatalogVisibleLimit] = useState(120);
+  const [customVisibleLimit, setCustomVisibleLimit] = useState(120);
 
   // Estado das Predefinições Personalizadas (TemplateService)
   const [customTemplates, setCustomTemplates] = useState<WikiTemplate[]>(() =>
@@ -114,6 +116,14 @@ export const PredefinicoesModal: React.FC<PredefinicoesModalProps> = ({
       setCustomInvocationSnippet('');
     }
   }, [selectedCustom]);
+
+  useEffect(() => {
+    setCatalogVisibleLimit(120);
+  }, [selectedCategory, searchQuery]);
+
+  useEffect(() => {
+    setCustomVisibleLimit(120);
+  }, [customSearch]);
 
   const filteredTemplates = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -428,38 +438,51 @@ export const PredefinicoesModal: React.FC<PredefinicoesModalProps> = ({
                     Nenhuma predefinição encontrada para "{searchQuery}".
                   </div>
                 ) : (
-                  filteredTemplates.map((tpl) => {
-                    const isSelected = tpl.id === selectedTemplate.id;
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        onClick={() => setSelectedTemplate(tpl)}
-                        className={`w-full text-left px-3 py-2.5 flex items-start gap-2.5 transition cursor-pointer ${
-                          isSelected
-                            ? 'bg-blue-50 dark:bg-blue-950/40 border-l-2 border-l-blue-600'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                        }`}
-                      >
-                        <span className="text-base leading-none mt-0.5 flex-shrink-0">
-                          {tpl.icon}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                              {`{{${tpl.name}}}`}
-                            </span>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium flex-shrink-0">
-                              {tpl.placement === 'inline' ? 'Inline' : 'Bloco'}
-                            </span>
+                  <>
+                    {filteredTemplates.slice(0, catalogVisibleLimit).map((tpl) => {
+                      const isSelected = tpl.id === selectedTemplate.id;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => setSelectedTemplate(tpl)}
+                          className={`w-full text-left px-3 py-2.5 flex items-start gap-2.5 transition cursor-pointer ${
+                            isSelected
+                              ? 'bg-blue-50 dark:bg-blue-950/40 border-l-2 border-l-blue-600'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                          }`}
+                        >
+                          <span className="text-base leading-none mt-0.5 flex-shrink-0">
+                            {tpl.icon}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                                {`{{${tpl.name}}}`}
+                              </span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium flex-shrink-0">
+                                {tpl.placement === 'inline' ? 'Inline' : 'Bloco'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 line-clamp-2">
+                              {tpl.summary}
+                            </p>
                           </div>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 line-clamp-2">
-                            {tpl.summary}
-                          </p>
-                        </div>
-                      </button>
-                    );
-                  })
+                        </button>
+                      );
+                    })}
+                    {filteredTemplates.length > catalogVisibleLimit && (
+                      <div className="p-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => setCatalogVisibleLimit((n) => n + 120)}
+                          className="w-full py-1.5 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                        >
+                          Carregar mais ({filteredTemplates.length - catalogVisibleLimit} restantes)
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -600,42 +623,55 @@ export const PredefinicoesModal: React.FC<PredefinicoesModalProps> = ({
                     </button>
                   </div>
                 ) : (
-                  filteredCustomTemplates.map((tpl) => {
-                    const isSelected = !isEditingCustom && selectedCustom?.id === tpl.id;
-                    return (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        onClick={() => {
-                          setIsEditingCustom(false);
-                          setSelectedCustom(tpl);
-                          setConfirmDeleteId(null);
-                        }}
-                        className={`w-full text-left px-3 py-2.5 flex items-start gap-2.5 transition cursor-pointer ${
-                          isSelected
-                            ? 'bg-blue-50 dark:bg-blue-950/40 border-l-2 border-l-blue-600'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                        }`}
-                      >
-                        <Sparkles size={14} className="text-blue-600 dark:text-blue-400 mt-0.5 flex-shrink-0" />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                              {`{{${tpl.name}}}`}
-                            </span>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium flex-shrink-0">
-                              {tpl.category || 'Geral'}
-                            </span>
+                  <>
+                    {filteredCustomTemplates.slice(0, customVisibleLimit).map((tpl) => {
+                      const isSelected = !isEditingCustom && selectedCustom?.id === tpl.id;
+                      return (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => {
+                            setIsEditingCustom(false);
+                            setSelectedCustom(tpl);
+                            setConfirmDeleteId(null);
+                          }}
+                          className={`w-full text-left px-3 py-2.5 flex items-start gap-2.5 transition cursor-pointer ${
+                            isSelected
+                              ? 'bg-blue-50 dark:bg-blue-950/40 border-l-2 border-l-blue-600'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                          }`}
+                        >
+                          <Sparkles size={14} className="text-blue-600 dark:text-blue-400 mt-0.5 flex-shrink-0" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                                {`{{${tpl.name}}}`}
+                              </span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium flex-shrink-0">
+                                {tpl.category || 'Geral'}
+                              </span>
+                            </div>
+                            {tpl.description && (
+                              <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 line-clamp-2">
+                                {tpl.description}
+                              </p>
+                            )}
                           </div>
-                          {tpl.description && (
-                            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 line-clamp-2">
-                              {tpl.description}
-                            </p>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })
+                        </button>
+                      );
+                    })}
+                    {filteredCustomTemplates.length > customVisibleLimit && (
+                      <div className="p-3 text-center">
+                        <button
+                          type="button"
+                          onClick={() => setCustomVisibleLimit((n) => n + 120)}
+                          className="w-full py-1.5 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                        >
+                          Carregar mais ({filteredCustomTemplates.length - customVisibleLimit} restantes)
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>

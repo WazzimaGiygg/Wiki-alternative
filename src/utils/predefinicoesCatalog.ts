@@ -1,9 +1,16 @@
+import { NMW_BUILTIN_CATALOG, NmwTemplateCatalogItem } from '../data/nmwCatalogData';
+import { IMPORTED_REPO_TEMPLATES } from '../data/importedRepoTemplates';
+
 export type PredefinicaoCategoryId =
   | 'manutencao'
   | 'navegacao'
+  | 'infocaixa'
   | 'citacoes'
   | 'formatacao'
-  | 'comunidade';
+  | 'dados'
+  | 'comunidade'
+  | 'administracao'
+  | 'wikidot';
 
 export interface PredefinicaoParamDoc {
   name: string;
@@ -35,6 +42,11 @@ export const PREDEFINICAO_CATEGORIES: {
     description: 'Caixas de aviso no topo do artigo (estilo Ambox MediaWiki)',
   },
   {
+    id: 'infocaixa',
+    label: 'Infocaixas & Fichas',
+    description: 'Fichas técnicas laterais para biografias, locais, obras, software e mais',
+  },
+  {
     id: 'navegacao',
     label: 'Navegação & Hatnotes',
     description: 'Navbox, portais, desambiguação e ligações de topo',
@@ -42,21 +54,36 @@ export const PREDEFINICAO_CATEGORIES: {
   {
     id: 'citacoes',
     label: 'Citações & Referências',
-    description: 'Marcadores de fontes e citações bibliográficas estruturadas',
+    description: 'Marcadores de fontes, identificadores e citações bibliográficas estruturadas',
   },
   {
     id: 'formatacao',
     label: 'Formatação & Layout',
-    description: 'Citações destacadas, blocos expansíveis, colunas e notas',
+    description: 'Citações destacadas, blocos expansíveis, colunas, selos e notas',
+  },
+  {
+    id: 'dados',
+    label: 'Dados & Conversões',
+    description: 'Datas, idades, conversões de unidades, moedas, coordenadas e rótulos',
   },
   {
     id: 'comunidade',
     label: 'Comunidade & Perfil',
     description: 'Userboxes e caixas de páginas de usuário',
   },
+  {
+    id: 'administracao',
+    label: 'Administração & MediaWiki',
+    description: 'Avisos administrativos, proteções, bloqueios e histórico de revisão',
+  },
+  {
+    id: 'wikidot',
+    label: 'Sintaxe Wikidot',
+    description: 'Blocos [[note]], [[callout]], [[tabview]], [[collapsible]] e módulos',
+  },
 ];
 
-export const MEDIAWIKI_PREDEFINICOES: MediaWikiPredefinicao[] = [
+const CORE_MEDIAWIKI_PREDEFINICOES: MediaWikiPredefinicao[] = [
   // ── MANUTENÇÃO & AVISOS (AMBOX) ─────────────────────────────────────────────
   {
     id: 'sem-fontes',
@@ -435,3 +462,220 @@ export const MEDIAWIKI_PREDEFINICOES: MediaWikiPredefinicao[] = [
     ],
   },
 ];
+
+function normalizeCatalogKey(raw: string): string {
+  return (raw || '')
+    .replace(/^:\s*/, '')
+    .replace(/^(?:Predefini[çc][ãa]o|Template|MW)\s*:\s*/i, '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[_\s]+/g, ' ')
+    .trim();
+}
+
+const CATEGORY_ICON_MAP: Record<PredefinicaoCategoryId, string> = {
+  manutencao: '⚠️',
+  infocaixa: '🗂️',
+  navegacao: '🧭',
+  citacoes: '📖',
+  formatacao: '✨',
+  dados: '📊',
+  comunidade: '🪪',
+  administracao: '🛡️',
+  wikidot: '🧩',
+};
+
+function mapNmwCategory(item: NmwTemplateCatalogItem): PredefinicaoCategoryId {
+  const key = normalizeCatalogKey(item.name);
+  if (
+    item.category === 'editorial' &&
+    /^(?:citar|cite|isbn|doi|issn|pmid|pmc|arxiv|bibcode|hdl|oclc|jstor|ol|hal|ref\b|sem fontes|carece)/i.test(
+      key
+    )
+  ) {
+    return 'citacoes';
+  }
+  switch (item.category) {
+    case 'avisos':
+      return 'manutencao';
+    case 'navegacao':
+      return 'navegacao';
+    case 'infocaixa':
+      return 'infocaixa';
+    case 'dados':
+      return 'dados';
+    case 'administracao':
+      return 'administracao';
+    case 'wikidot':
+      return 'wikidot';
+    case 'editorial':
+    default:
+      return 'formatacao';
+  }
+}
+
+function buildSnippetFromNmwItem(item: NmwTemplateCatalogItem): string {
+  if (item.snippetPattern && item.snippetPattern.trim()) {
+    return item.snippetPattern.trim();
+  }
+  if (item.syntaxStyle === 'wikidot') {
+    const cleanSlug = item.name.toLowerCase().replace(/\s+/g, ' ');
+    return `[[${cleanSlug}]]`;
+  }
+  if (!item.params || item.params.length === 0) {
+    return `{{${item.name}}}`;
+  }
+  const args = item.params.slice(0, 4).map((p) => {
+    const sample = p.example || `Valor de ${p.name}`;
+    return /^\d+$/.test(p.name.trim()) ? sample : `${p.name}=${sample}`;
+  });
+  return `{{${item.name}|${args.join('|')}}}`;
+}
+
+function inferWwwCategory(name: string, content: string): PredefinicaoCategoryId {
+  const key = normalizeCatalogKey(name);
+  if (
+    key.startsWith('info/') ||
+    key.startsWith('infobox') ||
+    key.startsWith('infocaixa') ||
+    key.startsWith('ficha') ||
+    /\{\{\s*(?:infobox|info\/)/i.test(content)
+  ) {
+    return 'infocaixa';
+  }
+  if (
+    /^(?:citar|cite|isbn|issn|doi|pmid|pmc|arxiv|reflist|referencias|carece|sem fontes|mais fontes|harv|sfn)\b/i.test(
+      key
+    )
+  ) {
+    return 'citacoes';
+  }
+  if (
+    /^(?:bloqueio|desbloqueio|proteg|protec|eliminacao|pe\b|esr\b|pedido|checkuser|sysop|burocrata|supress|reversao|bandeira de bot|conta|ban)/i.test(
+      key
+    )
+  ) {
+    return 'administracao';
+  }
+  if (
+    /^(?:ambox|aviso|atencao|alerta|esboco|stub|em construcao|revisao|parcial|desatualizado|fusao|evento atual|spoiler|wikidata)/i.test(
+      key
+    )
+  ) {
+    return 'manutencao';
+  }
+  if (
+    /^(?:navbox|caixa de navegacao|portal|ver tambem|artigo principal|main|hatnote|desambiguacao|sucessao|cronologia|arvore)/i.test(
+      key
+    )
+  ) {
+    return 'navegacao';
+  }
+  if (/^(?:userbox|usuario|boas-vindas|bv|wikipedista|editor|medalha|barnstar)/i.test(key)) {
+    return 'comunidade';
+  }
+  if (
+    /^(?:convert|converter|idade|calcular|falecimento|nascimento|tempo|data|hora|moeda|clima|populacao|area|densidade|coordenadas|coord|mapa|grafico|progresso|barra)/i.test(
+      key
+    )
+  ) {
+    return 'dados';
+  }
+  return 'formatacao';
+}
+
+function inferWwwPlacement(name: string, content: string): 'block' | 'inline' {
+  if (content.includes('\n') || /<(?:div|table|blockquote|details|aside|section|ul|ol|dl)\b/i.test(content)) {
+    return 'block';
+  }
+  const key = normalizeCatalogKey(name);
+  if (
+    key.startsWith('info/') ||
+    key.startsWith('infobox') ||
+    key.startsWith('navbox') ||
+    key.startsWith('ambox') ||
+    key.startsWith('citar')
+  ) {
+    return key.startsWith('citar') ? 'inline' : 'block';
+  }
+  if (/^<(?:span|sup|sub|code|kbd|abbr|small|b|strong|i|em|s|u|a)\b/i.test(content.trim())) {
+    return 'inline';
+  }
+  return content.length > 140 ? 'block' : 'inline';
+}
+
+function buildSnippetFromWwwTemplate(name: string, params: string[]): string {
+  const visible = params.filter(
+    (p) => p && p !== 'content' && !/^(?:PAGENAME|FULLPAGENAME|TALKPAGENAME|SITENAME|CURRENTYEAR)$/i.test(p)
+  );
+  if (visible.length === 0) return `{{${name}}}`;
+  const namedOnly = visible.filter((p) => !/^\d+$/.test(p));
+  if (namedOnly.length > 0) {
+    return `{{${name}|${namedOnly.slice(0, 4).map((p) => `${p}=Valor de ${p}`).join('|')}}}`;
+  }
+  const pos = [...visible].sort((a, b) => Number(a) - Number(b)).slice(0, 3);
+  return `{{${name}|${pos.map((p) => `Parâmetro ${p}`).join('|')}}}`;
+}
+
+export const MEDIAWIKI_PREDEFINICOES: MediaWikiPredefinicao[] = (() => {
+  const entries: MediaWikiPredefinicao[] = [...CORE_MEDIAWIKI_PREDEFINICOES];
+  const seenKeys = new Set<string>();
+  const registerKeys = (name: string, aliases?: string[]) => {
+    seenKeys.add(normalizeCatalogKey(name));
+    (aliases || []).forEach((a) => seenKeys.add(normalizeCatalogKey(a)));
+  };
+
+  for (const core of CORE_MEDIAWIKI_PREDEFINICOES) {
+    registerKeys(core.name, core.aliases);
+  }
+
+  // 1. Pré-definições importadas de NotMediaWiki-Beta- (413 entradas: MediaWiki + Wikidot)
+  for (const item of NMW_BUILTIN_CATALOG) {
+    const k = normalizeCatalogKey(item.name);
+    if (!k || seenKeys.has(k)) continue;
+    const cat = mapNmwCategory(item);
+    entries.push({
+      id: item.id,
+      name: item.name,
+      aliases: item.aliases,
+      category: cat,
+      placement: item.kind,
+      icon: CATEGORY_ICON_MAP[cat],
+      summary: item.description,
+      snippet: buildSnippetFromNmwItem(item),
+      params: item.params || [],
+    });
+    registerKeys(item.name, item.aliases);
+  }
+
+  // 2. Pré-definições importadas de Wiki-WazzimaGiygg-World (641 entradas)
+  for (const tpl of IMPORTED_REPO_TEMPLATES) {
+    const cleanName = tpl.name.replace(/^(?:Predefini[çc][ãa]o|Template)\s*:\s*/i, '').trim();
+    const k = normalizeCatalogKey(cleanName);
+    if (!k || seenKeys.has(k)) continue;
+    const cat = inferWwwCategory(cleanName, tpl.content);
+    const params = (tpl.parameters || []).filter(
+      (p) => p && p !== 'content' && !/^(?:PAGENAME|FULLPAGENAME|TALKPAGENAME|SITENAME|CURRENTYEAR)$/i.test(p)
+    );
+    entries.push({
+      id: tpl.id,
+      name: cleanName,
+      category: cat,
+      placement: inferWwwPlacement(cleanName, tpl.content),
+      icon: CATEGORY_ICON_MAP[cat],
+      summary: tpl.description || `Predefinição {{${cleanName}}} importada de Wiki-WazzimaGiygg-World.`,
+      snippet: buildSnippetFromWwwTemplate(cleanName, params),
+      params: params.slice(0, 10).map((p) => ({
+        name: p,
+        description: /^\d+$/.test(p)
+          ? `Parâmetro posicional ${p}`
+          : `Parâmetro nomeado ${p}`,
+      })),
+    });
+    registerKeys(cleanName);
+  }
+
+  return entries;
+})();

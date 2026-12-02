@@ -6,6 +6,15 @@ import { templateService } from '../services/templateService';
 import { INFOBOX_THEME_COLORS } from './infoboxCatalog';
 import { normalizeCategoryKey } from './categoryResolver';
 import { WikiTemplate } from '../types';
+import {
+  processParserFunctionsAndVariables,
+  evaluateExpr,
+  splitTopLevelPipes,
+} from './parserFunctions';
+import { convertWikidotFootnotes, expandWikidotSyntax } from './wikidotSyntax';
+import { renderNmwBuiltinTemplate } from './nmwBuiltinTemplates';
+
+export { evaluateExpr, processParserFunctionsAndVariables };
 
 export interface TocItem {
   id: string;
@@ -144,7 +153,7 @@ export function parseWikitext(
     .replace(/`[^`\n]+`/g, protectPreTplLiteral);
 
   // 0.22 Expand user-defined MediaWiki templates {{NomeDaPredefinição|parâmetro}} via templateService
-  text = templateService.processWikitext(text, customTemplates);
+  text = templateService.processWikitext(text, customTemplates, 5, articleTitle);
 
   // 0.25 Handle MediaWiki template inclusion tags & parameter defaults {{{param|default}}}
   text = text.replace(/<includeonly>[\s\S]*?<\/includeonly>/gi, '');
@@ -314,6 +323,9 @@ export function parseWikitext(
     return addBlockPlaceholder(tableHtml);
   });
 
+  // 3b. Convert Wikidot [[footnote]]...[[/footnote]] into <ref>...</ref> before extracting references
+  text = convertWikidotFootnotes(text);
+
   // 4. Extract Footnotes / References: <ref name="name">Citation</ref> or <ref name="name" /> or <ref>Citation</ref>
   const hasRefSectionInSource = /(?:==\s*Refer[êe]ncias\s*==|==\s*Referencias\s*==|==\s*References\s*==|<references\s*\/?>|\{\{reflist\}\}|\{\{Reflist\}\})/i.test(wikitext);
 
@@ -376,22 +388,12 @@ export function parseWikitext(
     return addBlockPlaceholder(galleryHtml);
   });
 
-  // 6. Extract Collapsible blocks: [[collapsible ...]] ... [[/collapsible]]
-  text = text.replace(/\[\[collapsible(?:\s+show="([^"]*)")?(?:\s+hide="([^"]*)")?\]\]([\s\S]*?)\[\[\/collapsible\]\]/gi, (_m, showText, _hideText, content) => {
-    const title = showText || 'Exibir conteúdo recolhido';
-    const html = `
-      <details class="wiki-collapsible my-3 border border-slate-300 dark:border-slate-800 rounded-lg overflow-hidden not-prose group bg-white dark:bg-slate-900 shadow-xs">
-        <summary class="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700/80 cursor-pointer font-semibold text-xs text-slate-800 dark:text-slate-200 flex items-center justify-between transition select-none">
-          <span>${escapeHtml(title)}</span>
-          <span class="text-[10px] text-slate-400 font-mono group-open:rotate-180 transition-transform">▼</span>
-        </summary>
-        <div class="p-3.5 text-xs border-t border-slate-200 dark:border-slate-800 leading-relaxed text-slate-700 dark:text-slate-300 text-justify">
-          ${formatInline(content.trim(), inlinePlaceholders)}
-        </div>
-      </details>
-    `;
-    return addBlockPlaceholder(html);
-  });
+  // 6. Expand Wikidot syntax blocks ([[note]], [[callout]], [[quote]], [[collapsible]], [[tabview]], [[div]], [[module]], [[toc]], [[code]], [[size]], [[span]])
+  text = expandWikidotSyntax(text);
+  text = text.replace(
+    /<pre class="wiki-code-block[^"]*" data-wikidot="code">[\s\S]*?<\/pre>/gi,
+    (preHtml) => addBlockPlaceholder(preHtml)
+  );
 
   // 7. Extract MediaWiki Images: [[Ficheiro:...]], [[Arquivo:...]], [[Imagem:...]], [[File:...]], [[Image:...]]
   text = text.replace(/\[\[(?:Ficheiro|Arquivo|Imagem|File|Image):([\s\S]*?)\]\]/gi, (_m, content) => {
@@ -433,8 +435,20 @@ export function parseWikitext(
     onHatnote: (content) => addBlockPlaceholder(renderHatnote(content, inlinePlaceholders)),
     onColumns: (content) => addBlockPlaceholder(renderColumns(content, inlinePlaceholders)),
     onReflist: () => addBlockPlaceholder('___WIKI_REFLIST_PLACEHOLDER___'),
+    onNmwBuiltin: (tName, tBody, fullTpl) => {
+      const nmwHtml = renderNmwBuiltinTemplate(tName, tBody, articleTitle || 'Artigo');
+      if (!nmwHtml) return null;
+      const trimmedNmw = nmwHtml.trim();
+      if (/^<(?:div|aside|table|blockquote|details|section|dl|nav|ul|ol|figure|pre|hr|h[1-6])\b/i.test(trimmedNmw)) {
+        return addBlockPlaceholder(trimmedNmw);
+      }
+      return addInlinePlaceholder(trimmedNmw, `{{${resolveRawInline(fullTpl)}}}`);
+    },
     onGenericTemplate: (name, params) => addInlinePlaceholder(renderGenericBadge(name, params.map(resolveRawInline)), `{{${name}${params.length ? '|' + params.map(resolveRawInline).join('|') : ''}}}`),
   });
+
+  // 8b. Compact multi-line HTML block structures emitted by expanded templates onto single lines
+  text = compactMultilineHtmlBlocks(text);
 
   // 9. Line-by-Line Section & Block Parsing
   const rawLines = text.split('\n');
@@ -481,6 +495,17 @@ export function parseWikitext(
       flushLists();
       flushBlockquote();
       processedLines.push(trimmed);
+      continue;
+    }
+
+    // Check if line is a self-contained HTML block emitted by expanded templates or Wikidot syntax
+    if (
+      /^<(?:div|aside|table|blockquote|details|section|ul|ol|dl|nav|figure|footer|header)\b[^>]*>/i.test(trimmed) &&
+      /<\/(?:div|aside|table|blockquote|details|section|ul|ol|dl|nav|figure|footer|header)>\s*$/i.test(trimmed)
+    ) {
+      flushLists();
+      flushBlockquote();
+      processedLines.push(formatInline(trimmed, inlinePlaceholders));
       continue;
     }
 
@@ -766,6 +791,7 @@ function parseTemplatesWithBalancedBraces(
     onHatnote: (content: string) => string;
     onColumns: (content: string) => string;
     onReflist: () => string;
+    onNmwBuiltin?: (name: string, body: string, fullTemplate: string) => string | null;
     onGenericTemplate: (name: string, params: string[]) => string;
   }
 ): string {
@@ -834,7 +860,7 @@ function parseTemplatesWithBalancedBraces(
         ) {
           replacement = handlers.onMainArticle(templateBody);
         } else if (lowerName === 'ver também' || lowerName === 'ver tambem' || lowerName === 'see also') {
-          const targets = templateBody.split('|').map((s) => s.trim()).filter(Boolean);
+          const targets = splitTopLevelPipes(templateBody).map((s) => s.trim()).filter(Boolean);
           replacement = handlers.onSeeAlso(targets);
         } else if (
           lowerName === 'carece de fontes' ||
@@ -873,7 +899,7 @@ function parseTemplatesWithBalancedBraces(
         ) {
           replacement = handlers.onNavbox(templateBody);
         } else if (lowerName === 'portal' || lowerName === 'portais') {
-          const targets = templateBody.split('|').map((s) => s.trim()).filter(Boolean);
+          const targets = splitTopLevelPipes(templateBody).map((s) => s.trim()).filter(Boolean);
           replacement = handlers.onPortal(targets);
         } else if (
           lowerName === 'hatnote' ||
@@ -907,8 +933,13 @@ function parseTemplatesWithBalancedBraces(
         } else if (lowerName === 'reflist' || lowerName === 'referências' || lowerName === 'referencias') {
           replacement = handlers.onReflist();
         } else {
-          const params = templateBody ? templateBody.split('|').map((p) => p.trim()) : [];
-          replacement = handlers.onGenericTemplate(templateName, params);
+          const nmwRendered = handlers.onNmwBuiltin?.(templateName, templateBody, fullTemplate);
+          if (nmwRendered !== null && nmwRendered !== undefined) {
+            replacement = nmwRendered;
+          } else {
+            const params = templateBody ? splitTopLevelPipes(templateBody).map((p) => p.trim()) : [];
+            replacement = handlers.onGenericTemplate(templateName, params);
+          }
         }
 
         result += replacement;
@@ -930,9 +961,9 @@ function parseTemplatesWithBalancedBraces(
 export function formatInline(text: string, inlineMap?: Map<string, string>): string {
   if (!text) return '';
 
-  // 1. Temporarily extract safe HTML tags commonly found in wikitext (like <br>, <small>, <sub>, <sup>, <span>, etc.)
+  // 1. Temporarily extract safe HTML tags commonly found in wikitext and expanded templates
   const safeTags: string[] = [];
-  const safeTagRegex = /<\/?(br|hr|small|big|sub|sup|b|strong|i|em|u|s|del|ins|mark|code|kbd|abbr|span|div|center|blockquote|q|font)(?:\s+[^>]*)?\/?>/gi;
+  const safeTagRegex = /<\/?(br|hr|small|big|sub|sup|b|strong|i|em|u|s|del|ins|mark|code|kbd|abbr|span|div|center|blockquote|q|font|p|a|img|table|thead|tbody|tfoot|tr|th|td|caption|ul|ol|li|dl|dt|dd|aside|section|article|details|summary|figure|figcaption|footer|header|nav|time|cite|ruby|rp|rt|h1|h2|h3|h4|h5|h6)(?:\s+[^>]*)?\/?>/gi;
 
   const protectedText = text.replace(safeTagRegex, (match) => {
     // Prevent malicious script injection while keeping presentation tags
@@ -1160,8 +1191,14 @@ function renderInfobox(
       key === 'avatar' ||
       key === 'capa' ||
       key === 'logo' ||
+      key === 'logotipo' ||
+      key === 'poster' ||
       key === 'bandeira' ||
-      key === 'brasao'
+      key === 'brasao' ||
+      key === 'escudo' ||
+      key === 'distintivo' ||
+      key === 'mapa' ||
+      key === 'screenshot'
     ) {
       let resolvedImg = rawVal;
       const cleanFileRef = rawVal.replace(/^(?:Arquivo|Ficheiro|File|Imagem|Image):/i, '').trim();
@@ -2299,288 +2336,52 @@ export function renderInlineTableOfContents(toc: TocItem[]): string {
   `;
 }
 
-/**
- * Safe expression evaluator for MediaWiki {{#expr: ...}}
- * Supports arithmetic (+, -, *, /, %, ^), comparisons, logic (and, or, not), parentheses, pi, e
- */
-export function evaluateExpr(expr: string): string {
-  const clean = expr.trim();
-  if (!clean) return '0';
+function compactMultilineHtmlBlocks(text: string): string {
+  if (!text || !text.includes('\n')) return text;
+  const blockTagStartRegex = /^<(div|aside|table|blockquote|details|section|ul|ol|dl|nav|figure|footer|header)\b/i;
+  const lines = text.split('\n');
+  const out: string[] = [];
 
-  const tokens: string[] = [];
-  const regex = /\s*(\d+(?:\.\d+)?|\bpi\b|\be\b|\band\b|\bor\b|\bnot\b|==|!=|<>|<=|>=|<|>|\+|\-|\*|\/|%|\^|\(|\))\s*/gi;
-  let match: RegExpExecArray | null;
-  let lastIndex = 0;
-
-  while ((match = regex.exec(clean)) !== null) {
-    if (match.index !== lastIndex) {
-      return 'Erro: caractere inválido na expressão';
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    const startMatch = trimmed.match(blockTagStartRegex);
+    if (!startMatch) {
+      out.push(lines[i]);
+      i++;
+      continue;
     }
-    tokens.push(match[1]);
-    lastIndex = regex.lastIndex;
+
+    const tagName = startMatch[1].toLowerCase();
+    const openRegex = new RegExp(`<${tagName}\\b(?![^>]*\\/>)`, 'gi');
+    const closeRegex = new RegExp(`</${tagName}>`, 'gi');
+
+    const countDelta = (s: string) => {
+      const opens = (s.match(openRegex) || []).length;
+      const closes = (s.match(closeRegex) || []).length;
+      return opens - closes;
+    };
+
+    let depth = countDelta(trimmed);
+    if (depth <= 0) {
+      out.push(lines[i]);
+      i++;
+      continue;
+    }
+
+    const buf: string[] = [trimmed];
+    let j = i + 1;
+    while (j < lines.length && depth > 0) {
+      const nextTrimmed = lines[j].trim();
+      buf.push(nextTrimmed);
+      depth += countDelta(nextTrimmed);
+      j++;
+    }
+
+    out.push(buf.filter(Boolean).join(' '));
+    i = j;
   }
-  if (lastIndex !== clean.length) {
-    return 'Erro: sintaxe inválida';
-  }
 
-  let pos = 0;
-  const peek = (): string | undefined => tokens[pos];
-  const consume = (expected?: string): string => {
-    const t = tokens[pos++];
-    if (expected && t?.toLowerCase() !== expected.toLowerCase()) {
-      throw new Error(`Esperado '${expected}', encontrado '${t}'`);
-    }
-    return t;
-  };
-
-  const parsePrimary = (): number => {
-    const t = peek();
-    if (!t) throw new Error('Expressão incompleta');
-
-    if (t === '(') {
-      consume('(');
-      const val = parseOr();
-      consume(')');
-      return val;
-    }
-
-    if (t.toLowerCase() === 'pi') {
-      consume();
-      return Math.PI;
-    }
-    if (t.toLowerCase() === 'e') {
-      consume();
-      return Math.E;
-    }
-
-    if (/^\d+(?:\.\d+)?$/.test(t)) {
-      consume();
-      return parseFloat(t);
-    }
-
-    throw new Error(`Token inesperado: ${t}`);
-  };
-
-  const parseUnary = (): number => {
-    const t = peek()?.toLowerCase();
-    if (t === '+') {
-      consume();
-      return parseUnary();
-    }
-    if (t === '-') {
-      consume();
-      return -parseUnary();
-    }
-    if (t === 'not') {
-      consume();
-      return parseUnary() === 0 ? 1 : 0;
-    }
-    return parsePrimary();
-  };
-
-  const parsePower = (): number => {
-    let left = parseUnary();
-    while (peek() === '^') {
-      consume('^');
-      const right = parseUnary();
-      left = Math.pow(left, right);
-    }
-    return left;
-  };
-
-  const parseMulDivMod = (): number => {
-    let left = parsePower();
-    while (peek() === '*' || peek() === '/' || peek() === '%') {
-      const op = consume();
-      const right = parsePower();
-      if (op === '*') left = left * right;
-      else if (op === '/') {
-        if (right === 0) throw new Error('Divisão por zero');
-        left = left / right;
-      } else if (op === '%') {
-        left = left % right;
-      }
-    }
-    return left;
-  };
-
-  const parseAddSub = (): number => {
-    let left = parseMulDivMod();
-    while (peek() === '+' || peek() === '-') {
-      const op = consume();
-      const right = parseMulDivMod();
-      if (op === '+') left = left + right;
-      else left = left - right;
-    }
-    return left;
-  };
-
-  const parseComparison = (): number => {
-    let left = parseAddSub();
-    while (
-      peek() === '==' ||
-      peek() === '=' ||
-      peek() === '!=' ||
-      peek() === '<>' ||
-      peek() === '<=' ||
-      peek() === '>=' ||
-      peek() === '<' ||
-      peek() === '>'
-    ) {
-      const op = consume();
-      const right = parseAddSub();
-      if (op === '==' || op === '=') left = left === right ? 1 : 0;
-      else if (op === '!=' || op === '<>') left = left !== right ? 1 : 0;
-      else if (op === '<=') left = left <= right ? 1 : 0;
-      else if (op === '>=') left = left >= right ? 1 : 0;
-      else if (op === '<') left = left < right ? 1 : 0;
-      else if (op === '>') left = left > right ? 1 : 0;
-    }
-    return left;
-  };
-
-  const parseAnd = (): number => {
-    let left = parseComparison();
-    while (peek()?.toLowerCase() === 'and') {
-      consume();
-      const right = parseComparison();
-      left = left !== 0 && right !== 0 ? 1 : 0;
-    }
-    return left;
-  };
-
-  const parseOr = (): number => {
-    let left = parseAnd();
-    while (peek()?.toLowerCase() === 'or') {
-      consume();
-      const right = parseAnd();
-      left = left !== 0 || right !== 0 ? 1 : 0;
-    }
-    return left;
-  };
-
-  try {
-    const result = parseOr();
-    if (pos < tokens.length) {
-      return 'Erro: sintaxe após fim da expressão';
-    }
-    const rounded = Math.round(result * 1e10) / 1e10;
-    return String(rounded);
-  } catch (err: any) {
-    return `Erro: ${err.message || 'Expressão inválida'}`;
-  }
+  return out.join('\n');
 }
-
-/**
- * Evaluates MediaWiki parser functions ({{#if:}}, {{#ifeq:}}, {{#switch:}}, {{#expr:}})
- * and standard MediaWiki magic variables ({{PAGENAME}}, {{CURRENTYEAR}}, etc.)
- */
-export function processParserFunctionsAndVariables(wikitext: string, articleTitle?: string): string {
-  if (!wikitext) return '';
-  const now = new Date();
-  const monthNames = [
-    'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-    'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro'
-  ];
-
-  const title = articleTitle?.trim() || 'Página';
-
-  const replaceVariables = (txt: string): string => {
-    return txt
-      .replace(/\{\{PAGENAME\}\}/gi, title)
-      .replace(/\{\{FULLPAGENAME\}\}/gi, title)
-      .replace(/\{\{TALKPAGENAME\}\}/gi, `Discussão:${title}`)
-      .replace(/\{\{CURRENTYEAR\}\}/gi, String(now.getFullYear()))
-      .replace(/\{\{CURRENTMONTH\}\}/gi, String(now.getMonth() + 1).padStart(2, '0'))
-      .replace(/\{\{CURRENTMONTHNAME\}\}/gi, monthNames[now.getMonth()])
-      .replace(/\{\{CURRENTDAY\}\}/gi, String(now.getDate()))
-      .replace(/\{\{CURRENTTIME\}\}/gi, `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`)
-      .replace(/\{\{SITENAME\}\}/gi, 'WikiWorldWeb');
-  };
-
-  let current = replaceVariables(wikitext);
-
-  // Multi-pass expansion of parser functions from inner to outer
-  for (let pass = 0; pass < 10; pass++) {
-    let replacedInPass = false;
-    const funcRegex = /\{\{#(if|ifeq|switch|expr)\s*:\s*([^\{\}]+?)\}\}/gi;
-
-    if (!funcRegex.test(current)) {
-      break;
-    }
-
-    current = current.replace(funcRegex, (_full, funcName, rawArgs) => {
-      replacedInPass = true;
-      const fn = funcName.toLowerCase();
-
-      if (fn === 'expr') {
-        return evaluateExpr(rawArgs);
-      }
-
-      if (fn === 'if') {
-        const parts = rawArgs.split('|');
-        const condition = parts[0]?.trim() || '';
-        const thenBranch = parts[1] !== undefined ? parts[1].trim() : '';
-        const elseBranch = parts.length > 2 ? parts.slice(2).join('|').trim() : '';
-        return condition ? thenBranch : elseBranch;
-      }
-
-      if (fn === 'ifeq') {
-        const parts = rawArgs.split('|');
-        const str1 = parts[0]?.trim() || '';
-        const str2 = parts[1]?.trim() || '';
-        const thenBranch = parts[2] !== undefined ? parts[2].trim() : '';
-        const elseBranch = parts.length > 3 ? parts.slice(3).join('|').trim() : '';
-
-        const isNum1 = !isNaN(Number(str1)) && str1 !== '';
-        const isNum2 = !isNaN(Number(str2)) && str2 !== '';
-        const equal = isNum1 && isNum2 ? Number(str1) === Number(str2) : str1 === str2;
-        return equal ? thenBranch : elseBranch;
-      }
-
-      if (fn === 'switch') {
-        const parts = rawArgs.split('|');
-        const testVal = parts[0]?.trim() || '';
-        const caseParts = parts.slice(1);
-
-        let defaultVal = '';
-        let matchedVal: string | null = null;
-        let fallthrough = false;
-
-        for (let i = 0; i < caseParts.length; i++) {
-          const item = caseParts[i];
-          const eqIdx = item.indexOf('=');
-
-          if (eqIdx !== -1) {
-            const rawKey = item.substring(0, eqIdx).trim();
-            const val = item.substring(eqIdx + 1).trim();
-
-            if (rawKey.toLowerCase() === '#default') {
-              defaultVal = val;
-            } else if (rawKey === testVal || fallthrough) {
-              matchedVal = val;
-              break;
-            }
-          } else {
-            const key = item.trim();
-            if (i === caseParts.length - 1) {
-              defaultVal = key;
-            } else if (key === testVal) {
-              fallthrough = true;
-            }
-          }
-        }
-
-        return matchedVal !== null ? matchedVal : defaultVal;
-      }
-
-      return '';
-    });
-
-    if (!replacedInPass) break;
-  }
-
-  return replaceVariables(current);
-}
-
 

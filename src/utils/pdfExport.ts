@@ -504,7 +504,7 @@ export function preprocessArticleWikitextForPdf(raw: string, articleTitle: strin
     .replace(/<syntaxhighlight(?:\s+[^>]*)?>[\s\S]*?<\/syntaxhighlight>/gi, mask)
     .replace(/`[^`\n]+`/g, mask);
 
-  text = templateService.processWikitext(text);
+  text = templateService.processWikitext(text, undefined, undefined, articleTitle);
   text = processParserFunctionsAndVariables(text, articleTitle);
 
   if (literals.length > 0) {
