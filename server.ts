@@ -50,6 +50,277 @@ app.use((_req, res, next) => {
   next();
 });
 
+// -------------------------------------------------------------
+// Proteção Anti-Wayback Machine (Extensão AntiWaybackMachineExtension)
+// -------------------------------------------------------------
+interface ServerWaybackPolicy {
+  enabled: boolean;
+  enforceServerBlocking: boolean;
+  blockOtherArchivers: boolean;
+  injectNoArchiveMeta: boolean;
+  updatedAt: string;
+}
+
+const serverWaybackPolicy: ServerWaybackPolicy = {
+  enabled: true,
+  enforceServerBlocking: true,
+  blockOtherArchivers: true,
+  injectNoArchiveMeta: true,
+  updatedAt: new Date().toISOString(),
+};
+
+const INTERNET_ARCHIVE_IPV4_CIDRS = ['207.241.224.0/20'];
+const WAYBACK_UA_REGEX =
+  /\b(ia_archiver|ia_archiver-web\.archive\.org|archive\.org_bot|archive\.org|archive-it|heritrix|wayback|savepagenow|spn-crawler|wayback_machine)\b/i;
+const OTHER_ARCHIVER_UA_REGEX =
+  /\b(archive\.today|archive\.is|archive\.ph|archive\.md|archive\.vn|archive\.fo|archive\.li|megalodon\.jp|perma\.cc|webcitation)\b/i;
+const WAYBACK_REF_HOSTS = ['web.archive.org', 'archive.org', 'archive-it.org', 'pragma.archivelab.org'];
+const OTHER_ARCHIVER_REF_HOSTS = ['archive.today', 'archive.is', 'archive.ph', 'archive.md', 'archive.vn', 'archive.fo', 'archive.li'];
+
+function matchesHostList(rawUrl: string, hostList: string[]): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    return hostList.some((h) => host === h || host.endsWith('.' + h));
+  } catch {
+    return false;
+  }
+}
+
+let lastWaybackPolicyFirestoreSync = 0;
+async function refreshWaybackPolicyFromFirestore(): Promise<void> {
+  const now = Date.now();
+  if (now - lastWaybackPolicyFirestoreSync < 60_000) return;
+  lastWaybackPolicyFirestoreSync = now;
+  try {
+    const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (!fs.existsSync(configPath)) return;
+    const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    const { initializeApp, getApps } = await import('firebase/app');
+    const { getFirestore, doc, getDoc } = await import('firebase/firestore');
+    const appName = 'wiki-wayback-policy-reader';
+    const fbApp = getApps().find((a) => a.name === appName) || initializeApp(cfg, appName);
+    const db = cfg.firestoreDatabaseId
+      ? getFirestore(fbApp, cfg.firestoreDatabaseId)
+      : getFirestore(fbApp);
+    const snap = await getDoc(doc(db, 'wiki_extension_registry', 'global_states'));
+    if (snap.exists()) {
+      const data = snap.data() as any;
+      const extEnabled = data?.states?.AntiWaybackMachineExtension;
+      const extSettings = data?.settings?.AntiWaybackMachineExtension;
+      if (typeof extEnabled === 'boolean') {
+        serverWaybackPolicy.enabled = extEnabled && extSettings?.enabled !== false;
+      }
+      if (extSettings && typeof extSettings === 'object') {
+        if (typeof extSettings.enforceServerBlocking === 'boolean') {
+          serverWaybackPolicy.enforceServerBlocking = serverWaybackPolicy.enabled && extSettings.enforceServerBlocking;
+        }
+        if (typeof extSettings.blockOtherArchivers === 'boolean') {
+          serverWaybackPolicy.blockOtherArchivers = serverWaybackPolicy.enabled && extSettings.blockOtherArchivers;
+        }
+        if (typeof extSettings.injectNoArchiveMeta === 'boolean') {
+          serverWaybackPolicy.injectNoArchiveMeta = serverWaybackPolicy.enabled && extSettings.injectNoArchiveMeta;
+        }
+      }
+      serverWaybackPolicy.updatedAt = new Date().toISOString();
+    }
+  } catch {
+    // Mantém política padrão segura em caso de falha na leitura remota
+  }
+}
+
+// Middleware global de cabeçalhos noarchive e bloqueio de crawlers do Wayback Machine
+app.use((req: Request, res: Response, next) => {
+  void refreshWaybackPolicyFromFirestore();
+
+  if (!serverWaybackPolicy.enabled) {
+    return next();
+  }
+
+  // Garante diretiva HTTP X-Robots-Tag contra cache/arquivamento mantendo indexação normal
+  res.setHeader('X-Robots-Tag', [
+    'noarchive',
+    'ia_archiver: noindex, nofollow, noarchive, nosnippet, nocache',
+    'archive.org_bot: noindex, nofollow, noarchive, nosnippet, nocache',
+  ]);
+
+  // Nunca bloqueia /robots.txt (para que os crawlers leiam Disallow: /) nem /api/health
+  if (req.path === '/robots.txt' || req.path === '/api/health') {
+    return next();
+  }
+
+  if (serverWaybackPolicy.enforceServerBlocking) {
+    const ua = String(req.headers['user-agent'] || '');
+    const referer = String(req.headers['referer'] || '');
+    const origin = String(req.headers['origin'] || '');
+    const via = String(req.headers['via'] || '').toLowerCase();
+    const hasArchiveHeader = Boolean(
+      req.headers['x-archive-orig-host'] ||
+        req.headers['x-archive-src'] ||
+        req.headers['x-wayback-machine'] ||
+        via.includes('archive.org') ||
+        via.includes('wayback')
+    );
+
+    const isWaybackUa = WAYBACK_UA_REGEX.test(ua);
+    const isOtherArchiverUa = serverWaybackPolicy.blockOtherArchivers && OTHER_ARCHIVER_UA_REGEX.test(ua);
+    const isWaybackRef =
+      matchesHostList(referer, WAYBACK_REF_HOSTS) ||
+      matchesHostList(origin, WAYBACK_REF_HOSTS) ||
+      (serverWaybackPolicy.blockOtherArchivers &&
+        (matchesHostList(referer, OTHER_ARCHIVER_REF_HOSTS) || matchesHostList(origin, OTHER_ARCHIVER_REF_HOSTS)));
+
+    const forwarded = req.headers['x-forwarded-for'];
+    const realIp = req.headers['x-real-ip'];
+    let clientIp = String(
+      (typeof forwarded === 'string' ? forwarded.split(',')[0].trim() : '') ||
+        (typeof realIp === 'string' ? realIp.trim() : '') ||
+        req.socket?.remoteAddress ||
+        ''
+    );
+    if (clientIp.startsWith('::ffff:')) clientIp = clientIp.slice(7);
+    const isInternetArchiveIp = INTERNET_ARCHIVE_IPV4_CIDRS.some((cidr) => checkIpv4Cidr(clientIp, cidr));
+
+    if (isWaybackUa || isOtherArchiverUa || isWaybackRef || hasArchiveHeader || isInternetArchiveIp) {
+      res.status(403);
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet, nocache');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      if (req.path.startsWith('/api/') || String(req.headers.accept || '').includes('application/json')) {
+        return res.json({
+          error: 'Arquivamento bloqueado pela extensão AntiWaybackMachineExtension da WikiWorldWeb.',
+        });
+      }
+      return res
+        .type('text/plain; charset=utf-8')
+        .send('403 Forbidden — O arquivamento no Wayback Machine (Internet Archive) está bloqueado por política do site.');
+    }
+  }
+
+  next();
+});
+
+// Entrega dinâmica de /robots.txt refletindo o estado da extensão AntiWaybackMachineExtension
+app.get('/robots.txt', (_req: Request, res: Response) => {
+  const publicRobots = path.resolve(process.cwd(), 'public', 'robots.txt');
+  const distRobots = path.resolve(process.cwd(), 'dist', 'robots.txt');
+  const filePath = fs.existsSync(publicRobots) ? publicRobots : distRobots;
+
+  let content = '';
+  if (fs.existsSync(filePath)) {
+    content = fs.readFileSync(filePath, 'utf-8');
+  } else {
+    content = 'User-agent: *\nAllow: /\n';
+  }
+
+  if (!serverWaybackPolicy.enabled) {
+    content = content.replace(/# --- ANTI-WAYBACK-START ---[\s\S]*?# --- ANTI-WAYBACK-END ---\r?\n?/g, '');
+  } else if (!serverWaybackPolicy.blockOtherArchivers) {
+    content = content.replace(/User-agent:\s*archive\.(?:today|is|ph)\r?\nDisallow:\s*\/\r?\n?/gi, '');
+  }
+
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.send(content);
+});
+
+app.get('/api/security/wayback-policy', (_req: Request, res: Response) => {
+  res.json({ policy: serverWaybackPolicy });
+});
+
+app.post('/api/security/wayback-policy', async (req: Request, res: Response) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      return res.status(401).json({ error: 'Autenticação necessária via Firebase ID Token.' });
+    }
+
+    const verified = await verifyFirebaseIdToken(token);
+    if (!verified || !verified.uid) {
+      return res.status(403).json({ error: 'Token Firebase inválido ou expirado.' });
+    }
+
+    let isAuthorized = verified.email === 'pedrohenriquecardonaperes@gmail.com';
+    if (!isAuthorized) {
+      try {
+        const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+        if (fs.existsSync(configPath)) {
+          const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+          const { initializeApp, getApps } = await import('firebase/app');
+          const { getFirestore, doc, getDoc } = await import('firebase/firestore');
+          const appName = 'wiki-wayback-policy-reader';
+          const fbApp = getApps().find((a) => a.name === appName) || initializeApp(cfg, appName);
+          const db = cfg.firestoreDatabaseId
+            ? getFirestore(fbApp, cfg.firestoreDatabaseId)
+            : getFirestore(fbApp);
+          const dbId = cfg.firestoreDatabaseId || '(default)';
+          const checkAdminRest = async (colName: string) => {
+            try {
+              const r = await fetch(
+                `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/${colName}/${encodeURIComponent(verified.uid)}`,
+                { headers: { Authorization: `Bearer ${token}` } }
+              );
+              return r.ok;
+            } catch {
+              return false;
+            }
+          };
+          const [isInAdmins, isInSuperadmins, userPageDoc, userDoc] = await Promise.all([
+            checkAdminRest('admins'),
+            checkAdminRest('superadmins'),
+            getDoc(doc(db, 'userpage', verified.uid)).catch(() => null),
+            getDoc(doc(db, 'users', verified.uid)).catch(() => null),
+          ]);
+          const checkRole = (snap: any) => {
+            if (!snap || !snap.exists()) return false;
+            const d = snap.data() || {};
+            const role = String(d.role || '').toLowerCase();
+            const group = String(d.group || '').toLowerCase();
+            return (
+              role === 'admin' ||
+              role === 'administrador' ||
+              role === 'superadmin' ||
+              group.includes('burocrata') ||
+              group === 'admin'
+            );
+          };
+          isAuthorized =
+            isInAdmins ||
+            isInSuperadmins ||
+            checkRole(userPageDoc) ||
+            checkRole(userDoc);
+        }
+      } catch {
+        isAuthorized = false;
+      }
+    }
+
+    if (!isAuthorized) {
+      return res.status(403).json({
+        error: 'Acesso negado: apenas burocratas ou administradores podem alterar a política Anti-Wayback Machine.',
+      });
+    }
+
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (typeof body.enabled === 'boolean') serverWaybackPolicy.enabled = body.enabled;
+    if (typeof body.enforceServerBlocking === 'boolean') {
+      serverWaybackPolicy.enforceServerBlocking = serverWaybackPolicy.enabled && body.enforceServerBlocking;
+    }
+    if (typeof body.blockOtherArchivers === 'boolean') {
+      serverWaybackPolicy.blockOtherArchivers = serverWaybackPolicy.enabled && body.blockOtherArchivers;
+    }
+    if (typeof body.injectNoArchiveMeta === 'boolean') {
+      serverWaybackPolicy.injectNoArchiveMeta = serverWaybackPolicy.enabled && body.injectNoArchiveMeta;
+    }
+    serverWaybackPolicy.updatedAt = new Date().toISOString();
+
+    return res.json({ success: true, policy: serverWaybackPolicy });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Falha ao atualizar política Anti-Wayback Machine.' });
+  }
+});
+
 // Lazy initialization of GoogleGenAI client to avoid crashes if GEMINI_API_KEY is not yet set
 let geminiClient: GoogleGenAI | null = null;
 function getGemini(): GoogleGenAI {

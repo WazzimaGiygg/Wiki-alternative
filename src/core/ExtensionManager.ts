@@ -100,6 +100,7 @@ import FirstVisitNewsPopupExtension from '../extensions/first-visit-news-popup';
 import PlagiarismCheckerExtension from '../extensions/plagiarism-checker';
 import OnlineStatusVerifierExtension from '../extensions/online-status-verifier';
 import OnlineStatusExtension from './extensions/OnlineStatusExtension';
+import AntiWaybackMachineExtension from '../extensions/anti-wayback-machine';
 import { NetworkStatusService } from '../services/networkStatusService';
 
 /**
@@ -230,6 +231,7 @@ export class ExtensionManager {
       PlagiarismCheckerExtension,
       OnlineStatusVerifierExtension,
       OnlineStatusExtension,
+      AntiWaybackMachineExtension,
     ];
 
     for (const ExtensionClass of builtins) {
@@ -2529,6 +2531,20 @@ ${tc.customCss || ''}
 
   public static getOnlineStatusExtensionSettings(): Record<string, any> {
     return ExtensionManager.getInstance().getOnlineStatusExtensionSettings();
+  }
+
+  public isAntiWaybackEnabled(): boolean {
+    return this.isExtensionEnabled('AntiWaybackMachineExtension');
+  }
+
+  public getAntiWaybackConfig(): Record<string, any> {
+    return this.hookRegistry.applyFilters<Record<string, any>>('security:anti_wayback_config', {
+      enabled: this.isAntiWaybackEnabled(),
+    });
+  }
+
+  public static isAntiWaybackEnabled(): boolean {
+    return ExtensionManager.getInstance().isAntiWaybackEnabled();
   }
 }
 

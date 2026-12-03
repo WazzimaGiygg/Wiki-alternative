@@ -40,6 +40,42 @@ Disallow: /
 User-agent: WME
 Disallow: /
 
+# --- ANTI-WAYBACK-START ---
+# ------------------------------------------------------------------------------
+# Bloqueio explícito do Wayback Machine (Internet Archive) e serviços espelho
+# Controlado pela extensão AntiWaybackMachineExtension
+# ------------------------------------------------------------------------------
+User-agent: ia_archiver
+Disallow: /
+
+User-agent: ia_archiver-web.archive.org
+Disallow: /
+
+User-agent: archive.org_bot
+Disallow: /
+
+User-agent: Wayback Machine Live Record
+Disallow: /
+
+User-agent: SavePageNow
+Disallow: /
+
+User-agent: Archive-It
+Disallow: /
+
+User-agent: Heritrix
+Disallow: /
+
+User-agent: archive.today
+Disallow: /
+
+User-agent: archive.is
+Disallow: /
+
+User-agent: archive.ph
+Disallow: /
+# --- ANTI-WAYBACK-END ---
+
 # ------------------------------------------------------------------------------
 # Regra geral para rastreadores permitidos
 # ------------------------------------------------------------------------------

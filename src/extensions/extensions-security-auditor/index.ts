@@ -88,6 +88,7 @@ export default class ExtensionsSecurityAuditorExtension implements WikiExtension
     HideOnlineUsersExtension: '1.0.0',
     ExtensionsSecurityAuditorExtension: '1.0.0',
     FirebaseAppletConfigImporterExtension: '3.05.3',
+    AntiWaybackMachineExtension: '1.0.0',
   };
 
   private memoryAlertTriggered: boolean = false;
