@@ -1,3 +1,4 @@
+import { isWaybackEnvironmentBlocked } from './utils/preExtensionWaybackGuard';
 import {StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
@@ -12,10 +13,14 @@ import 'katex/dist/katex.min.css';
 import './index.css';
 import './print.css';
 
-// Inicializa o carregamento dinâmico das extensões do WikiWorldWeb
-ExtensionManager.getInstance().loadExtensionsFromGlob().catch((err) => {
-  console.error('[WikiWorldWeb] Falha ao carregar extensões:', err);
-});
+const waybackBlocked = isWaybackEnvironmentBlocked();
+
+// Inicializa o carregamento dinâmico das extensões do WikiWorldWeb apenas se não houver bloqueio pré-extensão
+if (!waybackBlocked) {
+  ExtensionManager.getInstance().loadExtensionsFromGlob().catch((err) => {
+    console.error('[WikiWorldWeb] Falha ao carregar extensões:', err);
+  });
+}
 
 /**
  * Exibe um banner/toast elegante e não-intrusivo informando ao usuário que uma nova versão
@@ -272,17 +277,19 @@ function setupServiceWorkerUpdateMonitoring(): void {
   }
 }
 
-// Inicializa o monitoramento do Service Worker
-setupServiceWorkerUpdateMonitoring();
+if (!waybackBlocked) {
+  // Inicializa o monitoramento do Service Worker
+  setupServiceWorkerUpdateMonitoring();
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <LanguageProvider>
-        <BrowserCompatibilityGatekeeper>
-          <App />
-        </BrowserCompatibilityGatekeeper>
-      </LanguageProvider>
-    </ErrorBoundary>
-  </StrictMode>,
-);
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <ErrorBoundary>
+        <LanguageProvider>
+          <BrowserCompatibilityGatekeeper>
+            <App />
+          </BrowserCompatibilityGatekeeper>
+        </LanguageProvider>
+      </ErrorBoundary>
+    </StrictMode>,
+  );
+}

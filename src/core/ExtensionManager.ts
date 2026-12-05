@@ -102,6 +102,7 @@ import OnlineStatusVerifierExtension from '../extensions/online-status-verifier'
 import OnlineStatusExtension from './extensions/OnlineStatusExtension';
 import AntiWaybackMachineExtension from '../extensions/anti-wayback-machine';
 import { NetworkStatusService } from '../services/networkStatusService';
+import { runPreExtensionWaybackGuard } from '../utils/preExtensionWaybackGuard';
 
 /**
  * Função utilitária central para validar se um usuário possui o status de Burocrata.
@@ -155,6 +156,10 @@ export class ExtensionManager {
    */
   private constructor() {
     this.hookRegistry = new HookRegistry();
+    const preGuardState = runPreExtensionWaybackGuard();
+    if (preGuardState.blocked) {
+      return;
+    }
     this.loadPersistedData();
     this.registerBuiltinExtensions();
     this.initCloudSync();

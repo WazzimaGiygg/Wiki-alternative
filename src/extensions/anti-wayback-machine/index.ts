@@ -310,6 +310,7 @@ export default class AntiWaybackMachineExtension implements WikiExtension {
 
     if (!isWayback) return;
 
+    winAny.__WIKI_WAYBACK_BLOCKED__ = true;
     this.blockedAttemptsCount++;
     const renderNotice = () => {
       const targetContainer = document.getElementById('root') || document.body;
@@ -411,8 +412,10 @@ export default class AntiWaybackMachineExtension implements WikiExtension {
     };
     document.addEventListener('submit', this.submitListener, true);
 
-    // Intercepta fetch para Save Page Now / arquivadores (respeitando ambientes com getter-only)
-    if (typeof window.fetch === 'function' && !this.savedFetchPatch) {
+    const preGuard = (window as Record<string, any>).__WIKI_PRE_WAYBACK_GUARD__;
+
+    // Intercepta fetch para Save Page Now / arquivadores (respeitando ambientes com getter-only e pré-guarda ativa)
+    if (typeof window.fetch === 'function' && !this.savedFetchPatch && !preGuard?.patchedFetch) {
       const nativeFetch = window.fetch.bind(window);
       this.boundNativeFetch = nativeFetch;
       const includeOthers = config.blockOtherArchivers;
@@ -452,7 +455,12 @@ export default class AntiWaybackMachineExtension implements WikiExtension {
     }
 
     // Intercepta navigator.sendBeacon para endpoints de arquivamento
-    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && !this.savedBeaconPatch) {
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.sendBeacon === 'function' &&
+      !this.savedBeaconPatch &&
+      !preGuard?.patchedBeacon
+    ) {
       const nativeBeacon = navigator.sendBeacon.bind(navigator);
       const includeOthers = config.blockOtherArchivers;
       const wrappedBeacon = ((url: string | URL, data?: BodyInit | null) => {
@@ -618,6 +626,12 @@ export default class AntiWaybackMachineExtension implements WikiExtension {
   onUnregister(hooks: HookRegistry): void {
     this.removeHeadDirectives();
     this.detachArchivalGuards();
+    if (typeof window !== 'undefined') {
+      const preGuard = (window as Record<string, any>).__WIKI_PRE_WAYBACK_GUARD__;
+      if (preGuard && typeof preGuard.cleanup === 'function') {
+        preGuard.cleanup();
+      }
+    }
     hooks.removeAllHooksForExtension(this.getName());
     void this.syncPolicyWithServer({
       enabled: false,

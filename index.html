@@ -7,6 +7,244 @@
     <!-- Filter benign Vite websocket disconnection logs and purge stale dev service workers -->
     <script>
       (function () {
+        // Proteção síncrona pré-extensão contra Wayback Machine (Internet Archive) e serviços espelho
+        (function initPreExtensionWaybackShield() {
+          if (typeof window === 'undefined' || typeof document === 'undefined') return;
+          try {
+            var extRaw = window.localStorage && window.localStorage.getItem('wikizero_extensions_states_v1');
+            if (extRaw) {
+              var extStates = JSON.parse(extRaw);
+              if (extStates && extStates.AntiWaybackMachineExtension === false) return;
+            }
+          } catch (_) {}
+
+          var archiveHosts = [
+            'web.archive.org',
+            'archive.org',
+            'wayback.archive-it.org',
+            'archive-it.org',
+            'pragma.archivelab.org',
+            'web.archivep75mbjun.onion',
+            'archive.today',
+            'archive.is',
+            'archive.ph',
+            'archive.md',
+            'archive.vn',
+            'archive.fo',
+            'archive.li'
+          ];
+
+          var matchesArchiveHost = function (hostStr) {
+            var h = (hostStr || '').trim().toLowerCase();
+            if (!h) return false;
+            for (var i = 0; i < archiveHosts.length; i++) {
+              if (h === archiveHosts[i] || h.endsWith('.' + archiveHosts[i])) return true;
+            }
+            return false;
+          };
+
+          var isArchivalSubmitUrl = function (rawUrl) {
+            if (!rawUrl || typeof rawUrl !== 'string') return false;
+            var trimmed = rawUrl.trim();
+            if (!trimmed || trimmed.charAt(0) === '#' || trimmed.indexOf('javascript:') === 0) return false;
+            try {
+              var base = (window.location && window.location.origin) ? window.location.origin : 'https://wikizero.wazzimagiygg.com';
+              var parsed = new URL(trimmed, base);
+              var host = parsed.hostname.toLowerCase();
+              var path = parsed.pathname.toLowerCase();
+              if (!matchesArchiveHost(host)) return false;
+              if (
+                path.indexOf('/save') === 0 ||
+                path.indexOf('/save/') !== -1 ||
+                path.indexOf('/submit') === 0 ||
+                path === '/' ||
+                host === 'pragma.archivelab.org' ||
+                parsed.searchParams.has('url')
+              ) {
+                return true;
+              }
+            } catch (_) {}
+            return false;
+          };
+
+          var currentHost = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+          var currentPath = (window.location && window.location.pathname) || '';
+          var ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? navigator.userAgent : '';
+          var refHost = '';
+          if (document.referrer) {
+            try { refHost = new URL(document.referrer).hostname.toLowerCase(); } catch (_) {}
+          }
+
+          var isWaybackPlayback =
+            matchesArchiveHost(currentHost) ||
+            matchesArchiveHost(refHost) ||
+            /^\/web\/\d{4,14}(?:[a-z_]*)\//i.test(currentPath) ||
+            Boolean(window.__wm || window.wbinfo || window.WB_wombat_location || window._wb_wombat) ||
+            Boolean(document.getElementById('wm-ipp-base') || document.getElementById('wm-ipp')) ||
+            /\b(ia_archiver|archive\.org_bot|heritrix|wayback|savepagenow|archive\.today)\b/i.test(ua);
+
+          if (isWaybackPlayback) {
+            window.__WIKI_WAYBACK_BLOCKED__ = true;
+            window.__WIKI_PRE_WAYBACK_GUARD__ = {
+              active: true,
+              blocked: true,
+              blockedReason: 'head_pre_extension_guard',
+              patchedFetch: false,
+              patchedBeacon: false,
+              cleanup: function () {}
+            };
+            try { if (typeof window.stop === 'function') window.stop(); } catch (_) {}
+
+            var renderBlockedPage = function () {
+              var container = document.getElementById('root') || document.body;
+              if (!container) return;
+              document.title = 'Arquivamento Bloqueado — WikiWorldWeb';
+              while (container.firstChild) {
+                container.removeChild(container.firstChild);
+              }
+              var wrap = document.createElement('div');
+              wrap.style.cssText = 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#020617;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;';
+              var card = document.createElement('div');
+              card.style.cssText = 'max-width:520px;width:100%;background:#0f172a;border:1px solid rgba(244,63,94,0.45);border-radius:16px;padding:32px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,0.45);';
+              var badge = document.createElement('div');
+              badge.style.cssText = 'display:inline-block;padding:4px 12px;border-radius:9999px;background:rgba(244,63,94,0.16);border:1px solid rgba(244,63,94,0.35);color:#fda4af;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:14px;';
+              badge.textContent = 'Proteção Pré-Extensão Anti-Wayback Machine Ativa';
+              var h1 = document.createElement('h1');
+              h1.style.cssText = 'margin:0 0 12px 0;font-size:21px;font-weight:700;color:#ffffff;';
+              h1.textContent = 'Arquivamento e Espelhamento Bloqueados';
+              var p = document.createElement('p');
+              p.style.cssText = 'margin:0 0 22px 0;font-size:14px;line-height:1.65;color:#cbd5e1;';
+              p.textContent = 'Por determinação de segurança da WikiWorldWeb, o acesso via Wayback Machine (Internet Archive) ou serviços espelho foi bloqueado antes do carregamento das extensões.';
+              var a = document.createElement('a');
+              a.href = 'https://wikizero.wazzimagiygg.com/';
+              a.rel = 'noopener noreferrer';
+              a.style.cssText = 'display:inline-block;padding:10px 20px;border-radius:10px;background:#2563eb;color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;';
+              a.textContent = 'Acessar WikiWorldWeb Oficial';
+              card.appendChild(badge);
+              card.appendChild(h1);
+              card.appendChild(p);
+              card.appendChild(a);
+              wrap.appendChild(card);
+              container.appendChild(wrap);
+            };
+            if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', renderBlockedPage, { once: true });
+            } else {
+              renderBlockedPage();
+            }
+            return;
+          }
+
+          var onClickGuard = function (e) {
+            var target = e.target;
+            var anchor = target && target.closest ? target.closest('a') : null;
+            if (!anchor) return;
+            var href = anchor.getAttribute('href') || '';
+            if (isArchivalSubmitUrl(href)) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          };
+          var onSubmitGuard = function (e) {
+            var form = e.target;
+            if (!form || !form.getAttribute) return;
+            var action = form.getAttribute('action') || '';
+            if (isArchivalSubmitUrl(action)) {
+              e.preventDefault();
+              e.stopPropagation();
+            }
+          };
+          document.addEventListener('click', onClickGuard, true);
+          document.addEventListener('submit', onSubmitGuard, true);
+
+          var patchedFetch = false;
+          var savedFetchPatch = null;
+          if (typeof window.fetch === 'function') {
+            var fetchDesc = Object.getOwnPropertyDescriptor(window, 'fetch');
+            if (!fetchDesc || fetchDesc.configurable) {
+              try {
+                var nativeFetch = window.fetch.bind(window);
+                Object.defineProperty(window, 'fetch', {
+                  value: function (input, init) {
+                    var urlStr = typeof input === 'string'
+                      ? input
+                      : (input && typeof input.toString === 'function' && input instanceof URL)
+                        ? input.toString()
+                        : (input && typeof input.url === 'string') ? input.url : '';
+                    if (isArchivalSubmitUrl(urlStr)) {
+                      return Promise.reject(new Error('Requisição bloqueada pela proteção pré-extensão Anti-Wayback Machine.'));
+                    }
+                    return nativeFetch(input, init);
+                  },
+                  configurable: true,
+                  writable: true,
+                  enumerable: fetchDesc ? fetchDesc.enumerable : true
+                });
+                savedFetchPatch = { hadOwn: Boolean(fetchDesc), descriptor: fetchDesc };
+                patchedFetch = true;
+              } catch (_) {}
+            }
+          }
+
+          var patchedBeacon = false;
+          var savedBeaconPatch = null;
+          if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+            var beaconDesc = Object.getOwnPropertyDescriptor(navigator, 'sendBeacon');
+            if (!beaconDesc || beaconDesc.configurable) {
+              try {
+                var nativeBeacon = navigator.sendBeacon.bind(navigator);
+                Object.defineProperty(navigator, 'sendBeacon', {
+                  value: function (url, data) {
+                    var urlStr = typeof url === 'string' ? url : (url && url.toString ? url.toString() : '');
+                    if (isArchivalSubmitUrl(urlStr)) return false;
+                    return nativeBeacon(url, data);
+                  },
+                  configurable: true,
+                  writable: true,
+                  enumerable: beaconDesc ? beaconDesc.enumerable : true
+                });
+                savedBeaconPatch = { hadOwn: Boolean(beaconDesc), descriptor: beaconDesc };
+                patchedBeacon = true;
+              } catch (_) {}
+            }
+          }
+
+          window.__WIKI_PRE_WAYBACK_GUARD__ = {
+            active: true,
+            blocked: false,
+            blockedReason: null,
+            patchedFetch: patchedFetch,
+            patchedBeacon: patchedBeacon,
+            cleanup: function () {
+              document.removeEventListener('click', onClickGuard, true);
+              document.removeEventListener('submit', onSubmitGuard, true);
+              if (savedFetchPatch) {
+                try {
+                  if (savedFetchPatch.hadOwn && savedFetchPatch.descriptor) {
+                    Object.defineProperty(window, 'fetch', savedFetchPatch.descriptor);
+                  } else {
+                    delete window.fetch;
+                  }
+                } catch (_) {}
+                savedFetchPatch = null;
+              }
+              if (savedBeaconPatch && typeof navigator !== 'undefined') {
+                try {
+                  if (savedBeaconPatch.hadOwn && savedBeaconPatch.descriptor) {
+                    Object.defineProperty(navigator, 'sendBeacon', savedBeaconPatch.descriptor);
+                  } else {
+                    delete navigator.sendBeacon;
+                  }
+                } catch (_) {}
+                savedBeaconPatch = null;
+              }
+              if (window.__WIKI_PRE_WAYBACK_GUARD__) {
+                window.__WIKI_PRE_WAYBACK_GUARD__.active = false;
+              }
+            }
+          };
+        })();
+
         // Bloqueia exibição em iframe de terceiros, permitindo apenas o Google AI Studio
         if (typeof window !== 'undefined' && window.top !== window.self) {
           var isAllowedAncestorOrigin = function (originStr) {
@@ -300,7 +538,7 @@
     <meta name="classification" content="Encyclopedia, Reference, Education, Open Knowledge" />
     <meta name="coverage" content="Worldwide" />
     <meta name="distribution" content="Global" />
-    <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
+    <meta name="robots" content="index, follow, noarchive, nocache, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
     <meta name="googlebot" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
     <meta name="bingbot" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
     <!-- Diretivas baseline Anti-Wayback Machine (Internet Archive) -->
