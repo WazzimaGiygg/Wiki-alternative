@@ -11,17 +11,27 @@ export type ParagraphStatus =
   | 'inconformidade_abnt'
   | 'risco_plagio_critico';
 
+export type SourceKind =
+  | 'wikipedia'
+  | 'wikipedia_en'
+  | 'firestore'
+  | 'crossref'
+  | 'openalex'
+  | 'arxiv'
+  | 'web'
+  | 'self_duplication';
+
 export interface MatchingExcerpt {
   matchedText: string;
   sourceName: string;
   sourceUrl?: string;
-  sourceType: 'wikipedia' | 'firestore' | 'crossref' | 'openalex' | 'web';
+  sourceType: SourceKind;
   shingleCount?: number;
   containmentPercent?: number;
 }
 
 export interface SourceStatusReport {
-  source: 'wikipedia' | 'firestore' | 'crossref' | 'openalex' | 'google_grounding';
+  source: 'wikipedia' | 'wikipedia_en' | 'firestore' | 'crossref' | 'openalex' | 'arxiv' | 'google_grounding';
   displayName: string;
   status: 'success' | 'failed' | 'timeout' | 'no_matches';
   itemsCount: number;
@@ -36,7 +46,35 @@ export interface MatchedWebSource {
   similarityPercent?: number;
   similarity?: number;
   domain?: string;
-  sourceType?: 'academic_paper' | 'web_search' | 'encyclopedia' | 'institutional' | 'wikipedia' | 'firestore' | 'crossref' | 'openalex' | 'web';
+  sourceType?: 'academic_paper' | 'web_search' | 'encyclopedia' | 'institutional' | SourceKind;
+}
+
+export interface AbntCitedWorkItem {
+  author: string;
+  year: string;
+  key: string;
+  foundInReferences: boolean;
+}
+
+export interface AbntCrossReferenceAudit {
+  hasReferencesSection: boolean;
+  inTextCitationsCount: number;
+  referencesEntriesCount: number;
+  citedWorks: AbntCitedWorkItem[];
+  missingInReferences: Array<{ author: string; year: string; key: string }>;
+  uncitedReferences: string[];
+  citationBreakdown: {
+    directShort: number;
+    directLong: number;
+    indirect: number;
+    apud: number;
+  };
+}
+
+export interface SelfDuplicationPair {
+  paragraphA: number;
+  paragraphB: number;
+  similarityPercent: number;
 }
 
 export interface ParagraphAnalysisItem {
@@ -52,6 +90,7 @@ export interface ParagraphAnalysisItem {
     | 'possivel_parafrase_nao_atribuida'
     | 'copia_literal_suspeita'
     | 'referencia_incompleta'
+    | 'autoplagio_duplicacao_interna'
     | 'nenhum';
   description: string;
   advisorNote: string;
@@ -60,6 +99,13 @@ export interface ParagraphAnalysisItem {
   similarityPercentage?: number | null;
   containmentPercent?: number | null;
   jaccardPercent?: number | null;
+  lexicalOverlapPercent?: number | null;
+  shingle3Percent?: number | null;
+  selfDuplicationMatch?: {
+    otherParagraphNumber: number;
+    similarityPercent: number;
+  } | null;
+  citationType?: 'direct_short' | 'direct_long' | 'indirect' | 'apud' | 'none';
   isLegitimateCitation?: boolean;
   citationDetails?: {
     author?: string;
@@ -85,6 +131,7 @@ export interface AntiplagiarismReport {
   overallSimilarityScore?: number | null; // ponderado pelos containments reais
   weightedSimilarityScore?: number | null;
   originalityScore?: number | null;
+  averageLexicalOverlapScore?: number | null;
   riskLevel: PlagiarismRiskLevel;
   advisorAttentionCount: number;
   abntIssuesCount: number;
@@ -98,6 +145,8 @@ export interface AntiplagiarismReport {
   webGroundingSourcesCount?: number;
   groundingWebSources?: MatchedWebSource[];
   queriedSourcesStatus?: SourceStatusReport[];
+  abntCrossReferenceAudit?: AbntCrossReferenceAudit;
+  selfDuplicationPairs?: SelfDuplicationPair[];
   ocrProcessedPages?: number;
   formatNotice?: string;
   userUid?: string;
@@ -108,6 +157,8 @@ export interface AntiplagiarismReport {
     similarityAlertThreshold?: number;
     abntStrictMode?: boolean;
     geminiDeepSemantic?: boolean;
+    enableParaphraseDetection?: boolean;
+    checkSelfPlagiarism?: boolean;
+    checkReferencesNbr6023?: boolean;
   };
 }
-

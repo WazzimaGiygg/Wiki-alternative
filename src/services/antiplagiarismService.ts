@@ -16,6 +16,10 @@ import { cleanExtractedText } from '../utils/textSanitizer';
 import {
   detectLegitimateAbntCitation,
   extractCharacteristicPhrases,
+  detectInternalSelfDuplication,
+  auditAbntCitationsAndReferences,
+  prepareSourceDocument,
+  analyzeParagraphDeterministically,
 } from './similarityEngine';
 import { getDbSafe, getAuthSafe } from './firebase';
 import {
@@ -543,6 +547,9 @@ export class AntiplagiarismService {
       similarityAlertThreshold?: number;
       abntStrictMode?: boolean;
       geminiDeepSemantic?: boolean;
+      enableParaphraseDetection?: boolean;
+      checkSelfPlagiarism?: boolean;
+      checkReferencesNbr6023?: boolean;
     };
   }): Promise<AntiplagiarismReport> {
     const {
@@ -645,7 +652,20 @@ export class AntiplagiarismService {
     const reportId = report.id || `report-${Date.now()}`;
     const reportRef = doc(db, 'antiplagiarism_reports', reportId);
 
-    const docPayload = {
+    const stripUndefined = (val: any): any => {
+      if (val === undefined) return null;
+      if (val === null || typeof val !== 'object') return val;
+      if (Array.isArray(val)) return val.map(stripUndefined);
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (v !== undefined) {
+          out[k] = stripUndefined(v);
+        }
+      }
+      return out;
+    };
+
+    const docPayload = stripUndefined({
       id: reportId,
       userUid: currentUid,
       userEmail: meta?.userEmail || auth?.currentUser?.email || report.userEmail || '',
@@ -663,11 +683,14 @@ export class AntiplagiarismService {
       score: report.overallSimilarityScore ?? null,
       weightedSimilarityScore: report.weightedSimilarityScore ?? null,
       originalityScore: report.originalityScore ?? null,
+      averageLexicalOverlapScore: report.averageLexicalOverlapScore ?? null,
       riskLevel: report.riskLevel,
       advisorAttentionCount: report.advisorAttentionCount,
       abntIssuesCount: report.abntIssuesCount,
       parágrafos: report.paragraphs,
       paragraphs: report.paragraphs,
+      abntCrossReferenceAudit: report.abntCrossReferenceAudit || null,
+      selfDuplicationPairs: report.selfDuplicationPairs || [],
       studentName: report.studentName || '',
       advisorName: report.advisorName || '',
       course: report.course || '',
@@ -677,7 +700,7 @@ export class AntiplagiarismService {
       generalRecommendations: report.generalRecommendations,
       optionsUsed: report.optionsUsed || null,
       updatedAt: new Date().toISOString(),
-    };
+    });
 
     await setDoc(reportRef, docPayload, { merge: true });
     return reportId;
@@ -725,6 +748,7 @@ export class AntiplagiarismService {
           overallSimilarityScore: typeof data.score === 'number' ? data.score : (data.overallSimilarityScore ?? null),
           weightedSimilarityScore: data.weightedSimilarityScore ?? data.score ?? null,
           originalityScore: data.originalityScore ?? null,
+          averageLexicalOverlapScore: data.averageLexicalOverlapScore ?? null,
           riskLevel: data.riskLevel || 'baixo',
           advisorAttentionCount: data.advisorAttentionCount || 0,
           abntIssuesCount: data.abntIssuesCount || 0,
@@ -736,6 +760,8 @@ export class AntiplagiarismService {
           groundingWebSources: data.fontesConsultadas || data.groundingWebSources || [],
           webGroundingSourcesCount: data.fontesConsultadasCount || 0,
           queriedSourcesStatus: data.queriedSourcesStatus || [],
+          abntCrossReferenceAudit: data.abntCrossReferenceAudit || undefined,
+          selfDuplicationPairs: data.selfDuplicationPairs || [],
           optionsUsed: data.optionsUsed,
         });
       });
@@ -758,7 +784,7 @@ export class AntiplagiarismService {
   }
 
   /**
-   * Engine heurística local de conformidade ABNT e similaridade sintática.
+   * Engine heurística local de conformidade ABNT, autoplágio interno e auditoria NBR 10520 <-> NBR 6023.
    */
   static runLocalHeuristicAnalysis(params: {
     text: string;
@@ -766,52 +792,99 @@ export class AntiplagiarismService {
     studentName?: string;
     advisorName?: string;
     course?: string;
+    options?: {
+      similarityAlertThreshold?: number;
+      abntStrictMode?: boolean;
+      geminiDeepSemantic?: boolean;
+      enableParaphraseDetection?: boolean;
+      checkSelfPlagiarism?: boolean;
+      checkReferencesNbr6023?: boolean;
+    };
   }): AntiplagiarismReport {
-    const { text, title = 'Trabalho de Conclusão de Curso (TCC)', studentName, advisorName, course } = params;
+    const {
+      text,
+      title = 'Trabalho de Conclusão de Curso (TCC)',
+      studentName,
+      advisorName,
+      course,
+      options = {},
+    } = params;
+
+    const abntStrictMode = options.abntStrictMode !== false;
+    const enableParaphraseDetection = options.enableParaphraseDetection !== false;
+    const checkSelfPlagiarism = options.checkSelfPlagiarism !== false;
+    const checkReferencesNbr6023 = options.checkReferencesNbr6023 !== false;
 
     const rawParagraphs = text
       .split(/\n\s*\n/)
       .map((p) => p.trim())
       .filter((p) => p.length > 25);
 
+    const tagged = rawParagraphs.map((p, idx) => ({
+      id: `p-${idx + 1}-${Date.now().toString(36)}`,
+      paragraphNumber: idx + 1,
+      text: p,
+    }));
+
+    const selfDupResult = checkSelfPlagiarism
+      ? detectInternalSelfDuplication(tagged, 45)
+      : { pairs: [], byParagraphNumber: new Map() };
+
+    const abntCrossReferenceAudit = checkReferencesNbr6023
+      ? auditAbntCitationsAndReferences(text)
+      : undefined;
+
     const paragraphs: ParagraphAnalysisItem[] = [];
     let advisorAttentionCount = 0;
     let abntIssuesCount = 0;
-    let totalRisk = 0;
 
-    rawParagraphs.forEach((paragraph, idx) => {
-      const pNum = idx + 1;
+    tagged.forEach((item, idx) => {
+      const paragraph = item.text;
+      const pNum = item.paragraphNumber;
       const words = paragraph.split(/\s+/).filter(Boolean).length;
       let status: ParagraphStatus = 'regular';
       let issueType: ParagraphAnalysisItem['issueType'] = 'nenhum';
       let description = 'Parágrafo com boa estrutura dissertativa e conformidade textual.';
       let advisorNote = 'Redação satisfatória para leitura do orientador.';
-      let suggestedCorrection = 'Manter parágrafo conforme apresentado na versão atual.';
+      let suggestedCorrection = paragraph;
       let abntRule = 'ABNT NBR 10520 & NBR 6023';
 
+      // Análise determinística contra os demais parágrafos do próprio texto (para trechos/radicais internos)
+      const peerSources = tagged
+        .filter((_, pIdx) => pIdx !== idx)
+        .map((peer) =>
+          prepareSourceDocument(
+            `Parágrafo interno § ${peer.paragraphNumber}`,
+            peer.text,
+            undefined,
+            'self_duplication',
+            5,
+            4
+          )
+        );
+      const det = analyzeParagraphDeterministically(item.id, pNum, paragraph, peerSources, 5, 4);
       const legitCitation = detectLegitimateAbntCitation(paragraph);
       const characteristicPhrases = extractCharacteristicPhrases(paragraph);
+      const selfDup = selfDupResult.byParagraphNumber.get(pNum) || null;
 
       const hasQuotes = /["“][^"”]{8,}["”]/.test(paragraph);
       const hasPage = /p\.\s*\d+|pp\.\s*\d+-\d+/i.test(paragraph);
-      const hasCitation =
-        /\([A-ZÀ-Ú\s]+,\s*(?:19|20)\d{2}/.test(paragraph) ||
-        /[A-ZÀ-Ú][a-zà-ú]+\s*\((?:19|20)\d{2}\)/.test(paragraph);
+      const hasCitation = det.citationType !== 'none';
       const isLongQuote = words > 45 && hasQuotes;
 
-      if (legitCitation.isLegitimate) {
+      if (legitCitation.isLegitimate && det.isLegitimateCitation) {
         status = 'regular';
         issueType = 'nenhum';
         description = `Citação textual direta legítima (${legitCitation.author}, ${legitCitation.year}, p. ${legitCitation.page}). Isenta de plágio conforme NBR 10520.`;
         advisorNote = 'Citação devidamente referenciada com autor, ano e página conforme NBR 10520.';
         suggestedCorrection = paragraph;
         abntRule = 'ABNT NBR 10520 - Citações diretas com autoria, ano e página';
-      } else if (hasQuotes && !hasPage) {
+      } else if (abntStrictMode && hasQuotes && !hasPage) {
         status = 'inconformidade_abnt';
         issueType = 'citacao_direta_sem_pagina';
         description = 'Citação textual direta sem indicação da página de origem (NBR 10520 item 5.1).';
         advisorNote = 'Solicitar ao aluno a página exata da publicação consultada para a citação literal.';
-        suggestedCorrection = paragraph.replace(/(\((?:[A-ZÀ-Ú\s]+),\s*(?:19|20)\d{2})(\))/g, '$1, p. xx$2');
+        suggestedCorrection = paragraph.replace(/(\((?:[A-ZÀ-Ú\s;&.\-]+),\s*(?:19|20)\d{2}[a-z]?)(\))/g, '$1, p. xx$2');
         abntRule = 'ABNT NBR 10520 - Item 5.1 (Obrigatoriedade de indicação da página em citações diretas)';
         abntIssuesCount++;
       } else if (isLongQuote) {
@@ -819,13 +892,21 @@ export class AntiplagiarismService {
         issueType = 'citacao_longa_sem_recuo';
         description = 'Citação direta com mais de 3 linhas apresentada no corpo do texto.';
         advisorNote = 'Exigir a formatação em bloco separado com recuo de 4 cm da margem esquerda e fonte reduzida.';
-        suggestedCorrection = `[Aplicar recuo de 4cm da margem esquerda, fonte tamanho 10, espaçamento simples e sem aspas]:\n\n${paragraph}`;
+        suggestedCorrection = `[Recuo 4cm, fonte 10, espaçamento simples, sem aspas]:\n${paragraph.replace(/["“”]/g, '')}`;
         abntRule = 'ABNT NBR 10520 - Item 5.3 (Citações com mais de 3 linhas destacadas)';
         abntIssuesCount++;
+      } else if (checkSelfPlagiarism && selfDup && selfDup.similarityPercent >= 50) {
+        status = 'atencao_orientador';
+        issueType = 'autoplagio_duplicacao_interna';
+        description = `Duplicação interna detectada (${selfDup.similarityPercent}% de similaridade com o parágrafo § ${selfDup.otherParagraphNumber}).`;
+        advisorNote = `Revisar redundância ou repetição de conteúdo em relação ao parágrafo § ${selfDup.otherParagraphNumber}.`;
+        suggestedCorrection = paragraph;
+        abntRule = 'Coesão e Originalidade Acadêmica (Redundância / Autoplágio Interno)';
+        advisorAttentionCount++;
       } else if (
         !hasCitation &&
         words > 40 &&
-        /(segundo|afirma|constatou-se|pesquisas demonstram|sabe-se que|teoria|dados comprovam)/i.test(paragraph)
+        /(segundo|afirma|constatou-se|pesquisas demonstram|sabe-se que|teoria|dados comprovam|estudos indicam)/i.test(paragraph)
       ) {
         status = 'atencao_orientador';
         issueType = 'sem_citacao';
@@ -835,21 +916,21 @@ export class AntiplagiarismService {
         abntRule = 'ABNT NBR 10520 - Item 4 (Regra geral de apresentação de citações em documentos)';
         advisorAttentionCount++;
       } else if (
-        words > 60 &&
+        words > 55 &&
         !hasCitation &&
-        /(inteligência artificial|aprendizado de máquina|redes neurais|transformação digital)/i.test(paragraph)
+        /(inteligência artificial|aprendizado de máquina|redes neurais|transformação digital|algoritmo|processamento de linguagem)/i.test(paragraph)
       ) {
         status = 'atencao_orientador';
         issueType = 'possivel_parafrase_nao_atribuida';
         description = 'Paráfrase de literatura técnica especializada sem citação de autoria no parágrafo.';
         advisorNote = 'Recomendar citação indireta de autoridade no tema no início ou fim do parágrafo.';
-        suggestedCorrection = `De acordo com Silva (2022), ${paragraph.charAt(0).toLowerCase() + paragraph.slice(1)}`;
+        suggestedCorrection = `De acordo com Autor (ano), ${paragraph.charAt(0).toLowerCase() + paragraph.slice(1)}`;
         abntRule = 'ABNT NBR 10520 - Item 5.2 (Citações indiretas no texto acadêmico)';
         advisorAttentionCount++;
       }
 
       paragraphs.push({
-        id: `p-${pNum}-${Date.now().toString(36)}`,
+        id: item.id,
         paragraphNumber: pNum,
         excerpt: paragraph,
         wordCount: words,
@@ -859,19 +940,30 @@ export class AntiplagiarismService {
         advisorNote,
         suggestedCorrection,
         abntRule,
-        similarityPercentage: legitCitation.isLegitimate ? 0 : null,
-        containmentPercent: legitCitation.isLegitimate ? 0 : null,
-        isLegitimateCitation: legitCitation.isLegitimate,
-        citationDetails: legitCitation.isLegitimate ? {
+        similarityPercentage: det.isLegitimateCitation ? 0 : null,
+        containmentPercent: det.isLegitimateCitation ? 0 : null,
+        lexicalOverlapPercent: enableParaphraseDetection ? det.lexicalOverlapPercent : 0,
+        shingle3Percent: enableParaphraseDetection ? det.shingle3Percent : 0,
+        selfDuplicationMatch: selfDup,
+        citationType: det.citationType,
+        isLegitimateCitation: det.isLegitimateCitation,
+        citationDetails: det.isLegitimateCitation ? {
           author: legitCitation.author,
           year: legitCitation.year,
           page: legitCitation.page,
           quotedText: legitCitation.quotedText,
         } : undefined,
         characteristicPhrases,
-        matchingExcerpts: [],
-        matchedSourceHint: undefined,
-        matchedSources: [],
+        matchingExcerpts: det.matchingExcerpts,
+        matchedSourceHint: det.matchedSources.length > 0 ? det.matchedSources[0].title : undefined,
+        matchedSources: det.matchedSources.map((ms) => ({
+          title: ms.title,
+          url: ms.url || '',
+          similarityPercent: ms.containmentPercent,
+          similarity: ms.containmentPercent,
+          domain: ms.title,
+          sourceType: ms.sourceType,
+        })),
       });
     });
 
@@ -880,8 +972,24 @@ export class AntiplagiarismService {
     let riskLevel: PlagiarismRiskLevel = 'baixo';
     if (abntIssuesCount > 5 || advisorAttentionCount > 4) {
       riskLevel = 'alto';
-    } else if (abntIssuesCount > 2 || advisorAttentionCount > 2) {
+    } else if (abntIssuesCount > 2 || advisorAttentionCount > 2 || selfDupResult.pairs.length > 0) {
       riskLevel = 'moderado';
+    }
+
+    const recommendations: string[] = [
+      'Adicionar paginação específica em todas as citações textuais diretas curtas (NBR 10520).',
+      'Formatar citações diretas longas (> 3 linhas) em parágrafo recuado a 4 cm, tamanho 10, sem aspas.',
+      'Inserir as fontes de dados nos parágrafos conceituais apontados na auditoria do orientador.',
+    ];
+    if (abntCrossReferenceAudit && abntCrossReferenceAudit.missingInReferences.length > 0) {
+      recommendations.push(
+        `Incluir na seção de Referências (NBR 6023) ${abntCrossReferenceAudit.missingInReferences.length} obra(s) citada(s) no texto sem entrada bibliográfica correspondente.`
+      );
+    }
+    if (selfDupResult.pairs.length > 0) {
+      recommendations.push(
+        `Revisar ${selfDupResult.pairs.length} par(es) de parágrafos com sobreposição interna detectada no documento.`
+      );
     }
 
     return {
@@ -893,26 +1001,32 @@ export class AntiplagiarismService {
       course,
       totalWords,
       totalParagraphs: paragraphs.length,
-      overallSimilarityScore: null, // Não verificado: sem invenção de números
+      overallSimilarityScore: null, // Não verificado externamente: sem invenção de números
       originalityScore: null,
+      averageLexicalOverlapScore: null,
       riskLevel,
       advisorAttentionCount,
       abntIssuesCount,
       paragraphs,
-      executiveSummary: `O TCC "${title}" foi auditado pelo motor heurístico local de conformidade ABNT (${paragraphs.length} parágrafos). Foram identificadas ${abntIssuesCount} inconformidades formais com as normas ABNT (especialmente NBR 10520) e ${advisorAttentionCount} trechos que requerem atenção direta do orientador para validação de fontes e citações de apoio. A similaridade textual externa não foi verificada nesta modalidade offline.`,
-      generalRecommendations: [
-        'Adicionar paginação específica em todas as citações textuais diretas curtas (NBR 10520).',
-        'Formatar citações diretas longas (> 3 linhas) em parágrafo recuado a 4 cm, tamanho 10, sem aspas.',
-        'Inserir as fontes de dados nos parágrafos conceituais apontados na auditoria do orientador.',
-        'Conferir a exata correspondência de todos os autores citados no texto com a lista de referências final (NBR 6023).',
-      ],
+      executiveSummary: `O TCC "${title}" foi auditado pelo motor heurístico local de conformidade ABNT (${paragraphs.length} parágrafos). Foram identificadas ${abntIssuesCount} inconformidades formais (NBR 10520) e ${advisorAttentionCount} trechos que requerem atenção direta do orientador.${selfDupResult.pairs.length > 0 ? ` Detectado(s) ${selfDupResult.pairs.length} par(es) com repetição interna.` : ''} A similaridade textual externa não foi verificada nesta modalidade offline.`,
+      generalRecommendations: recommendations,
       usedEngine: 'heuristic_syntax',
-      engineLabel: 'Análise Heurística Local ABNT (Offline)',
+      engineLabel: 'Análise Heurística Local ABNT + Autoplágio Interno (Offline)',
       isFallback: true,
       fallbackReason:
-        'Motor de IA e busca externa indisponíveis ou não configurados. A análise foi processada exclusivamente com base em regras sintáticas e formatação de citações da ABNT. A similaridade textual externa não foi verificada.',
+        'Motor de IA e busca externa indisponíveis ou não configurados. A auditoria verificou regras sintáticas ABNT (NBR 10520/6023) e duplicação interna. A similaridade textual externa não foi verificada.',
       webGroundingSourcesCount: 0,
       groundingWebSources: [],
+      abntCrossReferenceAudit,
+      selfDuplicationPairs: selfDupResult.pairs,
+      optionsUsed: {
+        similarityAlertThreshold: options.similarityAlertThreshold ?? 15,
+        abntStrictMode,
+        geminiDeepSemantic: options.geminiDeepSemantic !== false,
+        enableParaphraseDetection,
+        checkSelfPlagiarism,
+        checkReferencesNbr6023,
+      },
     };
   }
 

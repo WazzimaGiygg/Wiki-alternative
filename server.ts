@@ -21,13 +21,18 @@ import {
   calculateJaccard,
   extractMatchingExcerpts,
   extractCharacteristicPhrases,
+  extractSearchQueriesFromDocument,
   prepareSourceDocument,
   analyzeParagraphDeterministically,
   calculateWeightedOverallSimilarity,
   detectLegitimateAbntCitation,
+  detectInternalSelfDuplication,
+  auditAbntCitationsAndReferences,
   fetchWikipediaPtSources,
+  fetchWikipediaEnSources,
   fetchCrossrefSources,
   fetchOpenAlexSources,
+  fetchArxivSources,
   SourceQueryResult,
   SourceStatusReport,
   PreparedSourceDocument,
@@ -1911,8 +1916,11 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
     const similarityAlertThreshold = typeof options.similarityAlertThreshold === 'number' ? options.similarityAlertThreshold : 15;
     const abntStrictMode = options.abntStrictMode !== false;
     const geminiDeepSemantic = options.geminiDeepSemantic !== false;
+    const enableParaphraseDetection = options.enableParaphraseDetection !== false;
+    const checkSelfPlagiarism = options.checkSelfPlagiarism !== false;
+    const checkReferencesNbr6023 = options.checkReferencesNbr6023 !== false;
 
-    // 1. Divisão estruturada do documento em parágrafos com ID explícito (Requisitos 3 e 4)
+    // 1. Divisão estruturada do documento em parágrafos com ID explícito
     const rawParagraphs = text
       .split(/\n\s*\n/)
       .map((p) => p.trim())
@@ -1928,19 +1936,49 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       text: pText,
     }));
 
-    // 2. Consulta a Fontes Reais Externas e Internas (MediaWiki/Wikipédia, Firestore, Crossref, OpenAlex)
+    // 2. Consulta Multi-Tópico a Fontes Reais Externas e Internas (Wikipédia PT/EN, Firestore, Crossref, OpenAlex, arXiv)
     const sourceStatusList: SourceStatusReport[] = [];
     const allSourceDocuments: SourceQueryResult[] = [];
 
-    // Extrai palavras-chave do título e do conteúdo para busca semântica
-    const topicKeywords = title
-      .split(/\s+/)
-      .map((w: string) => w.replace(/[^\w]/g, ''))
-      .filter((w: string) => w.length > 3)
-      .slice(0, 5);
-    const searchQuery = topicKeywords.length > 0 ? topicKeywords.join(' ') : title;
+    const searchQueries = extractSearchQueriesFromDocument(title, taggedParagraphs);
+    const activeQueries = searchQueries.length > 0 ? searchQueries.slice(0, 3) : [title];
+    const topicKeywords = Array.from(
+      new Set(
+        activeQueries
+          .join(' ')
+          .split(/\s+/)
+          .map((w: string) => normalizeText(w))
+          .filter((w: string) => w.length > 3)
+      )
+    );
 
-    // Helper interno para carregar artigos da própria Wiki no Firestore
+    function deduplicateSources(items: SourceQueryResult[]): SourceQueryResult[] {
+      const seen = new Set<string>();
+      const out: SourceQueryResult[] = [];
+      for (const item of items) {
+        const key = (item.url || item.title || '').trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
+      }
+      return out;
+    }
+
+    async function runMultiQuery<T extends { sources: SourceQueryResult[]; error?: string; latencyMs: number }>(
+      fetcher: (q: string) => Promise<T>
+    ): Promise<{ sources: SourceQueryResult[]; error?: string; latencyMs: number }> {
+      const start = Date.now();
+      const responses = await Promise.all(activeQueries.map((q) => fetcher(q)));
+      const combined = deduplicateSources(responses.flatMap((r) => r.sources));
+      const errors = responses.map((r) => r.error).filter(Boolean);
+      return {
+        sources: combined,
+        error: combined.length === 0 && errors.length > 0 ? errors[0] : undefined,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    // Helper interno para carregar artigos da própria Wiki no Firestore ranqueados por relevância de palavras-chave
     async function fetchFirestoreWikiArticles(keywords: string[]): Promise<{ sources: SourceQueryResult[]; error?: string; latencyMs: number }> {
       const start = Date.now();
       try {
@@ -1954,20 +1992,31 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
         const { getFirestore, collection, getDocs, limit, query } = await import('firebase/firestore');
 
         const appName = 'wiki-similarity-internal';
-        const app = getApps().find((a) => a.name === appName) || initializeApp(cfg, appName);
-        const auth = getAuth(app);
+        const fbApp = getApps().find((a) => a.name === appName) || initializeApp(cfg, appName);
+        const auth = getAuth(fbApp);
         if (!auth.currentUser) {
           await signInAnonymously(auth);
         }
-        const db = getFirestore(app, cfg.firestoreDatabaseId);
+        const db = getFirestore(fbApp, cfg.firestoreDatabaseId);
 
-        const [pagesSnap, articlesSnap] = await Promise.all([
-          getDocs(query(collection(db, 'pages'), limit(25))).catch(() => ({ forEach: () => {} })),
-          getDocs(query(collection(db, 'articles'), limit(25))).catch(() => ({ forEach: () => {} })),
+        const [pagesSnap, articlesSnap, academicSnap] = await Promise.all([
+          getDocs(query(collection(db, 'pages'), limit(50))).catch(() => ({ forEach: () => {} })),
+          getDocs(query(collection(db, 'articles'), limit(50))).catch(() => ({ forEach: () => {} })),
+          getDocs(query(collection(db, 'academic_publications'), limit(50))).catch(() => ({ forEach: () => {} })),
         ]);
 
-        const results: SourceQueryResult[] = [];
+        const candidates: Array<{ item: SourceQueryResult; score: number }> = [];
         const seen = new Set<string>();
+
+        const scoreDoc = (docTitle: string, docContent: string): number => {
+          if (keywords.length === 0) return 1;
+          const haystack = normalizeText(`${docTitle} ${docContent.slice(0, 2000)}`);
+          let hits = 0;
+          for (const kw of keywords) {
+            if (kw.length >= 4 && haystack.includes(kw)) hits++;
+          }
+          return hits;
+        };
 
         (pagesSnap as any).forEach((doc: any) => {
           const data = doc.data();
@@ -1975,12 +2024,15 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
           const pContent = data.content || data.body || data.markdown || '';
           if (pContent && !seen.has(pTitle)) {
             seen.add(pTitle);
-            results.push({
-              sourceName: 'Acervo Local da Wiki (Firestore: pages)',
-              sourceType: 'firestore',
-              title: pTitle,
-              content: `${pTitle}. ${pContent}`,
-              url: `/wiki/${encodeURIComponent(pTitle.replace(/\s+/g, '_'))}`,
+            candidates.push({
+              score: scoreDoc(pTitle, pContent),
+              item: {
+                sourceName: 'Acervo Local da Wiki (Firestore: pages)',
+                sourceType: 'firestore',
+                title: pTitle,
+                content: `${pTitle}. ${pContent}`,
+                url: `/wiki/${encodeURIComponent(pTitle.replace(/\s+/g, '_'))}`,
+              },
             });
           }
         });
@@ -1991,44 +2043,81 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
           const aContent = data.content || data.text || '';
           if (aContent && !seen.has(aTitle)) {
             seen.add(aTitle);
-            results.push({
-              sourceName: 'Enciclopédia WikiWorldWeb (Firestore: articles)',
-              sourceType: 'firestore',
-              title: aTitle,
-              content: `${aTitle}. ${aContent}`,
-              url: `/artigo/${encodeURIComponent(aTitle.replace(/\s+/g, '_'))}`,
+            candidates.push({
+              score: scoreDoc(aTitle, aContent),
+              item: {
+                sourceName: 'Enciclopédia WikiWorldWeb (Firestore: articles)',
+                sourceType: 'firestore',
+                title: aTitle,
+                content: `${aTitle}. ${aContent}`,
+                url: `/artigo/${encodeURIComponent(aTitle.replace(/\s+/g, '_'))}`,
+              },
             });
           }
         });
 
-        return { sources: results, latencyMs: Date.now() - start };
+        (academicSnap as any).forEach((doc: any) => {
+          const data = doc.data();
+          const acTitle = data.title || doc.id;
+          const acContent = [data.abstract, data.content, data.summary, data.body].filter(Boolean).join('. ');
+          if (acContent && !seen.has(acTitle)) {
+            seen.add(acTitle);
+            candidates.push({
+              score: scoreDoc(acTitle, acContent),
+              item: {
+                sourceName: 'Repositório Acadêmico Interno (Firestore: academic_publications)',
+                sourceType: 'firestore',
+                title: acTitle,
+                content: `${acTitle}. ${acContent}`,
+                url: data.url || `/academico/${encodeURIComponent(doc.id)}`,
+              },
+            });
+          }
+        });
+
+        candidates.sort((a, b) => b.score - a.score);
+        const filtered = candidates.filter((c) => c.score > 0);
+        const selected = (filtered.length > 0 ? filtered : candidates).slice(0, 30).map((c) => c.item);
+
+        return { sources: selected, latencyMs: Date.now() - start };
       } catch (err: any) {
         return { sources: [], error: err?.message || String(err), latencyMs: Date.now() - start };
       }
     }
 
-    // Executa consultas concorrentes às fontes reais sem exigência de chaves
-    const [wikiRes, firestoreRes, crossrefRes, openalexRes] = await Promise.all([
-      fetchWikipediaPtSources(searchQuery, 4),
+    // Executa consultas concorrentes às fontes reais
+    const [wikiPtRes, wikiEnRes, firestoreRes, crossrefRes, openalexRes, arxivRes] = await Promise.all([
+      runMultiQuery((q) => fetchWikipediaPtSources(q, 3)),
+      runMultiQuery((q) => fetchWikipediaEnSources(q, 3)),
       fetchFirestoreWikiArticles(topicKeywords),
-      fetchCrossrefSources(searchQuery, 4),
-      fetchOpenAlexSources(searchQuery, 4),
+      runMultiQuery((q) => fetchCrossrefSources(q, 3)),
+      runMultiQuery((q) => fetchOpenAlexSources(q, 3)),
+      runMultiQuery((q) => fetchArxivSources(q, 3)),
     ]);
 
-    // Registra o status de cada fonte no relatório
     sourceStatusList.push({
       source: 'wikipedia',
-      displayName: 'Wikipédia Lusófona (MediaWiki API pt.wikipedia.org)',
-      status: wikiRes.error ? 'failed' : wikiRes.sources.length > 0 ? 'success' : 'no_matches',
-      itemsCount: wikiRes.sources.length,
-      error: wikiRes.error,
-      latencyMs: wikiRes.latencyMs,
+      displayName: 'Wikipédia Lusófona (MediaWiki pt.wikipedia.org)',
+      status: wikiPtRes.error ? 'failed' : wikiPtRes.sources.length > 0 ? 'success' : 'no_matches',
+      itemsCount: wikiPtRes.sources.length,
+      error: wikiPtRes.error,
+      latencyMs: wikiPtRes.latencyMs,
     });
-    allSourceDocuments.push(...wikiRes.sources);
+    allSourceDocuments.push(...wikiPtRes.sources);
+
+    sourceStatusList.push({
+      source: 'wikipedia_en',
+      displayName: 'Wikipedia English (MediaWiki en.wikipedia.org)',
+      status: wikiEnRes.error ? 'failed' : wikiEnRes.sources.length > 0 ? 'success' : 'no_matches',
+      itemsCount: wikiEnRes.sources.length,
+      error: wikiEnRes.error,
+      latencyMs: wikiEnRes.latencyMs,
+    });
+    allSourceDocuments.push(...wikiEnRes.sources);
 
     sourceStatusList.push({
       source: 'firestore',
-      displayName: 'Artigos da Própria Wiki (Firestore Banco Real)',
+      displayName: 'Acervo da Própria Wiki & Repositório Acadêmico (Firestore)',
       status: firestoreRes.error ? 'failed' : firestoreRes.sources.length > 0 ? 'success' : 'no_matches',
       itemsCount: firestoreRes.sources.length,
       error: firestoreRes.error,
@@ -2056,7 +2145,17 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
     });
     allSourceDocuments.push(...openalexRes.sources);
 
-    // 3. Extração de frases características de cada parágrafo para busca literal entre aspas
+    sourceStatusList.push({
+      source: 'arxiv',
+      displayName: 'arXiv.org (Preprints Científicos e Computação)',
+      status: arxivRes.error ? 'failed' : arxivRes.sources.length > 0 ? 'success' : 'no_matches',
+      itemsCount: arxivRes.sources.length,
+      error: arxivRes.error,
+      latencyMs: arxivRes.latencyMs,
+    });
+    allSourceDocuments.push(...arxivRes.sources);
+
+    // 3. Extração de frases características de cada parágrafo para busca literal via Google Search Grounding
     const groundingStart = Date.now();
     let groundingError: string | undefined;
     let groundingMatchesCount = 0;
@@ -2071,16 +2170,15 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       }
     }
 
-    // Busca entre aspas das frases características via Gemini Search Grounding
     if (allCharacteristicPhrases.length > 0) {
       try {
         const ai = getGemini();
-        const sampledPhrases = allCharacteristicPhrases.slice(0, 5);
-        const searchPrompt = `Pesquise na internet correspondências exatas para as seguintes frases acadêmicas entre aspas:\n${sampledPhrases.map((q) => `"${q}"`).join('\n')}\nRetorne o conteúdo e citações de artigos e repositórios encontrados.`;
+        const sampledPhrases = allCharacteristicPhrases.slice(0, 8);
+        const searchPrompt = `Pesquise na internet correspondências e fontes acadêmicas para as seguintes passagens:\n${sampledPhrases.map((q) => `"${q}"`).join('\n')}\nCite textualmente trechos correspondentes e aponte as publicações encontradas.`;
 
         const { response } = await generateWithFallback(
           ai,
-          'gemini-3.8-flash',
+          'gemini-4-hydrogen',
           {
             contents: searchPrompt,
             config: {
@@ -2091,22 +2189,39 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
         );
 
         const groundingMeta = (response as any)?.candidates?.[0]?.groundingMetadata;
+        const supports: any[] = Array.isArray(groundingMeta?.groundingSupports) ? groundingMeta.groundingSupports : [];
+        const responseText: string = typeof response?.text === 'string' ? response.text : '';
+
         if (groundingMeta && Array.isArray(groundingMeta.groundingChunks)) {
-          for (const chunk of groundingMeta.groundingChunks) {
-            if (chunk.web && chunk.web.uri) {
+          groundingMeta.groundingChunks.forEach((chunk: any, chunkIdx: number) => {
+            if (chunk?.web && chunk.web.uri) {
               const gTitle = chunk.web.title || 'Artigo / Repositório Web';
               const gSnippet = chunk.web.snippet || '';
-              const gContent = `${gTitle}. ${gSnippet}`;
+              const supportTexts = supports
+                .filter((s) => Array.isArray(s?.groundingChunkIndices) && s.groundingChunkIndices.includes(chunkIdx))
+                .map((s) => s?.segment?.text)
+                .filter(Boolean);
+
+              const combinedContent = [gTitle, gSnippet, ...supportTexts]
+                .filter(Boolean)
+                .join(' ')
+                .trim();
+
+              const finalGContent =
+                combinedContent.split(/\s+/).length >= 12 || !responseText
+                  ? combinedContent
+                  : `${combinedContent} ${responseText.slice(0, 1200)}`.trim();
+
               allSourceDocuments.push({
                 sourceName: 'Google Search Grounding (Frases entre aspas)',
                 sourceType: 'web',
                 title: gTitle,
                 url: chunk.web.uri,
-                content: gContent,
+                content: finalGContent,
               });
               groundingMatchesCount++;
             }
-          }
+          });
         }
       } catch (gErr: any) {
         groundingError = gErr?.message || String(gErr);
@@ -2122,57 +2237,90 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       latencyMs: Date.now() - groundingStart,
     });
 
-    // 4. Preparação determinística dos documentos de fonte com Winnowing
-    const preparedSources: PreparedSourceDocument[] = allSourceDocuments.map((src) =>
+    // Deduplica fontes agregadas antes de gerar shingles
+    const uniqueAllSources = deduplicateSources(allSourceDocuments);
+
+    // 4. Preparação determinística dos documentos de fonte com Winnowing (k=5, k=3 e radicais)
+    const preparedSources: PreparedSourceDocument[] = uniqueAllSources.map((src) =>
       prepareSourceDocument(src.title, src.content, src.url, src.sourceType, 5, 4)
     );
 
-    // 5. Comparação determinística por parágrafo (k=5 shingles, containment, jaccard, trechos e isenção ABNT)
+    // 5. Comparação determinística por parágrafo (k=5, k=3, radicais, trechos e isenção ABNT)
     const deterministicAnalyses: ParagraphSimilarityAnalysis[] = taggedParagraphs.map((p) =>
       analyzeParagraphDeterministically(p.id, p.paragraphNumber, p.text, preparedSources, 5, 4)
     );
 
-    // 6. Score Geral Ponderado pelo número de palavras dos parágrafos (Requisito estrito)
+    // 5.1 Detecção de autoplágio / duplicação interna entre parágrafos do próprio TCC
+    const selfDuplicationResult = checkSelfPlagiarism
+      ? detectInternalSelfDuplication(taggedParagraphs, 45)
+      : { pairs: [], byParagraphNumber: new Map() };
+
+    // 5.2 Auditoria cruzada NBR 10520 <-> NBR 6023
+    const abntCrossReferenceAudit = checkReferencesNbr6023
+      ? auditAbntCitationsAndReferences(text)
+      : undefined;
+
+    // 6. Score Geral Ponderado pelo número de palavras dos parágrafos + Média Lexical
     const { overallSimilarityScore, totalWords } = calculateWeightedOverallSimilarity(deterministicAnalyses);
     const originalityScore = Math.max(0, 100 - overallSimilarityScore);
 
-    // 7. Uso do Gemini SOMENTE para explicar o achado e sugerir correção ABNT (quando geminiDeepSemantic for ativo na extensão)
+    let lexicalWeightSum = 0;
+    let lexicalWordsSum = 0;
+    for (const d of deterministicAnalyses) {
+      if (!d.isLegitimateCitation) {
+        lexicalWeightSum += (d.lexicalOverlapPercent || 0) * d.wordCount;
+        lexicalWordsSum += d.wordCount;
+      }
+    }
+    const averageLexicalOverlapScore = lexicalWordsSum > 0 ? Math.round(lexicalWeightSum / lexicalWordsSum) : 0;
+
+    // 7. Parecer pedagógico e correções ABNT com Gemini 4 Hydrogen
     const explanationsMap = new Map<string, any>();
     if (geminiDeepSemantic) {
       try {
         const ai = getGemini();
-        const explainPayload = deterministicAnalyses.map((d) => ({
-          id: d.paragraphId,
-          text: d.originalText,
-          containmentPercent: d.containmentPercent,
-          isLegitimateCitation: d.isLegitimateCitation,
-          citationDetails: d.citationDetails,
-          matchingExcerpts: d.matchingExcerpts.slice(0, 2).map((e) => ({
-            matchedText: e.matchedText,
-            sourceName: e.sourceName,
-          })),
-          matchedSources: d.matchedSources.slice(0, 2).map((s) => ({
-            title: s.title,
-            containmentPercent: s.containmentPercent,
-          })),
-        }));
+        const explainPayload = deterministicAnalyses.map((d) => {
+          const selfMatch = selfDuplicationResult.byParagraphNumber.get(d.paragraphNumber);
+          return {
+            id: d.paragraphId,
+            text: d.originalText,
+            containmentPercent: d.containmentPercent,
+            lexicalOverlapPercent: enableParaphraseDetection ? d.lexicalOverlapPercent : 0,
+            shingle3Percent: enableParaphraseDetection ? d.shingle3Percent : 0,
+            selfDuplicationMatch: selfMatch || null,
+            citationType: d.citationType,
+            isLegitimateCitation: d.isLegitimateCitation,
+            citationDetails: d.citationDetails,
+            matchingExcerpts: d.matchingExcerpts.slice(0, 2).map((e) => ({
+              matchedText: e.matchedText,
+              sourceName: e.sourceName,
+            })),
+            matchedSources: d.matchedSources.slice(0, 2).map((s) => ({
+              title: s.title,
+              containmentPercent: s.containmentPercent,
+              lexicalOverlapPercent: s.lexicalOverlapPercent,
+            })),
+          };
+        });
 
         const explainPrompt = `Você é um avaliador de integridade acadêmica e especialista em normas ABNT (NBR 10520 e NBR 6023).
-O motor determinístico de similaridade textual já calculou com exatidão matemática a contenção de shingles (k=5) para o TCC "${title}".
+O motor determinístico de similaridade textual calculou contenção de shingles (k=5 e k=3), sobreposição lexical por radicais (detecção de paráfrase) e duplicação interna para o TCC "${title}".
 Sua função é gerar EXCLUSIVAMENTE explicações pedagógicas para o orientador e sugestões de correção ABNT para cada parágrafo.
-Configurações ativas: abntStrictMode=${abntStrictMode}, similarityAlertThreshold=${similarityAlertThreshold}%.
+Configurações ativas: abntStrictMode=${abntStrictMode}, similarityAlertThreshold=${similarityAlertThreshold}%, enableParaphraseDetection=${enableParaphraseDetection}.
 
 REGRAS RÍGIDAS:
 - NUNCA modifique ou invente porcentagens de similaridade.
-- Se isLegitimateCitation for true, mantenha status "regular" (parágrafo é citação direta legítima entre aspas com autor, ano e página).
+- Se isLegitimateCitation for true, mantenha status "regular".
 - Se containmentPercent >= ${similarityAlertThreshold} e isLegitimateCitation for false, aponte risco de atenção do orientador ou cópia literal.
+- Se lexicalOverlapPercent >= 48 ou shingle3Percent >= 25 sem citação de autor/ano, aponte possível paráfrase não atribuída ("possivel_parafrase_nao_atribuida").
+- Se selfDuplicationMatch estiver presente com similarityPercent >= 55, aponte duplicação interna ("autoplagio_duplicacao_interna").
 - Para cada item com 'id', forneça:
   - "status": "regular" | "atencao_orientador" | "inconformidade_abnt" | "risco_plagio_critico"
-  - "issueType": "sem_citacao" | "citacao_direta_sem_pagina" | "citacao_longa_sem_recuo" | "possivel_parafrase_nao_atribuida" | "copia_literal_suspeita" | "nenhum"
+  - "issueType": "sem_citacao" | "citacao_direta_sem_pagina" | "citacao_longa_sem_recuo" | "possivel_parafrase_nao_atribuida" | "copia_literal_suspeita" | "referencia_incompleta" | "autoplagio_duplicacao_interna" | "nenhum"
   - "description": explicação concisa do diagnóstico
   - "advisorNote": apontamento claro e construtivo para o orientador do TCC
   - "suggestedCorrection": sugestão de reescrita em estrita conformidade com a ABNT
-  - "abntRule": norma ABNT aplicável (ex: NBR 10520 item 5.1 ou 5.3, NBR 6023)
+  - "abntRule": norma ABNT aplicável (ex: NBR 10520 item 5.1, 5.2, 5.3 ou NBR 6023)
 
 Parágrafos auditados:
 ${JSON.stringify(explainPayload, null, 2)}
@@ -2194,7 +2342,7 @@ Retorne APENAS um JSON no seguinte formato:
 
         const { response } = await generateWithFallback(
           ai,
-          'gemini-3.8-flash',
+          'gemini-4-hydrogen',
           {
             contents: explainPrompt,
             config: {
@@ -2205,7 +2353,12 @@ Retorne APENAS um JSON no seguinte formato:
           35000
         );
 
-        const parsed = JSON.parse(response.text || '{}');
+        const rawJsonText = String(response.text || '{}')
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/```\s*$/i, '')
+          .trim();
+        const parsed = JSON.parse(rawJsonText || '{}');
         if (Array.isArray(parsed?.explanations)) {
           for (const exp of parsed.explanations) {
             if (exp && exp.id) {
@@ -2216,11 +2369,9 @@ Retorne APENAS um JSON no seguinte formato:
       } catch (explainErr: any) {
         console.warn('[Antiplagiarism API] Gemini indisponível para parecer explicativo, adotando heurísticas determinísticas ABNT:', explainErr?.message);
       }
-    } else {
-      console.log('[Antiplagiarism API] geminiDeepSemantic desativado nas opções da extensão. Etapa Gemini dispensada.');
     }
 
-    // 8. Mescla dos dados determinísticos calculados com as explicações pedagógicas ABNT
+    // 8. Mescla dos dados determinísticos calculados com salvaguardas e explicações pedagógicas ABNT
     let advisorAttentionCount = 0;
     let abntIssuesCount = 0;
     let criticalCount = 0;
@@ -2232,6 +2383,10 @@ Retorne APENAS um JSON no seguinte formato:
       const exp = explanationsMap.get(d.paragraphId);
       const hasQuotes = /["“][^"”]{5,}["”]/.test(d.originalText);
       const hasPage = /p\.\s*\d+|pp\.\s*\d+-\d+/i.test(d.originalText);
+      const hasAnyCitation = d.citationType !== 'none';
+      const selfDup = selfDuplicationResult.byParagraphNumber.get(d.paragraphNumber) || null;
+      const effectiveLexical = enableParaphraseDetection ? d.lexicalOverlapPercent : 0;
+      const effectiveShingle3 = enableParaphraseDetection ? d.shingle3Percent : 0;
 
       let status = exp?.status;
       let issueType = exp?.issueType;
@@ -2247,29 +2402,57 @@ Retorne APENAS um JSON no seguinte formato:
         advisorNote = 'Citação regular conforme as normas ABNT NBR 10520 (autoria, data e página indicadas).';
         suggestedCorrection = d.originalText;
         abntRule = 'ABNT NBR 10520 - Citações diretas com autoria, ano e página';
-      } else if (!status || !geminiDeepSemantic) {
+      } else {
+        // Salvaguardas determinísticas obrigatórias
         if (d.containmentPercent >= criticalThreshold) {
           status = 'risco_plagio_critico';
           issueType = 'copia_literal_suspeita';
-          description = `Elevada contenção textual (${d.containmentPercent}% >= limite ${criticalThreshold}%) detectada em fontes consultadas sem citação formal entre aspas.`;
-          advisorNote = 'Exigir do estudante a inclusão de aspas e indicação da publicação de origem com página.';
-          suggestedCorrection = `"${d.originalText}" (AUTOR, ano, p. xx).`;
-          abntRule = 'ABNT NBR 10520 - Item 5.1 / Código de Ética Acadêmica';
+          if (!description) {
+            description = `Elevada contenção textual (${d.containmentPercent}% >= limite ${criticalThreshold}%) detectada em fontes consultadas sem citação formal entre aspas.`;
+          }
+          if (!advisorNote) {
+            advisorNote = 'Exigir do estudante a inclusão de aspas e indicação da publicação de origem com página.';
+          }
+          if (!suggestedCorrection) {
+            suggestedCorrection = `"${d.originalText}" (AUTOR, ano, p. xx).`;
+          }
+          abntRule = abntRule || 'ABNT NBR 10520 - Item 5.1 / Código de Ética Acadêmica';
         } else if (abntStrictMode && hasQuotes && !hasPage) {
           status = 'inconformidade_abnt';
           issueType = 'citacao_direta_sem_pagina';
-          description = 'Citação textual direta sem indicação da página de origem (NBR 10520 item 5.1 - Modo ABNT Estrito).';
-          advisorNote = 'Solicitar ao aluno a página exata da publicação consultada para a citação literal.';
-          suggestedCorrection = d.originalText.replace(/(\((?:[A-ZÀ-Ú\s]+),\s*(?:19|20)\d{2})(\))/g, '$1, p. xx$2');
+          description = description || 'Citação textual direta sem indicação da página de origem (NBR 10520 item 5.1 - Modo ABNT Estrito).';
+          advisorNote = advisorNote || 'Solicitar ao aluno a página exata da publicação consultada para a citação literal.';
+          suggestedCorrection = suggestedCorrection || d.originalText.replace(/(\((?:[A-ZÀ-Ú\s;&.\-]+),\s*(?:19|20)\d{2}[a-z]?)(\))/g, '$1, p. xx$2');
           abntRule = 'ABNT NBR 10520 - Item 5.1 (Obrigatoriedade de indicação da página em citações diretas)';
+        } else if (abntStrictMode && hasQuotes && d.wordCount > 45) {
+          status = 'inconformidade_abnt';
+          issueType = 'citacao_longa_sem_recuo';
+          description = description || 'Citação direta com mais de 3 linhas mantida com aspas no corpo do parágrafo (NBR 10520 item 5.3).';
+          advisorNote = advisorNote || 'Formatar em bloco isolado com recuo de 4 cm da margem esquerda, fonte reduzida e sem aspas.';
+          suggestedCorrection = suggestedCorrection || `[Recuo 4cm, fonte 10, espaçamento simples, sem aspas]:\n${d.originalText.replace(/["“”]/g, '')}`;
+          abntRule = 'ABNT NBR 10520 - Item 5.3 (Citações com mais de 3 linhas destacadas)';
         } else if (d.containmentPercent >= warningThreshold) {
-          status = 'atencao_orientador';
+          if (!status || status === 'regular') status = 'atencao_orientador';
+          issueType = issueType && issueType !== 'nenhum' ? issueType : 'possivel_parafrase_nao_atribuida';
+          description = description || `Contenção (${d.containmentPercent}%) atinge o limite de alerta configurado (${warningThreshold}%).`;
+          advisorNote = advisorNote || 'Verificar se o estudante realizou paráfrase ou aproveitamento de fonte externa sem atribuir autoria.';
+          suggestedCorrection = suggestedCorrection || `${d.originalText} (AUTOR, ano).`;
+          abntRule = abntRule || 'ABNT NBR 10520 - Item 5.2 (Citações indiretas no texto acadêmico)';
+        } else if (enableParaphraseDetection && !hasAnyCitation && (effectiveLexical >= 48 || effectiveShingle3 >= 25)) {
+          if (!status || status === 'regular') status = 'atencao_orientador';
           issueType = 'possivel_parafrase_nao_atribuida';
-          description = `Contenção (${d.containmentPercent}%) atinge o limite de alerta configurado (${warningThreshold}%).`;
-          advisorNote = 'Verificar se o estudante realizou paráfrase de fonte externa sem atribuir autoria.';
-          suggestedCorrection = `${d.originalText} (AUTOR, ano).`;
-          abntRule = 'ABNT NBR 10520 - Item 5.2 (Citações indiretas no texto acadêmico)';
-        } else {
+          description = description || `Indício de paráfrase em mosaico sem atribuição de fonte (sobreposição lexical de ${effectiveLexical}% e n-gramas k=3 de ${effectiveShingle3}%).`;
+          advisorNote = advisorNote || 'Avaliar se o trecho reescreve ideias de fonte consultada com sinônimos sem citar o autor (ABNT NBR 10520 item 5.2).';
+          suggestedCorrection = suggestedCorrection || `Segundo Autor (ano), ${d.originalText.charAt(0).toLowerCase() + d.originalText.slice(1)}`;
+          abntRule = abntRule || 'ABNT NBR 10520 - Item 5.2 (Paráfrase e Citação Indireta)';
+        } else if (checkSelfPlagiarism && selfDup && selfDup.similarityPercent >= 55) {
+          if (!status || status === 'regular') status = 'atencao_orientador';
+          issueType = 'autoplagio_duplicacao_interna';
+          description = description || `Duplicação interna relevante (${selfDup.similarityPercent}% de similaridade com o parágrafo § ${selfDup.otherParagraphNumber} do próprio TCC).`;
+          advisorNote = advisorNote || `Orientar o estudante a revisar a redundância textual com o parágrafo § ${selfDup.otherParagraphNumber} para evitar repetição mecânica.`;
+          suggestedCorrection = suggestedCorrection || d.originalText;
+          abntRule = abntRule || 'Coesão e Originalidade Acadêmica (Redundância / Autoplágio Interno)';
+        } else if (!status || !geminiDeepSemantic) {
           status = 'regular';
           issueType = 'nenhum';
           description = 'Parágrafo com redação autoral e conformidade textual.';
@@ -2297,6 +2480,10 @@ Retorne APENAS um JSON no seguinte formato:
         similarityPercentage: d.containmentPercent,
         containmentPercent: d.containmentPercent,
         jaccardPercent: d.jaccardPercent,
+        lexicalOverlapPercent: effectiveLexical,
+        shingle3Percent: effectiveShingle3,
+        selfDuplicationMatch: selfDup,
+        citationType: d.citationType,
         isLegitimateCitation: d.isLegitimateCitation,
         citationDetails: d.citationDetails,
         matchingExcerpts: d.matchingExcerpts,
@@ -2318,11 +2505,15 @@ Retorne APENAS um JSON no seguinte formato:
       riskLevel = 'critico';
     } else if (abntIssuesCount > 3 || overallSimilarityScore >= similarityAlertThreshold) {
       riskLevel = 'alto';
-    } else if (advisorAttentionCount > 2 || overallSimilarityScore >= Math.max(5, similarityAlertThreshold * 0.5)) {
+    } else if (
+      advisorAttentionCount > 2 ||
+      overallSimilarityScore >= Math.max(5, similarityAlertThreshold * 0.5) ||
+      averageLexicalOverlapScore >= 45
+    ) {
       riskLevel = 'moderado';
     }
 
-    const groundingSourcesUnified = allSourceDocuments
+    const groundingSourcesUnified = uniqueAllSources
       .filter((s) => s.url)
       .map((s) => ({
         title: s.title,
@@ -2333,6 +2524,29 @@ Retorne APENAS um JSON no seguinte formato:
         domain: (() => { try { return new URL(s.url!).hostname; } catch { return s.sourceName; } })(),
         sourceType: s.sourceType,
       }));
+
+    const dynamicRecommendations: string[] = [
+      'Conferir paginação em todas as citações textuais diretas curtas (ABNT NBR 10520 item 5.1).',
+      'Formatar citações diretas longas (> 3 linhas) em parágrafo destacado com recuo de 4 cm, fonte reduzida e sem aspas.',
+    ];
+    if (abntCrossReferenceAudit && abntCrossReferenceAudit.missingInReferences.length > 0) {
+      dynamicRecommendations.push(
+        `Incluir na lista de Referências (NBR 6023) as ${abntCrossReferenceAudit.missingInReferences.length} obra(s) citada(s) no corpo que não constam ao final: ${abntCrossReferenceAudit.missingInReferences.map((w) => `${w.author} (${w.year})`).slice(0, 5).join(', ')}.`
+      );
+    }
+    if (abntCrossReferenceAudit && abntCrossReferenceAudit.uncitedReferences.length > 0) {
+      dynamicRecommendations.push(
+        `Revisar ${abntCrossReferenceAudit.uncitedReferences.length} entrada(s) listada(s) em Referências que não foram explicitamente citadas no corpo do trabalho.`
+      );
+    }
+    if (selfDuplicationResult.pairs.length > 0) {
+      dynamicRecommendations.push(
+        `Eliminar ou reformular ${selfDuplicationResult.pairs.length} par(es) de parágrafos com redundância interna (autoplágio/repetição) no próprio documento.`
+      );
+    }
+    dynamicRecommendations.push(
+      'Citações diretas entre aspas com indicação de autor, ano e página (ou apud conforme NBR 10520) foram reconhecidas e isentas de acusação de plágio.'
+    );
 
     const fullReport = {
       id: `report-deterministic-${Date.now()}`,
@@ -2350,29 +2564,30 @@ Retorne APENAS um JSON no seguinte formato:
       overallSimilarityScore,
       weightedSimilarityScore: overallSimilarityScore,
       originalityScore,
+      averageLexicalOverlapScore,
       riskLevel,
       advisorAttentionCount,
       abntIssuesCount,
       paragraphs: finalParagraphs,
-      executiveSummary: `Auditoria determinística de integridade acadêmica concluída (${finalParagraphs.length} parágrafos, ${totalWords} palavras). Contenção global ponderada calculada por shingles (k=5): ${overallSimilarityScore}%, índice de originalidade autoral de ${originalityScore}%. Identificados ${advisorAttentionCount} apontamentos para o orientador e ${abntIssuesCount} inconformidades nas normas ABNT. Fontes consultadas: Wikipédia Lusófona, Firestore Wiki, Crossref, OpenAlex e busca de frases características via Google Search Grounding.`,
-      generalRecommendations: [
-        'Conferir paginação em todas as citações textuais diretas curtas (ABNT NBR 10520 item 5.1).',
-        'Formatar citações diretas longas (> 3 linhas) em parágrafo destacado com recuo de 4 cm e fonte reduzida.',
-        'Verificar se as fontes dos parágrafos com contenção textual foram devidamente referenciadas na lista bibliográfica final (NBR 6023).',
-        'Citações entre aspas com indicação de autor, ano e página foram reconhecidas e isentas de acusação de plágio.',
-      ],
+      executiveSummary: `Auditoria determinística de integridade acadêmica concluída (${finalParagraphs.length} parágrafos, ${totalWords} palavras). Contenção literal global ponderada (shingles k=5): ${overallSimilarityScore}%, índice de originalidade autoral de ${originalityScore}%${enableParaphraseDetection ? ` e sobreposição média por radicais (paráfrase) de ${averageLexicalOverlapScore}%` : ''}. Identificados ${criticalCount} trecho(s) crítico(s), ${advisorAttentionCount} apontamento(s) para o orientador e ${abntIssuesCount} inconformidade(s) ABNT.${selfDuplicationResult.pairs.length > 0 ? ` Detectado(s) ${selfDuplicationResult.pairs.length} par(es) com repetição interna.` : ''} Fontes consultadas: Wikipédia PT/EN, Acervo Wiki Firestore, Crossref, OpenAlex, arXiv e Google Search Grounding.`,
+      generalRecommendations: dynamicRecommendations,
       usedEngine: 'deterministic_shingles_sources' as const,
       engineLabel: geminiDeepSemantic
-        ? 'Motor Determinístico de Shingles (k=5) + Fontes Reais + Parecer Gemini'
-        : 'Motor Determinístico de Shingles (k=5) + Fontes Reais (Semântica Gemini Desativada)',
+        ? 'Motor Determinístico (Shingles k=5/k=3 + Radicais) + 7 Fontes Reais + Parecer Gemini 4'
+        : 'Motor Determinístico (Shingles k=5/k=3 + Radicais) + 7 Fontes Reais',
       isFallback: false,
       webGroundingSourcesCount: groundingSourcesUnified.length,
       groundingWebSources: groundingSourcesUnified,
       queriedSourcesStatus: sourceStatusList,
+      abntCrossReferenceAudit,
+      selfDuplicationPairs: selfDuplicationResult.pairs,
       optionsUsed: {
         similarityAlertThreshold,
         abntStrictMode,
         geminiDeepSemantic,
+        enableParaphraseDetection,
+        checkSelfPlagiarism,
+        checkReferencesNbr6023,
       },
     };
 

@@ -99,7 +99,24 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     const s = ExtensionManager.getInstance().getExtensionSettings('PlagiarismCheckerExtension');
     return s?.geminiDeepSemantic !== false;
   });
+  const [enableParaphraseDetection, setEnableParaphraseDetection] = useState<boolean>(() => {
+    const s = ExtensionManager.getInstance().getExtensionSettings('PlagiarismCheckerExtension');
+    return s?.enableParaphraseDetection !== false;
+  });
+  const [checkSelfPlagiarism, setCheckSelfPlagiarism] = useState<boolean>(() => {
+    const s = ExtensionManager.getInstance().getExtensionSettings('PlagiarismCheckerExtension');
+    return s?.checkSelfPlagiarism !== false;
+  });
+  const [checkReferencesNbr6023, setCheckReferencesNbr6023] = useState<boolean>(() => {
+    const s = ExtensionManager.getInstance().getExtensionSettings('PlagiarismCheckerExtension');
+    return s?.checkReferencesNbr6023 !== false;
+  });
   const [showExtensionConfig, setShowExtensionConfig] = useState(false);
+
+  // Avisos inline e confirmação de exclusão (sem window.alert / window.confirm)
+  const [uiNotice, setUiNotice] = useState<{ type: 'error' | 'warning' | 'info' | 'success'; text: string } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [appliedCorrectionIds, setAppliedCorrectionIds] = useState<Record<string, boolean>>({});
 
   // Requisito 3: Aviso & Consentimento LGPD (Lei Nº 13.709/2018)
   const [showLgpdModal, setShowLgpdModal] = useState(false);
@@ -146,10 +163,22 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Sincroniza configurações da extensão no ExtensionManager
-  const updateExtensionOption = (key: 'similarityAlertThreshold' | 'abntStrictMode' | 'geminiDeepSemantic', val: any) => {
+  const updateExtensionOption = (
+    key:
+      | 'similarityAlertThreshold'
+      | 'abntStrictMode'
+      | 'geminiDeepSemantic'
+      | 'enableParaphraseDetection'
+      | 'checkSelfPlagiarism'
+      | 'checkReferencesNbr6023',
+    val: any
+  ) => {
     if (key === 'similarityAlertThreshold') setSimilarityAlertThreshold(val);
     if (key === 'abntStrictMode') setAbntStrictMode(val);
     if (key === 'geminiDeepSemantic') setGeminiDeepSemantic(val);
+    if (key === 'enableParaphraseDetection') setEnableParaphraseDetection(val);
+    if (key === 'checkSelfPlagiarism') setCheckSelfPlagiarism(val);
+    if (key === 'checkReferencesNbr6023') setCheckReferencesNbr6023(val);
     try {
       ExtensionManager.getInstance().updateExtensionSettings('PlagiarismCheckerExtension', { [key]: val }, currentUser || null);
     } catch (e) {
@@ -192,10 +221,14 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     const isTxt = nameLower.endsWith('.txt') || file.type.includes('text/plain');
 
     if (!isPdf && !isDocx && !isDoc && !isTxt) {
-      alert('Por favor, selecione um arquivo no formato PDF (.pdf), Word (.docx) ou Word Legado (.doc).');
+      setUiNotice({
+        type: 'error',
+        text: 'Formato não suportado. Selecione um arquivo PDF (.pdf), Word (.docx), Word Legado (.doc) ou texto (.txt).',
+      });
       return;
     }
 
+    setUiNotice(null);
     setSelectedFile(file);
     setIsExtractingDocument(true);
     setFormatNotice(null);
@@ -224,7 +257,10 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
         setTccTitle(cleanName);
       }
     } catch (err: any) {
-      alert(`Erro ao extrair texto do documento: ${err?.message || err}`);
+      setUiNotice({
+        type: 'error',
+        text: `Erro ao extrair texto do documento: ${err?.message || err}`,
+      });
     } finally {
       setIsExtractingDocument(false);
       setExtractionProgress(null);
@@ -287,10 +323,15 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
   // Executa análise completa respeitando consentimento LGPD e salvando no Firestore
   const executeAnalysis = async () => {
     if (!tccText || tccText.trim().length < 25) {
-      alert('Por favor, insira ou faça upload do texto do TCC para análise (mínimo de 25 caracteres).');
+      setUiNotice({
+        type: 'warning',
+        text: 'Insira ou faça upload do texto do TCC para análise (mínimo de 25 caracteres).',
+      });
       return;
     }
 
+    setUiNotice(null);
+    setAppliedCorrectionIds({});
     setIsAnalyzing(true);
     setSaveStatus('idle');
     setSaveFeedback(null);
@@ -307,6 +348,9 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
           similarityAlertThreshold,
           abntStrictMode,
           geminiDeepSemantic,
+          enableParaphraseDetection,
+          checkSelfPlagiarism,
+          checkReferencesNbr6023,
         },
       });
 
@@ -340,7 +384,10 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
         }
       }
     } catch (err: any) {
-      alert(`Falha ao concluir análise antiplágio: ${err?.message || err}`);
+      setUiNotice({
+        type: 'error',
+        text: `Falha ao concluir análise antiplágio: ${err?.message || err}`,
+      });
     } finally {
       setIsAnalyzing(false);
     }
@@ -349,9 +396,13 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
   // Validação prévia de LGPD antes de submeter texto a serviços externos e IA
   const handleRunAnalysis = () => {
     if (!tccText || tccText.trim().length < 25) {
-      alert('Por favor, insira ou faça upload do texto do TCC para análise (mínimo de 25 caracteres).');
+      setUiNotice({
+        type: 'warning',
+        text: 'Insira ou faça upload do texto do TCC para análise (mínimo de 25 caracteres).',
+      });
       return;
     }
+    setUiNotice(null);
     if (!lgpdConsented) {
       setShowLgpdModal(true);
       return;
@@ -375,7 +426,10 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
   const handleManualSaveReport = async () => {
     if (!report) return;
     if (!currentUser?.uid) {
-      alert('Faça login na WikiWorldWeb para salvar relatórios no seu histórico.');
+      setUiNotice({
+        type: 'warning',
+        text: 'Faça login na WikiWorldWeb para salvar relatórios no seu histórico.',
+      });
       return;
     }
     setSaveStatus('saving');
@@ -390,23 +444,25 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
       setTimeout(() => setSaveFeedback(null), 4000);
     } catch (err: any) {
       setSaveStatus('error');
-      alert(`Erro ao salvar no Firestore: ${err?.message || err}`);
+      setUiNotice({
+        type: 'error',
+        text: `Erro ao salvar no Firestore: ${err?.message || err}`,
+      });
     }
   };
 
-  // Excluir relatório do Firestore
+  // Excluir relatório do Firestore (confirmação inline via confirmDeleteId)
   const handleDeleteReport = async (reportId: string) => {
-    if (!window.confirm('Tem certeza que deseja excluir permanentemente este relatório do seu histórico acadêmico?')) {
-      return;
-    }
     try {
       await AntiplagiarismService.deleteReport(reportId);
       setSavedReports((prev) => prev.filter((r) => r.id !== reportId));
+      setConfirmDeleteId(null);
       if (report?.id === reportId) {
         setReport(null);
       }
+      setUiNotice({ type: 'success', text: 'Relatório removido do histórico acadêmico.' });
     } catch (err: any) {
-      alert(`Falha ao excluir relatório: ${err?.message || err}`);
+      setUiNotice({ type: 'error', text: `Falha ao excluir relatório: ${err?.message || err}` });
     }
   };
 
@@ -421,6 +477,190 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     navigator.clipboard.writeText(textToCopy);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2500);
+  };
+
+  // Aplicar sugestão de correção ABNT diretamente no texto do TCC em edição
+  const handleApplyCorrection = (p: ParagraphAnalysisItem) => {
+    if (!p.suggestedCorrection) return;
+    if (!tccText.includes(p.excerpt)) {
+      setUiNotice({
+        type: 'warning',
+        text: `Não foi possível localizar o parágrafo § ${p.paragraphNumber} exato no editor atual. Use "Copiar Sugestão" e ajuste manualmente.`,
+      });
+      return;
+    }
+    const updatedText = tccText.replace(p.excerpt, p.suggestedCorrection);
+    setTccText(updatedText);
+    setAppliedCorrectionIds((prev) => ({ ...prev, [p.id]: true }));
+    setUiNotice({
+      type: 'success',
+      text: `Correção sugerida aplicada ao parágrafo § ${p.paragraphNumber} no texto do TCC.`,
+    });
+  };
+
+  // Exportação segura do parecer em JSON, Markdown ou HTML estático escapado
+  const escapeHtml = (unsafe: string): string =>
+    String(unsafe || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+
+  const handleExportReport = (format: 'json' | 'html' | 'markdown') => {
+    if (!report) return;
+    const safeSlug = (report.tccTitle || 'relatorio-tcc')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gi, '-')
+      .slice(0, 40);
+
+    if (format === 'json') {
+      const blob = new Blob([JSON.stringify(report, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeSlug}-antiplagio.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setUiNotice({ type: 'success', text: 'Relatório exportado em formato JSON.' });
+      return;
+    }
+
+    if (format === 'markdown') {
+      const mdLines = [
+        `# Parecer Antiplágio & ABNT — ${report.tccTitle}`,
+        `- **Orientando(a):** ${report.studentName || 'Não informado'}`,
+        `- **Orientador(a):** ${report.advisorName || 'Não informado'}`,
+        `- **Curso:** ${report.course || 'Não informado'}`,
+        `- **Emitido em:** ${new Date(report.analyzedAt).toLocaleString('pt-BR')}`,
+        `- **Motor:** ${report.engineLabel || report.usedEngine}`,
+        `- **Similaridade Global:** ${report.overallSimilarityScore !== null && report.overallSimilarityScore !== undefined ? `${report.overallSimilarityScore}%` : 'Não verificado'}`,
+        `- **Originalidade:** ${report.originalityScore !== null && report.originalityScore !== undefined ? `${report.originalityScore}%` : 'Não verificado'}`,
+        `- **Risco:** ${report.riskLevel.toUpperCase()}`,
+        '',
+        '## Síntese Diagnóstica',
+        report.executiveSummary,
+        '',
+        '## Parágrafos Auditados',
+        ...report.paragraphs.map(
+          (p) =>
+            `### Parágrafo § ${p.paragraphNumber} [${p.status}]\n` +
+            `- **Descrição:** ${p.description}\n` +
+            `- **Contenção k=5:** ${p.containmentPercent ?? 'N/D'}% | **Radicais:** ${p.lexicalOverlapPercent ?? 0}%\n` +
+            `- **Norma:** ${p.abntRule}\n` +
+            `- **Apontamento Orientador:** ${p.advisorNote}\n`
+        ),
+      ];
+      navigator.clipboard.writeText(mdLines.join('\n'));
+      setUiNotice({ type: 'success', text: 'Relatório completo copiado em Markdown para a área de transferência.' });
+      return;
+    }
+
+    const htmlRows = report.paragraphs
+      .map(
+        (p) =>
+          `<div class="card"><h3>§ ${p.paragraphNumber} — ${escapeHtml(p.status)} (Contenção: ${p.containmentPercent ?? 'N/D'}% | Radicais: ${p.lexicalOverlapPercent ?? 0}%)</h3>` +
+          `<p><strong>Texto:</strong> ${escapeHtml(p.excerpt)}</p>` +
+          `<p><strong>Diagnóstico:</strong> ${escapeHtml(p.description)}</p>` +
+          `<p><strong>Orientação:</strong> ${escapeHtml(p.advisorNote)} (${escapeHtml(p.abntRule)})</p>` +
+          `<p><strong>Sugestão ABNT:</strong> ${escapeHtml(p.suggestedCorrection)}</p></div>`
+      )
+      .join('');
+
+    const htmlDoc = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>${escapeHtml(report.tccTitle)}</title><style>body{font-family:system-ui,sans-serif;max-width:900px;margin:32px auto;padding:0 16px;color:#0f172a;line-height:1.5}.card{border:1px solid #cbd5e1;border-radius:10px;padding:14px;margin:12px 0;background:#f8fafc}h1,h2{color:#1e3a8a}</style></head><body><h1>Parecer de Integridade Acadêmica &amp; ABNT</h1><p><strong>Título:</strong> ${escapeHtml(report.tccTitle)}<br><strong>Orientando(a):</strong> ${escapeHtml(report.studentName || '')}<br><strong>Orientador(a):</strong> ${escapeHtml(report.advisorName || '')}<br><strong>Similaridade Global:</strong> ${report.overallSimilarityScore ?? 'Não verificado'}%</p><h2>Síntese</h2><p>${escapeHtml(report.executiveSummary)}</p><h2>Auditoria por Parágrafo</h2>${htmlRows}</body></html>`;
+
+    const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeSlug}-parecer-abnt.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setUiNotice({ type: 'success', text: 'Parecer acadêmico exportado em formato HTML.' });
+  };
+
+  // Realça trechos coincidentes e citações formais de maneira segura com fragmentos React
+  const renderHighlightedExcerpt = (p: ParagraphAnalysisItem) => {
+    const text = p.excerpt;
+    const ranges: Array<{ start: number; end: number; kind: 'match' | 'citation'; label: string }> = [];
+
+    if (p.matchingExcerpts && p.matchingExcerpts.length > 0) {
+      const lowerText = text.toLowerCase();
+      for (const me of p.matchingExcerpts) {
+        const needle = (me.matchedText || '').trim().toLowerCase();
+        if (needle.length < 10) continue;
+        // Procura substring direta ou primeiros 4 termos contínuos caso haja pontuação no original
+        let idx = lowerText.indexOf(needle);
+        let len = needle.length;
+        if (idx === -1) {
+          const shortSeed = needle.split(/\s+/).slice(0, 4).join(' ');
+          if (shortSeed.length >= 10) {
+            idx = lowerText.indexOf(shortSeed);
+            len = shortSeed.length;
+          }
+        }
+        if (idx !== -1) {
+          ranges.push({
+            start: idx,
+            end: Math.min(text.length, idx + len),
+            kind: 'match',
+            label: `Trecho coincidente com ${me.sourceName}`,
+          });
+        }
+      }
+    }
+
+    const quoteRegex = /["“][^"”]{8,}["”](?:\s*\([A-ZÀ-Ú][^)]{3,60}\))?/g;
+    for (const m of text.matchAll(quoteRegex)) {
+      if (m.index !== undefined) {
+        ranges.push({
+          start: m.index,
+          end: m.index + m[0].length,
+          kind: 'citation',
+          label: 'Citação direta demarcada',
+        });
+      }
+    }
+
+    if (ranges.length === 0) {
+      return <span>{text}</span>;
+    }
+
+    ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+    const nonOverlapping: typeof ranges = [];
+    let cursor = 0;
+    for (const r of ranges) {
+      if (r.start >= cursor) {
+        nonOverlapping.push(r);
+        cursor = r.end;
+      }
+    }
+
+    const nodes: React.ReactNode[] = [];
+    let pos = 0;
+    nonOverlapping.forEach((r, idx) => {
+      if (r.start > pos) {
+        nodes.push(<span key={`t-${idx}`}>{text.slice(pos, r.start)}</span>);
+      }
+      nodes.push(
+        <mark
+          key={`m-${idx}`}
+          title={r.label}
+          className={
+            r.kind === 'match'
+              ? 'bg-rose-200/80 dark:bg-rose-900/60 text-rose-950 dark:text-rose-100 px-1 rounded underline decoration-rose-500 decoration-wavy'
+              : 'bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-950 dark:text-emerald-100 px-1 rounded border-b border-emerald-500'
+          }
+        >
+          {text.slice(r.start, r.end)}
+        </mark>
+      );
+      pos = r.end;
+    });
+    if (pos < text.length) {
+      nodes.push(<span key="t-end">{text.slice(pos)}</span>);
+    }
+    return <>{nodes}</>;
   };
 
   // Filtragem de parágrafos no relatório
@@ -603,13 +843,31 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                       <span>Visualizar no Painel</span>
                     </button>
 
-                    <button
-                      onClick={() => handleDeleteReport(rep.id)}
-                      className="p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-slate-200 dark:border-slate-800 transition cursor-pointer"
-                      title="Excluir relatório permanentemente"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    {confirmDeleteId === rep.id ? (
+                      <div className="flex items-center gap-1 bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 rounded-xl px-2 py-1">
+                        <span className="text-[10px] font-bold text-rose-700 dark:text-rose-300 mr-1">Excluir?</span>
+                        <button
+                          onClick={() => handleDeleteReport(rep.id)}
+                          className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          Sim
+                        </button>
+                        <button
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold cursor-pointer"
+                        >
+                          Não
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => setConfirmDeleteId(rep.id)}
+                        className="p-1.5 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-slate-200 dark:border-slate-800 transition cursor-pointer"
+                        title="Excluir relatório permanentemente"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -1009,13 +1267,13 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
         {/* 4.1.1.RW.5: Barra de Configurações da Extensão plagiarism-checker */}
         <div className="bg-slate-50 dark:bg-slate-950/70 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <SlidersHorizontal size={14} className="text-blue-600 dark:text-blue-400" />
               <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
                 Parâmetros Ativos da Extensão Plagiarism Checker
               </span>
               <span className="text-[10px] px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-mono">
-                Alerta: {similarityAlertThreshold}% • ABNT: {abntStrictMode ? 'Estrito' : 'Flexível'} • Gemini: {geminiDeepSemantic ? 'On' : 'Off'}
+                Alerta: {similarityAlertThreshold}% • ABNT: {abntStrictMode ? 'Estrito' : 'Flexível'} • Paráfrase: {enableParaphraseDetection ? 'On' : 'Off'} • Autoplágio: {checkSelfPlagiarism ? 'On' : 'Off'} • Gemini: {geminiDeepSemantic ? 'On' : 'Off'}
               </span>
             </div>
 
@@ -1030,7 +1288,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
           </div>
 
           {showExtensionConfig && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 animate-in fade-in duration-200">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800 animate-in fade-in duration-200">
               <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-bold">
                   <span className="text-slate-700 dark:text-slate-300">Limite de Alerta (Threshold)</span>
@@ -1061,7 +1319,52 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                   />
                 </label>
                 <span className="text-[10px] text-slate-400 block">
-                  Exige paginação obrigatória em citações diretas (NBR 10520 item 5.1).
+                  Exige paginação obrigatória e recuo em citações diretas (NBR 10520).
+                </span>
+              </div>
+
+              <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">Detecção de Paráfrase (Radicais & k=3)</span>
+                  <input
+                    type="checkbox"
+                    checked={enableParaphraseDetection}
+                    onChange={(e) => updateExtensionOption('enableParaphraseDetection', e.target.checked)}
+                    className="rounded accent-blue-600 cursor-pointer"
+                  />
+                </label>
+                <span className="text-[10px] text-slate-400 block">
+                  Identifica reescrita em mosaico usando radicais PT/EN e n-gramas k=3.
+                </span>
+              </div>
+
+              <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">Autoplágio / Duplicação Interna</span>
+                  <input
+                    type="checkbox"
+                    checked={checkSelfPlagiarism}
+                    onChange={(e) => updateExtensionOption('checkSelfPlagiarism', e.target.checked)}
+                    className="rounded accent-blue-600 cursor-pointer"
+                  />
+                </label>
+                <span className="text-[10px] text-slate-400 block">
+                  Detecta blocos repetidos ou reciclados entre capítulos do próprio TCC.
+                </span>
+              </div>
+
+              <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">Checagem Cruzada NBR 6023</span>
+                  <input
+                    type="checkbox"
+                    checked={checkReferencesNbr6023}
+                    onChange={(e) => updateExtensionOption('checkReferencesNbr6023', e.target.checked)}
+                    className="rounded accent-blue-600 cursor-pointer"
+                  />
+                </label>
+                <span className="text-[10px] text-slate-400 block">
+                  Cruza autores citados no corpo com a lista final de Referências.
                 </span>
               </div>
 
@@ -1076,7 +1379,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                   />
                 </label>
                 <span className="text-[10px] text-slate-400 block">
-                  Gera explicações pedagógicas e correções ABNT personalizadas via IA.
+                  Gera pareceres pedagógicos e sugestões de reescrita ABNT via Gemini 4.
                 </span>
               </div>
             </div>
@@ -1112,6 +1415,37 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
             <span>Ver Termo Legal</span>
           </button>
         </div>
+
+        {/* Aviso inline (substitui window.alert) */}
+        {uiNotice && (
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+              uiNotice.type === 'error'
+                ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                : uiNotice.type === 'warning'
+                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                : uiNotice.type === 'success'
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                : 'bg-blue-50 dark:bg-blue-950/40 border-blue-300 dark:border-blue-800 text-blue-900 dark:text-blue-200'
+            }`}
+          >
+            <span className="flex items-center gap-1.5">
+              {uiNotice.type === 'error' || uiNotice.type === 'warning' ? (
+                <AlertCircle size={14} className="shrink-0" />
+              ) : (
+                <CheckCircle2 size={14} className="shrink-0" />
+              )}
+              <span>{uiNotice.text}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setUiNotice(null)}
+              className="text-[10px] font-bold hover:underline cursor-pointer shrink-0"
+            >
+              Fechar ✕
+            </button>
+          </div>
+        )}
 
         {/* Feedback de salvamento no Firestore */}
         {saveFeedback && (
@@ -1191,7 +1525,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
               }`}
             >
               <TestTube2 size={13} />
-              <span>Motor Determinístico de Similaridade (10 Testes)</span>
+              <span>Motor Determinístico de Similaridade ({similaritySuiteReport.total} Testes)</span>
             </button>
 
             <button
@@ -1203,7 +1537,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
               }`}
             >
               <FileCode size={13} />
-              <span>Sanitizador de Texto Acadêmico (10 Testes)</span>
+              <span>Sanitizador de Texto Acadêmico ({suiteReport.total} Testes)</span>
             </button>
           </div>
 
@@ -1213,7 +1547,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
               <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <p className="text-xs text-indigo-950 dark:text-indigo-200 font-medium">
-                    10 testes unitários do motor determinístico (src/services/similarityEngine.ts): Normalização, Shingles k=5, Winnowing w=4, Jaccard, Containment, isenção de citações ABNT NBR 10520, frases características e ponderação por palavras.
+                    {similaritySuiteReport.total} testes unitários do motor determinístico (src/services/similarityEngine.ts): Normalização, Shingles k=5 & k=3, Winnowing w=4, Radicais (Paráfrase), Autoplágio Interno, Jaccard, Containment, isenção ABNT NBR 10520 (incl. apud e parágrafos mistos) e NBR 6023.
                   </p>
                 </div>
                 <button
@@ -1656,11 +1990,18 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                 </div>
               </div>
 
-              {/* Resumo Executivo da Auditoria */}
+              {/* Síntese Diagnóstica */}
               <div className="p-5 rounded-2xl bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/40 space-y-3">
-                <div className="flex items-center gap-2 text-blue-900 dark:text-blue-100 font-bold text-sm">
-                  <CheckCheck size={18} className="text-blue-600 dark:text-blue-400" />
-                  <span>Síntese Diagnóstica para a Orientação Acadêmica</span>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 text-blue-900 dark:text-blue-100 font-bold text-sm">
+                    <CheckCheck size={18} className="text-blue-600 dark:text-blue-400" />
+                    <span>Síntese Diagnóstica para a Orientação Acadêmica</span>
+                  </div>
+                  {typeof report.averageLexicalOverlapScore === 'number' && (
+                    <span className="text-[11px] font-mono px-2.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-slate-700 dark:text-slate-300">
+                      Sobreposição Média por Radicais (Paráfrase): <strong>{report.averageLexicalOverlapScore}%</strong>
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs md:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                   {report.executiveSummary}
@@ -1678,8 +2019,135 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                 </div>
               </div>
 
-              {/* Atalho para ir aos parágrafos */}
-              <div className="flex justify-end">
+              {/* Auditoria Cruzada NBR 10520 <-> NBR 6023 & Duplicação Interna */}
+              {(report.abntCrossReferenceAudit || (report.selfDuplicationPairs && report.selfDuplicationPairs.length > 0)) && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {report.abntCrossReferenceAudit && (
+                    <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                          <BookOpen size={14} className="text-indigo-600 dark:text-indigo-400" />
+                          <span>Auditoria Cruzada NBR 10520 ↔ NBR 6023</span>
+                        </h3>
+                        <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${
+                          report.abntCrossReferenceAudit.hasReferencesSection
+                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
+                        }`}>
+                          {report.abntCrossReferenceAudit.hasReferencesSection ? 'Seção Referências Detectada' : 'Sem Seção Referências'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-4 gap-2 text-center font-mono text-[11px]">
+                        <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <span className="text-slate-400 block text-[9px]">Direta Curta</span>
+                          <strong className="text-slate-800 dark:text-slate-200">{report.abntCrossReferenceAudit.citationBreakdown.directShort}</strong>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <span className="text-slate-400 block text-[9px]">Direta Longa</span>
+                          <strong className="text-slate-800 dark:text-slate-200">{report.abntCrossReferenceAudit.citationBreakdown.directLong}</strong>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <span className="text-slate-400 block text-[9px]">Indireta</span>
+                          <strong className="text-slate-800 dark:text-slate-200">{report.abntCrossReferenceAudit.citationBreakdown.indirect}</strong>
+                        </div>
+                        <div className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <span className="text-slate-400 block text-[9px]">Apud</span>
+                          <strong className="text-slate-800 dark:text-slate-200">{report.abntCrossReferenceAudit.citationBreakdown.apud}</strong>
+                        </div>
+                      </div>
+
+                      <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1.5">
+                        <div className="flex justify-between">
+                          <span>Obras distintas citadas no texto:</span>
+                          <strong className="font-mono text-slate-900 dark:text-white">{report.abntCrossReferenceAudit.inTextCitationsCount}</strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>Entradas em Referências (NBR 6023):</span>
+                          <strong className="font-mono text-slate-900 dark:text-white">{report.abntCrossReferenceAudit.referencesEntriesCount}</strong>
+                        </div>
+                        {report.abntCrossReferenceAudit.missingInReferences.length > 0 && (
+                          <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-rose-800 dark:text-rose-200 text-[11px]">
+                            <strong>Citadas no texto, ausentes nas Referências:</strong>{' '}
+                            {report.abntCrossReferenceAudit.missingInReferences.map((w) => `${w.author} (${w.year})`).join('; ')}
+                          </div>
+                        )}
+                        {report.abntCrossReferenceAudit.uncitedReferences.length > 0 && (
+                          <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-200 text-[11px]">
+                            <strong>Referências não citadas no corpo ({report.abntCrossReferenceAudit.uncitedReferences.length}):</strong>{' '}
+                            {report.abntCrossReferenceAudit.uncitedReferences.slice(0, 3).map((e) => e.slice(0, 60)).join(' | ')}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {report.selfDuplicationPairs && (
+                    <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                          <Layers size={14} className="text-amber-600 dark:text-amber-400" />
+                          <span>Integridade Interna & Autoplágio</span>
+                        </h3>
+                        <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${
+                          report.selfDuplicationPairs.length === 0
+                            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300'
+                        }`}>
+                          {report.selfDuplicationPairs.length === 0
+                            ? 'Sem repetições internas'
+                            : `${report.selfDuplicationPairs.length} par(es) duplicado(s)`}
+                        </span>
+                      </div>
+
+                      {report.selfDuplicationPairs.length === 0 ? (
+                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                          Nenhuma duplicação ou reciclagem substancial foi identificada entre os parágrafos do próprio documento submetido.
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-40 overflow-y-auto">
+                          {report.selfDuplicationPairs.map((pair, idx) => (
+                            <div
+                              key={idx}
+                              className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs flex items-center justify-between font-mono text-amber-900 dark:text-amber-200"
+                            >
+                              <span>Parágrafos § {pair.paragraphA} ↔ § {pair.paragraphB}</span>
+                              <strong>{pair.similarityPercent}% similar</strong>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Atalho e Exportação */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    onClick={() => handleExportReport('html')}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileDown size={14} />
+                    <span>Exportar HTML</span>
+                  </button>
+                  <button
+                    onClick={() => handleExportReport('json')}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FileCode size={14} />
+                    <span>Exportar JSON</span>
+                  </button>
+                  <button
+                    onClick={() => handleExportReport('markdown')}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy size={14} />
+                    <span>Copiar Markdown</span>
+                  </button>
+                </div>
+
                 <button
                   onClick={() => setActiveTab('paragraphs')}
                   className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-xs transition flex items-center gap-2 cursor-pointer"
@@ -1817,7 +2285,23 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                           )}
                         </div>
 
-                        <div className="flex items-center gap-3 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                          {p.selfDuplicationMatch && (
+                            <span
+                              className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200"
+                              title={`Sobreposição interna com o parágrafo § ${p.selfDuplicationMatch.otherParagraphNumber}`}
+                            >
+                              Autoplágio §{p.selfDuplicationMatch.otherParagraphNumber}: {p.selfDuplicationMatch.similarityPercent}%
+                            </span>
+                          )}
+                          {typeof p.lexicalOverlapPercent === 'number' && p.lexicalOverlapPercent > 0 && (
+                            <span
+                              className="text-[11px] font-mono font-semibold text-purple-700 dark:text-purple-300"
+                              title="Sobreposição de radicais sem stopwords (indicador de paráfrase)"
+                            >
+                              Radicais: {p.lexicalOverlapPercent}%
+                            </span>
+                          )}
                           {p.containmentPercent !== null && p.containmentPercent !== undefined ? (
                             <span className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400" title="Contenção real de shingles (k=5)">
                               Contenção: {p.containmentPercent}%
@@ -1854,13 +2338,25 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                             </div>
                           )}
 
-                          {/* Texto Original */}
+                          {/* Texto Original com Realce Inline de Trechos Coincidentes & Citações */}
                           <div>
-                            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                              Texto do Parágrafo Submetido:
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Texto do Parágrafo Submetido (Realce Inline):
+                              </span>
+                              <div className="flex items-center gap-2 text-[10px] font-mono text-slate-500">
+                                {typeof p.shingle3Percent === 'number' && p.shingle3Percent > 0 && (
+                                  <span>Shingles k=3: {p.shingle3Percent}%</span>
+                                )}
+                                {p.citationType && p.citationType !== 'none' && (
+                                  <span className="text-emerald-600 dark:text-emerald-400">
+                                    Tipo: {p.citationType}
+                                  </span>
+                                )}
+                              </div>
                             </div>
                             <blockquote className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border-l-4 border-slate-300 dark:border-slate-700 text-xs md:text-sm text-slate-800 dark:text-slate-200 leading-relaxed font-sans">
-                              {p.excerpt}
+                              {renderHighlightedExcerpt(p)}
                             </blockquote>
                           </div>
 
@@ -1942,29 +2438,45 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                           {/* Sugestão de Correção ABNT (Requisito 4.1.1.8P.5) */}
                           {isAlert && (
                             <div className="p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 space-y-2">
-                              <div className="flex items-center justify-between">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="text-xs font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1.5">
                                   <Sparkles size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
                                   <span>Sugestão de Correção nas Normas ABNT:</span>
                                 </div>
 
-                                <button
-                                  onClick={() => handleCopySuggestion(p.id, p.suggestedCorrection)}
-                                  className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition flex items-center gap-1 cursor-pointer"
-                                  title="Copiar sugestão formatada para a área de transferência"
-                                >
-                                  {copiedId === p.id ? (
-                                    <>
-                                      <Check size={12} />
-                                      <span>Copiado!</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Copy size={12} />
-                                      <span>Copiar Sugestão</span>
-                                    </>
-                                  )}
-                                </button>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => handleApplyCorrection(p)}
+                                    disabled={appliedCorrectionIds[p.id]}
+                                    className={`px-2.5 py-1 text-xs font-semibold rounded-lg transition flex items-center gap-1 cursor-pointer ${
+                                      appliedCorrectionIds[p.id]
+                                        ? 'bg-emerald-600 text-white cursor-default'
+                                        : 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                    }`}
+                                    title="Substituir o parágrafo original pela sugestão no editor do TCC"
+                                  >
+                                    <CheckCheck size={12} />
+                                    <span>{appliedCorrectionIds[p.id] ? 'Aplicada no Texto ✓' : 'Aplicar Correção ao TCC'}</span>
+                                  </button>
+
+                                  <button
+                                    onClick={() => handleCopySuggestion(p.id, p.suggestedCorrection)}
+                                    className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition flex items-center gap-1 cursor-pointer"
+                                    title="Copiar sugestão formatada para a área de transferência"
+                                  >
+                                    {copiedId === p.id ? (
+                                      <>
+                                        <Check size={12} />
+                                        <span>Copiado!</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <Copy size={12} />
+                                        <span>Copiar Sugestão</span>
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
                               </div>
 
                               <div className="p-3 bg-white dark:bg-slate-900 rounded-lg border border-blue-200 dark:border-blue-900 text-xs text-slate-800 dark:text-slate-200 font-mono whitespace-pre-wrap leading-relaxed">
@@ -2203,8 +2715,21 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                 </div>
               </div>
 
-              {/* Botão de Impressão */}
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  onClick={() => handleExportReport('html')}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileDown size={14} />
+                  <span>Baixar HTML</span>
+                </button>
+                <button
+                  onClick={() => handleExportReport('json')}
+                  className="px-3.5 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileCode size={14} />
+                  <span>Baixar JSON</span>
+                </button>
                 <button
                   onClick={() => window.print()}
                   className="px-4 py-2 text-xs font-semibold rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 transition flex items-center gap-1.5 cursor-pointer"
@@ -2238,26 +2763,26 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                       ? 'bg-amber-100 dark:bg-amber-900 text-amber-800 dark:text-amber-200'
                       : 'bg-blue-100 dark:bg-blue-900 text-blue-800 dark:text-blue-200'
                   }`}>
-                    {report.engineLabel || (report.usedEngine === 'gemini_search_grounding' ? 'Google Search Grounding + Gemini 3.8' : 'Motor Heurístico Local (Offline)')}
+                    {report.engineLabel || (report.usedEngine === 'gemini_search_grounding' ? 'Google Search Grounding + Gemini' : 'Motor Heurístico Local (Offline)')}
                   </span>
                 </div>
 
                 {report.isFallback || report.usedEngine === 'heuristic_syntax' ? (
                   <div className="text-xs text-amber-900 dark:text-amber-200 space-y-1 leading-relaxed">
                     <p className="font-semibold">
-                      ⚠️ O cruzamento web contra bases indexadas (SciELO, USP, CAPES, Scholar) não ocorreu nesta análise.
+                      ⚠️ O cruzamento web contra bases indexadas (Wikipédia, Crossref, OpenAlex, arXiv) não ocorreu nesta análise.
                     </p>
                     <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
-                      O sistema operou em modo de fallback heurístico local. A auditoria cobriu exclusivamente as normas e formatações ABNT (NBR 10520 e 6023). Nenhuma base de dados externa foi consultada e nenhum percentual fictício é exibido.
+                      O sistema operou em modo de fallback heurístico local. A auditoria cobriu regras ABNT (NBR 10520 e 6023) e duplicação interna. Nenhuma base externa foi consultada e nenhum percentual fictício é exibido.
                     </p>
                   </div>
                 ) : (
                   <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5 leading-relaxed">
                     <p>
-                      Cruzamento web executado através de pesquisa em tempo real com <strong>Gemini 3.8 Flash e Google Search Grounding</strong>.
+                      Cruzamento determinístico multi-tópico executado contra <strong>Wikipédia PT/EN, Acervo Wiki Firestore, Crossref, OpenAlex, arXiv e Google Search Grounding (Gemini 4)</strong>.
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      As correspondências e fontes abaixo refletem os dados consultados na web durante a análise dos blocos de texto do documento.
+                      As correspondências e fontes abaixo refletem os documentos comparados durante a análise dos blocos de texto do trabalho.
                     </p>
                     {uniqueDomains.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -2285,7 +2810,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                   <p className="text-[11px] text-slate-500 mt-0.5">
                     {report.isFallback || report.usedEngine === 'heuristic_syntax'
                       ? 'Nenhuma consulta externa realizada'
-                      : 'Fontes com correspondência textual identificada'}
+                      : 'Fontes recuperadas e indexadas para comparação'}
                   </p>
                 </div>
 
@@ -2328,7 +2853,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
                       <Layers size={14} className="text-indigo-500" />
-                      <span>Auditoria de Conexão com Fontes Reais (Sem Chaves de API Requeridas):</span>
+                      <span>Auditoria de Conexão com Fontes Reais:</span>
                     </h4>
                     <span className="text-[10px] font-mono text-slate-400 hidden sm:inline">
                       Valores transparentes — sem dados inventados
@@ -2339,7 +2864,6 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                     {report.queriedSourcesStatus.map((srcStatus, sIdx) => {
                       const isSuccess = srcStatus.status === 'success';
                       const isNoMatches = srcStatus.status === 'no_matches';
-                      const isFailed = srcStatus.status === 'failed' || srcStatus.status === 'timeout';
 
                       return (
                         <div
@@ -2369,7 +2893,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
 
                           <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 dark:text-slate-400">
                             <span>Itens recuperados:</span>
-                            <strong className="text-slate-900 dark:text-white">{srcStatus.itemsCount}</strong>
+                            <strong className="text-slate-900 dark:text-white">{srcStatus.itemsCount} ({srcStatus.latencyMs}ms)</strong>
                           </div>
 
                           {srcStatus.error && (
@@ -2387,7 +2911,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
               {/* Lista de Fontes Externas com Coincidência */}
               <div className="space-y-3">
                 <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider">
-                  Publicações e Referências com Coincidência Textual Detectada:
+                  Publicações e Referências Consultadas:
                 </h4>
 
                 {(!report.groundingWebSources || report.groundingWebSources.length === 0) ? (
@@ -2462,7 +2986,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                   }`}
                 >
                   <TestTube2 size={13} />
-                  <span>Motor Determinístico de Similaridade (10 Testes)</span>
+                  <span>Motor Determinístico de Similaridade ({similaritySuiteReport.total} Testes)</span>
                 </button>
 
                 <button
@@ -2474,7 +2998,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                   }`}
                 >
                   <FileCode size={13} />
-                  <span>Sanitizador de Texto Acadêmico (10 Testes)</span>
+                  <span>Sanitizador de Texto Acadêmico ({suiteReport.total} Testes)</span>
                 </button>
               </div>
 

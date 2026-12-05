@@ -87,6 +87,27 @@ export default class PlagiarismCheckerExtension implements WikiExtension {
         defaultValue: true,
         description: 'Gera apontamentos detalhados no relatório indicando quais seções merecem intervenção pedagógica do orientador.',
       },
+      {
+        key: 'enableParaphraseDetection',
+        label: 'Detecção de Paráfrase Mosaico (Radicais & 3-grams)',
+        type: 'boolean',
+        defaultValue: true,
+        description: 'Identifica reescritas por substituição parcial de palavras por meio de radicais e contenção de trigramas além dos shingles k=5.',
+      },
+      {
+        key: 'checkSelfPlagiarism',
+        label: 'Detectar Repetição / Duplicação Interna no Documento',
+        type: 'boolean',
+        defaultValue: true,
+        description: 'Compara parágrafos do próprio TCC entre si para apontar trechos reciclados ou duplicados internamente.',
+      },
+      {
+        key: 'checkReferencesNbr6023',
+        label: 'Auditoria Cruzada de Citações e Referências (NBR 10520 ↔ NBR 6023)',
+        type: 'boolean',
+        defaultValue: true,
+        description: 'Verifica se todas as obras citadas no texto constam na seção Referências e aponta entradas bibliográficas não citadas.',
+      },
     ];
   }
 
