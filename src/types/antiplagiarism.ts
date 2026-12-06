@@ -22,6 +22,8 @@ export type SourceKind =
   | 'arxiv'
   | 'doaj'
   | 'semantic_scholar'
+  | 'scielo_pt'
+  | 'pubmed'
   | 'custom_reference'
   | 'web'
   | 'self_duplication';
@@ -45,6 +47,8 @@ export interface SourceStatusReport {
     | 'arxiv'
     | 'doaj'
     | 'semantic_scholar'
+    | 'scielo_pt'
+    | 'pubmed'
     | 'custom_reference'
     | 'google_grounding';
   displayName: string;
@@ -74,6 +78,8 @@ export interface SentenceAnalysisItem {
   similarityPercent: number;
   shingle3Percent?: number;
   lexicalOverlapPercent: number;
+  skipGramPercent?: number;
+  crossLingualPercent?: number;
   status: 'clean' | 'moderate' | 'high' | 'abnt_exempt';
   matchedSourceKey?: string;
   matchedSourceTitle?: string;
@@ -160,6 +166,22 @@ export interface ReferenceComparisonSummary {
   avgContainmentPercent: number;
 }
 
+export interface ForensicAffectedParagraph {
+  paragraphNumber: number;
+  reasons: string[];
+}
+
+export interface ForensicIntegrityReport {
+  integrityScore: number;
+  status: 'limpo' | 'suspeita_evasao' | 'manipulacao_detectada';
+  zeroWidthCount: number;
+  homoglyphCount: number;
+  bidiOverrideCount: number;
+  anomalousCitationCount: number;
+  affectedParagraphs: ForensicAffectedParagraph[];
+  summary: string;
+}
+
 export interface ParagraphAnalysisItem {
   id: string;
   paragraphNumber: number;
@@ -185,6 +207,8 @@ export interface ParagraphAnalysisItem {
   jaccardPercent?: number | null;
   lexicalOverlapPercent?: number | null;
   shingle3Percent?: number | null;
+  skipGramPercent?: number | null;
+  crossLingualPercent?: number | null;
   selfDuplicationMatch?: {
     otherParagraphNumber: number;
     similarityPercent: number;
@@ -244,6 +268,7 @@ export interface AntiplagiarismReport {
   abntCrossReferenceAudit?: AbntCrossReferenceAudit;
   abntCaseConsistency?: AbntCaseConsistencyReport;
   stylometry?: StylometryReport;
+  forensicIntegrity?: ForensicIntegrityReport;
   referenceComparisonSummary?: ReferenceComparisonSummary;
   ignoredDomains?: string[];
   selfDuplicationPairs?: SelfDuplicationPair[];

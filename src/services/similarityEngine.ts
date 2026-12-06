@@ -12,15 +12,20 @@ import type {
   AbntCaseConsistencyReport,
   AbntCitedWorkItem,
   AntiplagiarismReport,
+  ForensicAffectedParagraph,
+  ForensicIntegrityReport,
   ParagraphAnalysisItem,
   PlagiarismRiskLevel,
   RankedPlagiarismSource,
   SelfDuplicationPair,
   SentenceAnalysisItem,
   SourceKind,
+  SourceStatusReport,
   StylometryReport,
   StylometryShiftItem,
 } from '../types/antiplagiarism';
+
+export type { SourceStatusReport };
 
 export interface ShingleMatch {
   shingle: string;
@@ -47,6 +52,8 @@ export interface ParagraphSimilarityAnalysis {
   jaccardPercent: number;     // 0 a 100 (shingles k=5)
   lexicalOverlapPercent: number; // 0 a 100 (radicais sem stopwords)
   shingle3Percent: number;       // 0 a 100 (shingles k=3 sobre texto não citado)
+  skipGramPercent?: number;      // 0 a 100 (skip-grams k=2 skip-1/skip-2 sobre radicais)
+  crossLingualPercent?: number;  // 0 a 100 (alinhamento conceitual multilíngue EN<->PT)
   isLegitimateCitation: boolean; // se todo trecho relevante citado segue ABNT NBR 10520
   isExcludedSection?: boolean;
   excludedSectionReason?: string;
@@ -65,6 +72,8 @@ export interface ParagraphSimilarityAnalysis {
     containmentPercent: number;
     lexicalOverlapPercent?: number;
     shingle3Percent?: number;
+    skipGramPercent?: number;
+    crossLingualPercent?: number;
     matchedShinglesCount: number;
     doi?: string;
     publishedYear?: number;
@@ -83,25 +92,6 @@ export interface SourceQueryResult {
   doi?: string;
   publishedYear?: number;
   authors?: string[];
-}
-
-export interface SourceStatusReport {
-  source:
-    | 'wikipedia'
-    | 'wikipedia_en'
-    | 'firestore'
-    | 'crossref'
-    | 'openalex'
-    | 'arxiv'
-    | 'doaj'
-    | 'semantic_scholar'
-    | 'custom_reference'
-    | 'google_grounding';
-  displayName: string;
-  status: 'success' | 'failed' | 'timeout' | 'no_matches';
-  itemsCount: number;
-  error?: string;
-  latencyMs: number;
 }
 
 export interface OverallSimilarityResult {
@@ -164,13 +154,49 @@ const STOPWORDS_PT_EN = new Set([
   'very', 'what', 'which', 'while', 'who', 'whom', 'why', 'not', 'only', 'also',
 ]);
 
+const DE_HOMOGLYPH_MAP: Record<string, string> = {
+  // Cirílico
+  '\u0430': 'a', '\u0432': 'b', '\u0441': 'c', '\u0435': 'e', '\u0456': 'i', '\u0458': 'j',
+  '\u043a': 'k', '\u043c': 'm', '\u043d': 'h', '\u043e': 'o', '\u0440': 'p', '\u0442': 't',
+  '\u0443': 'y', '\u0445': 'x', '\u0410': 'A', '\u0412': 'B', '\u0421': 'C', '\u0415': 'E',
+  '\u0406': 'I', '\u0408': 'J', '\u041a': 'K', '\u041c': 'M', '\u041d': 'H', '\u041e': 'O',
+  '\u0420': 'P', '\u0422': 'T', '\u0425': 'X', '\u0423': 'Y',
+  // Grego
+  '\u03b1': 'a', '\u03b2': 'b', '\u03b5': 'e', '\u03b9': 'i', '\u03ba': 'k', '\u03bd': 'v',
+  '\u03bf': 'o', '\u03c1': 'p', '\u03c4': 't', '\u03c5': 'u', '\u03c7': 'x', '\u0391': 'A',
+  '\u0392': 'B', '\u0395': 'E', '\u0396': 'Z', '\u0397': 'H', '\u0399': 'I', '\u039a': 'K',
+  '\u039c': 'M', '\u039d': 'N', '\u039f': 'O', '\u03a1': 'P', '\u03a4': 'T', '\u03a5': 'Y',
+  '\u03a7': 'X',
+};
+
+const ZERO_WIDTH_AND_BIDI_REGEX = /[\u200B-\u200D\uFEFF\u2060\u00AD\u202A-\u202E\u2066-\u2069]/g;
+
+export function deHomoglyphText(text: string): string {
+  if (!text) return '';
+  let changed = false;
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const mapped = DE_HOMOGLYPH_MAP[ch];
+    if (mapped) {
+      out += mapped;
+      changed = true;
+    } else {
+      out += ch;
+    }
+  }
+  return changed ? out : text;
+}
+
 /**
- * Normaliza o texto: minúsculas, remoção de acentos (NFD) e remoção de pontuação.
- * Preserva espaços simples entre palavras.
+ * Normaliza o texto: remove caracteres invisíveis/bidi e homóglifos de evasão,
+ * converte para minúsculas, remove acentos (NFD) e pontuação, preservando espaços simples.
  */
 export function normalizeText(text: string): string {
   if (!text || typeof text !== 'string') return '';
-  return text
+  const cleanedEvasion = deHomoglyphText(text.replace(ZERO_WIDTH_AND_BIDI_REGEX, ''));
+  return cleanedEvasion
+    .normalize('NFKC')
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '') // remove diacríticos (acentos)
@@ -178,6 +204,103 @@ export function normalizeText(text: string): string {
     .replace(/[^\w\s]/g, ' ')         // remove pontuação e símbolos
     .replace(/\s+/g, ' ')             // unifica múltiplos espaços
     .trim();
+}
+
+/**
+ * Auditoria Forense Anti-Evasão (estilo Plagius Pro Forensics):
+ * detecta caracteres invisíveis (zero-width), troca por homóglifos cirílicos/gregos,
+ * inversões bidirecionais (Trojan Source) e citações com anos/páginas anômalas.
+ */
+export function analyzeForensicIntegrity(
+  rawText: string,
+  paragraphs: Array<{ paragraphNumber: number; text: string; isExcludedSection?: boolean }>
+): ForensicIntegrityReport {
+  const zeroWidthRegex = /[\u200B-\u200D\uFEFF\u2060\u00AD]/g;
+  const bidiRegex = /[\u202A-\u202E\u2066-\u2069]/g;
+  const maxValidYear = new Date().getFullYear() + 1;
+
+  const countHomoglyphs = (txt: string): number => {
+    let count = 0;
+    for (let i = 0; i < txt.length; i++) {
+      if (DE_HOMOGLYPH_MAP[txt[i]]) count++;
+    }
+    return count;
+  };
+
+  const countAnomalousCitations = (txt: string): number => {
+    let count = 0;
+    // Anos futuros impossíveis em citações ou referências (ex: SILVA, 2032)
+    for (const m of txt.matchAll(/\((?:[A-ZÀ-Úa-zà-ú\s;.&\-]+),\s*((?:20|21)\d{2})[a-z]?(?:,\s*(?:p\.|pp\.)\s*[^)]+)?\)/g)) {
+      const y = parseInt(m[1], 10);
+      if (y > maxValidYear) count++;
+    }
+    // Paginação impossível: p. 0, p. > 25000, ou intervalo invertido p. 80-20
+    for (const m of txt.matchAll(/\b(?:p\.|pp\.)\s*(\d+)(?:\s*[-–]\s*(\d+))?/gi)) {
+      const pStart = parseInt(m[1], 10);
+      const pEnd = m[2] ? parseInt(m[2], 10) : null;
+      if (pStart === 0 || pStart > 25000 || (pEnd !== null && pEnd < pStart)) {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  const totalZeroWidth = (rawText.match(zeroWidthRegex) || []).length;
+  const totalBidi = (rawText.match(bidiRegex) || []).length;
+  const totalHomoglyphs = countHomoglyphs(rawText);
+  const totalAnomalousCits = countAnomalousCitations(rawText);
+
+  const affectedParagraphs: ForensicAffectedParagraph[] = [];
+  for (const p of paragraphs) {
+    if (p.isExcludedSection) continue;
+    const reasons: string[] = [];
+    const zw = (p.text.match(zeroWidthRegex) || []).length;
+    const bidi = (p.text.match(bidiRegex) || []).length;
+    const homo = countHomoglyphs(p.text);
+    const anom = countAnomalousCitations(p.text);
+
+    if (zw > 0) reasons.push(`${zw} caractere(s) invisível(is) zero-width`);
+    if (homo > 0) reasons.push(`${homo} homóglifo(s) cirílico/grego infiltrado(s)`);
+    if (bidi > 0) reasons.push(`${bidi} caractere(s) bidirecional(is) oculto(s)`);
+    if (anom > 0) reasons.push(`${anom} citação(ões) com ano futuro ou paginação anômala`);
+
+    if (reasons.length > 0) {
+      affectedParagraphs.push({
+        paragraphNumber: p.paragraphNumber,
+        reasons,
+      });
+    }
+  }
+
+  const penalty =
+    totalBidi * 20 +
+    Math.min(45, totalZeroWidth * 6) +
+    Math.min(45, totalHomoglyphs * 6) +
+    Math.min(25, totalAnomalousCits * 8);
+  const integrityScore = Math.max(0, Math.min(100, 100 - penalty));
+
+  let status: ForensicIntegrityReport['status'] = 'limpo';
+  if (totalBidi > 0 || totalZeroWidth >= 3 || totalHomoglyphs >= 3) {
+    status = 'manipulacao_detectada';
+  } else if (totalZeroWidth > 0 || totalHomoglyphs > 0 || totalAnomalousCits > 0) {
+    status = 'suspeita_evasao';
+  }
+
+  const summary =
+    status === 'limpo'
+      ? 'Nenhum artifício de evasão Unicode (homóglifos, zero-width, bidi) ou anomalia cronológica/paginal de citação foi detectado.'
+      : `Alerta Forense (${status === 'manipulacao_detectada' ? 'Manipulação Ativa' : 'Suspeita'}): detectados ${totalZeroWidth} caractere(s) zero-width, ${totalHomoglyphs} homóglifo(s), ${totalBidi} marcador(es) bidi e ${totalAnomalousCits} anomalia(s) em citações. A normalização automática de-evadiu todos os tokens antes da varredura.`;
+
+  return {
+    integrityScore,
+    status,
+    zeroWidthCount: totalZeroWidth,
+    homoglyphCount: totalHomoglyphs,
+    bidiOverrideCount: totalBidi,
+    anomalousCitationCount: totalAnomalousCits,
+    affectedParagraphs: affectedParagraphs.slice(0, 25),
+    summary,
+  };
 }
 
 /**
@@ -198,6 +321,7 @@ export function stemWordPtEn(word: string): string {
     .replace(/(amentos?|imentos?|idades?|acoes|icoes|mente|adora?|adores|ancias?|encias?)$/i, '')
     .replace(/(ando|endo|indo|aram|eram|iram|aria|eria|iria|asse|esse|isse)$/i, '')
     .replace(/(acoes|oes|aes|ais|eis|ois)$/i, '')
+    .replace(/(ations?|itions?|ments?|ness|ings?|able|ible|ized?|ised?|ers?)$/i, '')
     .replace(/(os|as|es|s)$/i, '');
   if (s.length >= 6) {
     s = s.replace(/(o|a|e)$/i, '');
@@ -218,6 +342,168 @@ export function extractContentStems(words: string[]): Set<string> {
     }
   }
   return stems;
+}
+
+/**
+ * Gera Skip-Grams (k=2 com salto de 1 e 2 termos) sobre a sequência de radicais significativos,
+ * detectando paráfrases com inserção de advérbios/adjetivos no meio de frases copiadas.
+ */
+export function extractOrderedContentStems(words: string[]): string[] {
+  const out: string[] = [];
+  for (const w of words) {
+    if (w.length < 3 || STOPWORDS_PT_EN.has(w) || /^\d+$/.test(w)) continue;
+    const stemmed = stemWordPtEn(w);
+    if (stemmed.length >= 3) out.push(stemmed);
+  }
+  return out;
+}
+
+export function generateSkipGrams(contentStems: string[]): Set<string> {
+  const skipSet = new Set<string>();
+  if (!contentStems || contentStems.length < 2) return skipSet;
+  for (let i = 0; i < contentStems.length - 1; i++) {
+    skipSet.add(`${contentStems[i]}>${contentStems[i + 1]}`);
+    if (i + 2 < contentStems.length) {
+      skipSet.add(`${contentStems[i]}>${contentStems[i + 2]}`);
+    }
+  }
+  return skipSet;
+}
+
+function calculateSkipGramContainment(
+  querySkipSet: Set<string>,
+  sourceSkipSet: Set<string>,
+  queryStemCount: number
+): number {
+  if (querySkipSet.size === 0 || sourceSkipSet.size === 0 || queryStemCount < 3) return 0;
+  let hits = 0;
+  for (const item of querySkipSet) {
+    if (sourceSkipSet.has(item)) hits++;
+  }
+  if (hits < 3) return 0;
+  return Math.min(100, Math.round((hits / Math.max(1, queryStemCount - 1)) * 100));
+}
+
+const CROSS_LINGUAL_ACADEMIC_MAP: Record<string, string> = {
+  // IA, Computação & Dados
+  artificial: 'c_artif', artificiais: 'c_artif',
+  intelligence: 'c_intel', intelligent: 'c_intel', inteligencia: 'c_intel', inteligente: 'c_intel', inteligentes: 'c_intel',
+  learning: 'c_learn', learn: 'c_learn', learned: 'c_learn', aprendizagem: 'c_learn', aprendizado: 'c_learn', aprender: 'c_learn',
+  machine: 'c_machin', machines: 'c_machin', maquina: 'c_machin', maquinas: 'c_machin',
+  neural: 'c_neural', neurais: 'c_neural', network: 'c_netw', networks: 'c_netw', rede: 'c_netw', redes: 'c_netw',
+  deep: 'c_deep', profundo: 'c_deep', profunda: 'c_deep', profundas: 'c_deep', profundos: 'c_deep',
+  algorithm: 'c_algo', algorithms: 'c_algo', algorithmic: 'c_algo', algoritmo: 'c_algo', algoritmos: 'c_algo', algoritmico: 'c_algo',
+  model: 'c_model', models: 'c_model', modelo: 'c_model', modelos: 'c_model', modelagem: 'c_model',
+  language: 'c_lang', languages: 'c_lang', linguagem: 'c_lang', linguagens: 'c_lang', lingua: 'c_lang',
+  natural: 'c_natur', naturais: 'c_natur',
+  processing: 'c_proc', process: 'c_proc', processamento: 'c_proc', processar: 'c_proc',
+  knowledge: 'c_knowl', conhecimento: 'c_knowl', conhecimentos: 'c_knowl',
+  management: 'c_manag', manage: 'c_manag', gestao: 'c_manag', gerenciamento: 'c_manag', gerencia: 'c_manag',
+  data: 'c_data', dataset: 'c_data', dado: 'c_data', dados: 'c_data',
+  information: 'c_info', informacao: 'c_info', informacoes: 'c_info',
+  retrieval: 'c_retri', retrieve: 'c_retri', recuperacao: 'c_retri', recuperar: 'c_retri',
+  search: 'c_search', busca: 'c_search', pesquisa: 'c_research', research: 'c_research', pesquisar: 'c_research',
+  semantic: 'c_semant', semantics: 'c_semant', semantica: 'c_semant', semantico: 'c_semant', semanticos: 'c_semant',
+  vector: 'c_vec', vectors: 'c_vec', vetor: 'c_vec', vetores: 'c_vec', vetorial: 'c_vec', vetoriais: 'c_vec',
+  generative: 'c_generat', generation: 'c_generat', generativa: 'c_generat', generativo: 'c_generat', geracao: 'c_generat',
+  database: 'c_db', databases: 'c_db', repositorio: 'c_repo', repository: 'c_repo', repositories: 'c_repo', repositorios: 'c_repo',
+  library: 'c_libr', libraries: 'c_libr', biblioteca: 'c_libr', bibliotecas: 'c_libr',
+  cloud: 'c_cloud', nuvem: 'c_cloud', distributed: 'c_distrib', distribuida: 'c_distrib', distribuido: 'c_distrib',
+  architecture: 'c_arch', architectures: 'c_arch', arquitetura: 'c_arch', arquiteturas: 'c_arch',
+  security: 'c_secur', seguranca: 'c_secur', privacy: 'c_priv', privacidade: 'c_priv',
+  // Metodologia, Ciência & Academia
+  analysis: 'c_analys', analyze: 'c_analys', analyzing: 'c_analys', analise: 'c_analys', analisar: 'c_analys',
+  evaluation: 'c_eval', evaluate: 'c_eval', avaliacao: 'c_eval', avaliar: 'c_eval',
+  classification: 'c_classif', classify: 'c_classif', classificacao: 'c_classif', classificar: 'c_classif',
+  detection: 'c_detect', detect: 'c_detect', deteccao: 'c_detect', detectar: 'c_detect',
+  accuracy: 'c_accur', accurate: 'c_accur', acuracia: 'c_accur', precisao: 'c_accur',
+  performance: 'c_perf', desempenho: 'c_perf',
+  efficiency: 'c_eff', efficient: 'c_eff', eficiencia: 'c_eff', eficiente: 'c_eff',
+  optimization: 'c_opt', optimize: 'c_opt', otimizacao: 'c_opt', otimizar: 'c_opt',
+  method: 'c_meth', methodology: 'c_meth', metodo: 'c_meth', metodologia: 'c_meth',
+  system: 'c_sys', systems: 'c_sys', sistema: 'c_sys', sistemas: 'c_sys',
+  education: 'c_edu', educational: 'c_edu', educacao: 'c_edu', educacional: 'c_edu', ensino: 'c_edu',
+  university: 'c_univ', universities: 'c_univ', universidade: 'c_univ', universitario: 'c_univ', universitarios: 'c_univ',
+  student: 'c_stud', students: 'c_stud', estudante: 'c_stud', estudantes: 'c_stud', aluno: 'c_stud', alunos: 'c_stud',
+  academic: 'c_acad', academics: 'c_acad', academico: 'c_acad', academica: 'c_acad', academicos: 'c_acad',
+  scientific: 'c_sci', science: 'c_sci', cientifico: 'c_sci', cientifica: 'c_sci', ciencia: 'c_sci',
+  literature: 'c_lit', literatura: 'c_lit',
+  study: 'c_study', studies: 'c_study', estudo: 'c_study', estudos: 'c_study',
+  result: 'c_res', results: 'c_res', resultado: 'c_res', resultados: 'c_res',
+  conclusion: 'c_conc', conclusions: 'c_conc', conclusao: 'c_conc',
+  problem: 'c_prob', problems: 'c_prob', problema: 'c_prob', problemas: 'c_prob',
+  solution: 'c_sol', solutions: 'c_sol', solucao: 'c_sol', solucoes: 'c_sol',
+  strategy: 'c_strat', strategic: 'c_strat', estrategia: 'c_strat', estrategica: 'c_strat',
+  innovation: 'c_innov', innovative: 'c_innov', inovacao: 'c_innov',
+  quality: 'c_qual', qualidade: 'c_qual',
+  governance: 'c_gov', governanca: 'c_gov',
+  transparency: 'c_transp', transparencia: 'c_transp',
+  ethics: 'c_ethic', ethical: 'c_ethic', etica: 'c_ethic', etico: 'c_ethic',
+  plagiarism: 'c_plag', plagio: 'c_plag',
+  citation: 'c_cit', citations: 'c_cit', citacao: 'c_cit', citacoes: 'c_cit',
+  document: 'c_doc', documents: 'c_doc', documento: 'c_doc', documentos: 'c_doc',
+  paper: 'c_paper', papers: 'c_paper', article: 'c_paper', artigo: 'c_paper', artigos: 'c_paper',
+  transformation: 'c_transf', transform: 'c_transf', transforms: 'c_transf', transformacao: 'c_transf', transforma: 'c_transf', transformam: 'c_transf',
+  // Saúde, Economia, Direito & Meio Ambiente
+  health: 'c_health', healthcare: 'c_health', saude: 'c_health',
+  patient: 'c_pat', patients: 'c_pat', paciente: 'c_pat', pacientes: 'c_pat',
+  clinical: 'c_clin', clinico: 'c_clin', clinica: 'c_clin',
+  treatment: 'c_treat', tratamento: 'c_treat',
+  diagnosis: 'c_diag', diagnostic: 'c_diag', diagnostico: 'c_diag',
+  disease: 'c_dis', doenca: 'c_dis',
+  economy: 'c_econ', economic: 'c_econ', economia: 'c_econ', economico: 'c_econ', economica: 'c_econ',
+  law: 'c_law', legal: 'c_law', direito: 'c_law', juridico: 'c_law', juridica: 'c_law',
+  constitutional: 'c_const', constitucional: 'c_const',
+  environment: 'c_env', environmental: 'c_env', ambiente: 'c_env', ambiental: 'c_env',
+  sustainability: 'c_sust', sustainable: 'c_sust', sustentabilidade: 'c_sust', sustentavel: 'c_sust',
+  climate: 'c_clim', clima: 'c_clim', climatico: 'c_clim',
+  energy: 'c_energ', energia: 'c_energ',
+  training: 'c_train', train: 'c_train', treinamento: 'c_train', treinar: 'c_train',
+  prediction: 'c_pred', predictive: 'c_pred', predicao: 'c_pred', preditivo: 'c_pred', previsao: 'c_pred',
+  productivity: 'c_prod', productive: 'c_prod', produtividade: 'c_prod', produtivo: 'c_prod',
+  impact: 'c_imp', impacts: 'c_imp', impacto: 'c_imp', impactos: 'c_imp',
+  risk: 'c_risk', risks: 'c_risk', risco: 'c_risk', riscos: 'c_risk',
+  evidence: 'c_evid', evidencia: 'c_evid', evidencias: 'c_evid',
+  experiment: 'c_exp', experimental: 'c_exp', experimento: 'c_exp',
+  validation: 'c_val', validate: 'c_val', validacao: 'c_val', validar: 'c_val',
+  large: 'c_large', grande: 'c_large', scale: 'c_scale', escala: 'c_scale',
+  human: 'c_hum', humano: 'c_hum', humana: 'c_hum', humanos: 'c_hum',
+  modern: 'c_mod', moderno: 'c_mod', moderna: 'c_mod', modernos: 'c_mod',
+  complex: 'c_comp', complexo: 'c_comp', complexa: 'c_comp', complexos: 'c_comp',
+  improve: 'c_impr', improves: 'c_impr', improvese: 'c_impr', melhora: 'c_impr', melhoram: 'c_impr',
+  increase: 'c_incr', increases: 'c_incr', aumenta: 'c_incr', amplia: 'c_incr',
+};
+
+function phoneticCognateKey(word: string): string {
+  let w = word
+    .replace(/ph/g, 'f')
+    .replace(/th/g, 't')
+    .replace(/qu/g, 'k')
+    .replace(/y/g, 'i')
+    .replace(/([a-z])\1+/g, '$1');
+  w = w
+    .replace(/(ations?|itions?|acoes|icoes|ments?|amentos?|imentos?|idades?|ities|icity|icas?|icos?|ics?|al|ar)$/i, '')
+    .replace(/(s|o|a|e)$/i, '');
+  return w.length >= 5 ? `cog_${w.slice(0, 6)}` : '';
+}
+
+/**
+ * Converte palavras de conteúdo (PT/EN) em conceitos canônicos multilíngues,
+ * permitindo detectar tradução não atribuída (ex: inglês -> português).
+ */
+export function extractCrossLingualConcepts(words: string[]): Set<string> {
+  const concepts = new Set<string>();
+  for (const w of words) {
+    if (w.length < 4 || STOPWORDS_PT_EN.has(w) || /^\d+$/.test(w)) continue;
+    const mapped = CROSS_LINGUAL_ACADEMIC_MAP[w];
+    if (mapped) {
+      concepts.add(mapped);
+    } else {
+      const cog = phoneticCognateKey(w);
+      if (cog) concepts.add(cog);
+    }
+  }
+  return concepts;
 }
 
 // ============================================================================
@@ -557,12 +843,13 @@ export function extractCharacteristicPhrases(paragraph: string): string[] {
 }
 
 /**
- * Gera até 3 consultas temáticas representativas combinando título e palavras-chave
- * mais frequentes nos parágrafos do trabalho acadêmico.
+ * Gera até maxQueries consultas temáticas representativas distribuídas por todo o TCC
+ * (título, termos mais frequentes globais, e seções médias/finais do documento).
  */
 export function extractSearchQueriesFromDocument(
   title: string,
-  paragraphs: Array<{ text: string }>
+  paragraphs: Array<{ text: string }>,
+  maxQueries = 5
 ): string[] {
   const queries: string[] = [];
   const titleNormWords = tokenizeWords(normalizeText(title)).filter(
@@ -572,7 +859,6 @@ export function extractSearchQueriesFromDocument(
     queries.push(titleNormWords.slice(0, 5).join(' '));
   }
 
-  // Frequência de termos significativos no corpo dos parágrafos
   const termFreq = new Map<string, number>();
   for (const p of paragraphs) {
     const words = tokenizeWords(normalizeText(p.text));
@@ -599,7 +885,24 @@ export function extractSearchQueriesFromDocument(
     }
   }
 
-  return queries.slice(0, 3);
+  // Consultas focais em seções intermediárias e finais (metodologia/resultados/conclusão)
+  if (maxQueries > 3 && paragraphs.length >= 4) {
+    const sectionIndices = [
+      Math.floor(paragraphs.length * 0.45),
+      Math.max(1, paragraphs.length - 2),
+    ];
+    for (const idx of sectionIndices) {
+      const pWords = tokenizeWords(normalizeText(paragraphs[idx]?.text || ''))
+        .filter((w) => w.length >= 5 && !STOPWORDS_PT_EN.has(w) && !/^\d+$/.test(w));
+      const uniqueTop = Array.from(new Set(pWords)).slice(0, 4).join(' ');
+      if (uniqueTop.length >= 12 && !queries.includes(uniqueTop)) {
+        queries.push(uniqueTop);
+      }
+      if (queries.length >= maxQueries) break;
+    }
+  }
+
+  return queries.slice(0, maxQueries);
 }
 
 // ============================================================================
@@ -614,6 +917,8 @@ export interface PreparedSourceDocument {
   shingleSet: Set<string>;
   shingle3Set: Set<string>;
   contentStems: Set<string>;
+  skipGramSet: Set<string>;
+  conceptSet: Set<string>;
   winnowFingerprints: Set<number>;
   doi?: string;
   publishedYear?: number;
@@ -635,6 +940,8 @@ export function prepareSourceDocument(
   const shingleSet = new Set<string>(shingles);
   const shingle3Set = new Set<string>(generateShingles(words, 3));
   const contentStems = extractContentStems(words);
+  const skipGramSet = generateSkipGrams(extractOrderedContentStems(words));
+  const conceptSet = extractCrossLingualConcepts(words);
 
   const hashes = shingles.map(hashShingle);
   const winnowFingerprints = winnow(hashes, windowSize);
@@ -647,6 +954,8 @@ export function prepareSourceDocument(
     shingleSet,
     shingle3Set,
     contentStems,
+    skipGramSet,
+    conceptSet,
     winnowFingerprints,
     doi: meta?.doi,
     publishedYear: meta?.publishedYear,
@@ -700,6 +1009,8 @@ export function analyzeParagraphDeterministically(
       jaccardPercent: 0,
       lexicalOverlapPercent: 0,
       shingle3Percent: 0,
+      skipGramPercent: 0,
+      crossLingualPercent: 0,
       isLegitimateCitation: true,
       citationType,
       citationDetails: {
@@ -722,6 +1033,9 @@ export function analyzeParagraphDeterministically(
   const queryShingleSet = new Set<string>(shingles);
   const queryShingle3Set = new Set<string>(generateShingles(words, 3));
   const queryContentStems = extractContentStems(words);
+  const queryOrderedStems = extractOrderedContentStems(words);
+  const querySkipGramSet = generateSkipGrams(queryOrderedStems);
+  const queryConceptSet = extractCrossLingualConcepts(words);
 
   const hashes = shingles.map(hashShingle);
   const queryWinnow = winnow(hashes, windowSize);
@@ -730,11 +1044,13 @@ export function analyzeParagraphDeterministically(
   let maxJaccard = 0;
   let maxLexicalOverlap = 0;
   let maxShingle3 = 0;
+  let maxSkipGram = 0;
+  let maxCrossLingual = 0;
   const allMatchingExcerpts: MatchingExcerpt[] = [];
   const matchedSourcesList: ParagraphSimilarityAnalysis['matchedSources'] = [];
 
   for (const src of sources) {
-    if (src.shingleSet.size === 0 && src.contentStems.size === 0) continue;
+    if (src.shingleSet.size === 0 && src.contentStems.size === 0 && src.conceptSet.size === 0) continue;
 
     let winnowOverlap = 0;
     for (const fp of queryWinnow) {
@@ -749,8 +1065,31 @@ export function analyzeParagraphDeterministically(
         : 0;
     const lexicalPct = Math.round(lexicalOverlap * 100);
 
-    // Avalia exatamente se houver overlap Winnowing, parágrafo curto, ou sobreposição lexical significativa
-    if (winnowOverlap > 0 || queryShingleSet.size <= 10 || lexicalPct >= 30) {
+    const skipGramPct = calculateSkipGramContainment(
+      querySkipGramSet,
+      src.skipGramSet,
+      queryOrderedStems.length
+    );
+
+    let conceptHits = 0;
+    if (queryConceptSet.size >= 5 && src.conceptSet.size >= 5) {
+      for (const c of queryConceptSet) {
+        if (src.conceptSet.has(c)) conceptHits++;
+      }
+    }
+    const crossLingualPct =
+      conceptHits >= 4
+        ? Math.round((conceptHits / queryConceptSet.size) * 100)
+        : 0;
+
+    // Avalia exatamente se houver overlap Winnowing, parágrafo curto, sobreposição lexical, skip-grams ou conceitual multilíngue
+    if (
+      winnowOverlap > 0 ||
+      queryShingleSet.size <= 10 ||
+      lexicalPct >= 30 ||
+      skipGramPct >= 28 ||
+      crossLingualPct >= 50
+    ) {
       const containment = calculateContainment(queryShingleSet, src.shingleSet);
       const jaccard = calculateJaccard(queryShingleSet, src.shingleSet);
       const shingle3Containment =
@@ -766,8 +1105,16 @@ export function analyzeParagraphDeterministically(
       if (jaccardPct > maxJaccard) maxJaccard = jaccardPct;
       if (lexicalPct > maxLexicalOverlap) maxLexicalOverlap = lexicalPct;
       if (shingle3Pct > maxShingle3) maxShingle3 = shingle3Pct;
+      if (skipGramPct > maxSkipGram) maxSkipGram = skipGramPct;
+      if (crossLingualPct > maxCrossLingual) maxCrossLingual = crossLingualPct;
 
-      if (containmentPct > 0 || shingle3Pct >= 20 || lexicalPct >= 40) {
+      if (
+        containmentPct > 0 ||
+        shingle3Pct >= 20 ||
+        lexicalPct >= 40 ||
+        skipGramPct >= 32 ||
+        crossLingualPct >= 52
+      ) {
         const excerpts =
           containmentPct > 0
             ? extractMatchingExcerpts(words, src.words, src.title, src.url, src.sourceType, k)
@@ -788,6 +1135,8 @@ export function analyzeParagraphDeterministically(
           containmentPercent: containmentPct,
           lexicalOverlapPercent: lexicalPct,
           shingle3Percent: shingle3Pct,
+          skipGramPercent: skipGramPct,
+          crossLingualPercent: crossLingualPct,
           matchedShinglesCount,
           doi: src.doi,
           publishedYear: src.publishedYear,
@@ -800,7 +1149,9 @@ export function analyzeParagraphDeterministically(
   matchedSourcesList.sort(
     (a, b) =>
       b.containmentPercent - a.containmentPercent ||
+      (b.skipGramPercent || 0) - (a.skipGramPercent || 0) ||
       (b.shingle3Percent || 0) - (a.shingle3Percent || 0) ||
+      (b.crossLingualPercent || 0) - (a.crossLingualPercent || 0) ||
       (b.lexicalOverlapPercent || 0) - (a.lexicalOverlapPercent || 0)
   );
 
@@ -817,6 +1168,8 @@ export function analyzeParagraphDeterministically(
     jaccardPercent: maxJaccard,
     lexicalOverlapPercent: maxLexicalOverlap,
     shingle3Percent: maxShingle3,
+    skipGramPercent: maxSkipGram,
+    crossLingualPercent: maxCrossLingual,
     isLegitimateCitation: false,
     citationType,
     citationDetails: legitCheck.isLegitimate
@@ -941,15 +1294,20 @@ export function analyzeSentencesDeterministically(
     const sentShinglePrimary = new Set(generateShingles(sentWords, kPrimary));
     const sentShingle3 = new Set(generateShingles(sentWords, 3));
     const sentStems = extractContentStems(sentWords);
+    const sentOrderedStems = extractOrderedContentStems(sentWords);
+    const sentSkipGrams = generateSkipGrams(sentOrderedStems);
+    const sentConcepts = extractCrossLingualConcepts(sentWords);
 
     let bestSim = 0;
     let bestShingle3 = 0;
     let bestLex = 0;
+    let bestSkip = 0;
+    let bestCross = 0;
     let bestSource: PreparedSourceDocument | null = null;
     let bestExcerpt = '';
 
     for (const src of sources) {
-      if (src.shingleSet.size === 0 && src.contentStems.size === 0) continue;
+      if (src.shingleSet.size === 0 && src.contentStems.size === 0 && src.conceptSet.size === 0) continue;
 
       const targetShingleSet = kPrimary === 5 ? src.shingleSet : src.shingle3Set;
       const primaryContainment =
@@ -964,14 +1322,45 @@ export function analyzeSentencesDeterministically(
         sentStems.size >= 3
           ? Math.round(calculateContainment(sentStems, src.contentStems) * 100)
           : 0;
+      const skipPct = calculateSkipGramContainment(
+        sentSkipGrams,
+        src.skipGramSet,
+        sentOrderedStems.length
+      );
 
-      const scoreRank = primaryContainment * 2 + shingle3Pct + lexPct * 0.5;
-      const bestRank = bestSim * 2 + bestShingle3 + bestLex * 0.5;
+      let crossHits = 0;
+      if (sentConcepts.size >= 4 && src.conceptSet.size >= 4) {
+        for (const c of sentConcepts) {
+          if (src.conceptSet.has(c)) crossHits++;
+        }
+      }
+      const crossPct =
+        crossHits >= 4
+          ? Math.round((crossHits / sentConcepts.size) * 100)
+          : 0;
 
-      if (scoreRank > bestRank && (primaryContainment > 0 || shingle3Pct >= 25 || lexPct >= 50)) {
+      const scoreRank =
+        primaryContainment * 2 +
+        shingle3Pct +
+        skipPct * 0.9 +
+        crossPct * 0.65 +
+        lexPct * 0.5;
+      const bestRank =
+        bestSim * 2 +
+        bestShingle3 +
+        bestSkip * 0.9 +
+        bestCross * 0.65 +
+        bestLex * 0.5;
+
+      if (
+        scoreRank > bestRank &&
+        (primaryContainment > 0 || shingle3Pct >= 25 || skipPct >= 35 || lexPct >= 50 || crossPct >= 55)
+      ) {
         bestSim = primaryContainment;
         bestShingle3 = shingle3Pct;
         bestLex = lexPct;
+        bestSkip = skipPct;
+        bestCross = crossPct;
         bestSource = src;
         const excerpts =
           primaryContainment > 0
@@ -982,9 +1371,9 @@ export function analyzeSentencesDeterministically(
     }
 
     let status: SentenceAnalysisItem['status'] = 'clean';
-    if (bestSim >= 45 || (wordCount >= 6 && bestShingle3 >= 55)) {
+    if (bestSim >= 45 || (wordCount >= 6 && bestShingle3 >= 55) || (wordCount >= 7 && bestSkip >= 65)) {
       status = 'high';
-    } else if (bestSim >= 15 || bestShingle3 >= 28 || bestLex >= 55) {
+    } else if (bestSim >= 15 || bestShingle3 >= 28 || bestSkip >= 35 || bestLex >= 55 || bestCross >= 58) {
       status = 'moderate';
     }
 
@@ -995,6 +1384,8 @@ export function analyzeSentencesDeterministically(
       similarityPercent: bestSim,
       shingle3Percent: bestShingle3,
       lexicalOverlapPercent: bestLex,
+      skipGramPercent: bestSkip,
+      crossLingualPercent: bestCross,
       status,
       matchedSourceKey: bestSource ? makePlagiarismSourceKey(bestSource.url, bestSource.title) : undefined,
       matchedSourceTitle: bestSource ? bestSource.title : undefined,
@@ -1170,6 +1561,8 @@ export function recalculateReportExcludingSources(
           similarityPercent: 0,
           shingle3Percent: 0,
           lexicalOverlapPercent: 0,
+          skipGramPercent: 0,
+          crossLingualPercent: 0,
           status: 'clean' as const,
           matchedSourceKey: undefined,
           matchedSourceTitle: undefined,
@@ -2311,8 +2704,202 @@ export async function fetchSemanticScholarSources(
   }
 }
 
+/**
+ * Consulta trabalhos científicos lusófonos e indexados SciELO via OpenAlex (filtro language:pt).
+ */
+export async function fetchScieloPtSources(
+  query: string,
+  perPage = 4,
+  timeoutMs = 8000
+): Promise<{ sources: SourceQueryResult[]; error?: string; latencyMs: number }> {
+  const start = Date.now();
+  if (!query || query.trim().length < 3) {
+    return { sources: [], latencyMs: 0 };
+  }
+
+  const cleanQuery = query.trim().slice(0, 120);
+  const url = `https://api.openalex.org/works?search=${encodeURIComponent(cleanQuery)}&filter=language:pt&per-page=${perPage}`;
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'WikiWorldWeb-AntiplagiarismEngine/4.5 (mailto:support@wikiworldweb.org)',
+      },
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) {
+      const errText =
+        res.status === 429
+          ? 'HTTP 429: Limite momentâneo do OpenAlex PT/SciELO atingido'
+          : `HTTP ${res.status}: ${res.statusText}`;
+      return {
+        sources: [],
+        error: errText,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    const data = await res.json();
+    const works = data?.results;
+    if (!Array.isArray(works)) {
+      return { sources: [], latencyMs: Date.now() - start };
+    }
+
+    const results: SourceQueryResult[] = [];
+    for (const w of works) {
+      if (!w || !w.title) continue;
+      const abstractText = reconstructOpenAlexAbstract(w.abstract_inverted_index);
+      const journalName = w?.primary_location?.source?.display_name || '';
+      const content = [w.title, journalName, abstractText].filter(Boolean).join('. ');
+      const authors: string[] = Array.isArray(w.authorships)
+        ? w.authorships.map((a: any) => a?.author?.display_name).filter(Boolean)
+        : [];
+
+      results.push({
+        sourceName: journalName ? `SciELO / Periódico PT (${journalName})` : 'SciELO & Literatura Lusófona (OpenAlex PT)',
+        sourceType: 'scielo_pt',
+        title: w.title,
+        url: w?.primary_location?.landing_page_url || w.doi || w.id,
+        content,
+        doi: w.doi ? String(w.doi).replace('https://doi.org/', '') : undefined,
+        publishedYear: w.publication_year,
+        authors: authors.length > 0 ? authors : undefined,
+      });
+    }
+
+    return {
+      sources: results,
+      latencyMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      sources: [],
+      error: err?.name === 'AbortError' ? 'Tempo limite esgotado (timeout)' : err?.message || String(err),
+      latencyMs: Date.now() - start,
+    };
+  }
+}
+
+/**
+ * Analisador puro de XML efetch do PubMed (NCBI E-utilities) reutilizado na suíte determinística.
+ */
+export function parsePubmedXmlArticles(xml: string): SourceQueryResult[] {
+  if (!xml || typeof xml !== 'string') return [];
+  const articles = Array.from(xml.matchAll(/<PubmedArticle>([\s\S]*?)<\/PubmedArticle>/gi));
+  const results: SourceQueryResult[] = [];
+
+  for (const match of articles) {
+    const block = match[1];
+    const pmid = (block.match(/<PMID[^>]*>(\d+)<\/PMID>/i)?.[1] || '').trim();
+    const rawTitle = (block.match(/<ArticleTitle[^>]*>([\s\S]*?)<\/ArticleTitle>/i)?.[1] || '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!rawTitle) continue;
+
+    const abstractParts = Array.from(block.matchAll(/<AbstractText[^>]*>([\s\S]*?)<\/AbstractText>/gi))
+      .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    const abstractText = abstractParts.join(' ');
+
+    const doi = block.match(/<ArticleId[^>]*IdType="doi"[^>]*>([^<]+)<\/ArticleId>/i)?.[1]?.trim();
+    const yearStr = block.match(/<PubDate>[\s\S]*?<Year>(\d{4})<\/Year>/i)?.[1];
+    const publishedYear = yearStr ? parseInt(yearStr, 10) : undefined;
+
+    const authors: string[] = [];
+    for (const aMatch of block.matchAll(/<Author[^>]*>([\s\S]*?)<\/Author>/gi)) {
+      const last = aMatch[1].match(/<LastName>([^<]+)<\/LastName>/i)?.[1]?.trim() || '';
+      const fore = aMatch[1].match(/<ForeName>([^<]+)<\/ForeName>/i)?.[1]?.trim() || '';
+      const full = [fore, last].filter(Boolean).join(' ').trim();
+      if (full) authors.push(full);
+    }
+
+    results.push({
+      sourceName: 'PubMed / MEDLINE (NCBI E-utilities)',
+      sourceType: 'pubmed',
+      title: rawTitle,
+      url: pmid ? `https://pubmed.ncbi.nlm.nih.gov/${pmid}/` : doi ? `https://doi.org/${doi}` : undefined,
+      content: [rawTitle, abstractText].filter(Boolean).join('. '),
+      doi,
+      publishedYear: publishedYear && !isNaN(publishedYear) ? publishedYear : undefined,
+      authors: authors.length > 0 ? authors : undefined,
+    });
+  }
+  return results;
+}
+
+/**
+ * Consulta a base biomédica e científica PubMed / NCBI (gratuita, CORS-compatível, sem chave).
+ */
+export async function fetchPubmedSources(
+  query: string,
+  retmax = 4,
+  timeoutMs = 8000
+): Promise<{ sources: SourceQueryResult[]; error?: string; latencyMs: number }> {
+  const start = Date.now();
+  if (!query || query.trim().length < 3) {
+    return { sources: [], latencyMs: 0 };
+  }
+
+  const cleanQuery = query.trim().slice(0, 120);
+  const searchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(cleanQuery)}&retmax=${retmax}&retmode=json`;
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    const searchRes = await fetch(searchUrl, { signal: controller.signal });
+    if (!searchRes.ok) {
+      clearTimeout(timeout);
+      return {
+        sources: [],
+        error: `HTTP ${searchRes.status}: ${searchRes.statusText}`,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    const searchData = await searchRes.json();
+    const idList: string[] = Array.isArray(searchData?.esearchresult?.idlist)
+      ? searchData.esearchresult.idlist.filter(Boolean).slice(0, retmax)
+      : [];
+    if (idList.length === 0) {
+      clearTimeout(timeout);
+      return { sources: [], latencyMs: Date.now() - start };
+    }
+
+    const efetchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${idList.join(',')}&retmode=xml`;
+    const efetchRes = await fetch(efetchUrl, { signal: controller.signal });
+    clearTimeout(timeout);
+
+    if (!efetchRes.ok) {
+      return {
+        sources: [],
+        error: `HTTP ${efetchRes.status}: ${efetchRes.statusText}`,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    const xml = await efetchRes.text();
+    return {
+      sources: parsePubmedXmlArticles(xml),
+      latencyMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      sources: [],
+      error: err?.name === 'AbortError' ? 'Tempo limite esgotado (timeout)' : err?.message || String(err),
+      latencyMs: Date.now() - start,
+    };
+  }
+}
+
 // ============================================================================
-// 12. SUÍTE DE TESTES UNITÁRIOS DETERMINÍSTICOS (22 TESTES)
+// 12. SUÍTE DE TESTES UNITÁRIOS DETERMINÍSTICOS (27 TESTES)
 // ============================================================================
 
 export function runSimilarityTestSuite(): SimilaritySuiteReport {
@@ -2999,6 +3586,167 @@ export function runSimilarityTestSuite(): SimilaritySuiteReport {
         afterOriginality: recalculated.originalityScore,
         afterRisk: recalculated.riskLevel,
       },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 23: De-homoglifagem Unicode & Caracteres Zero-Width na Normalização
+  {
+    const start = Date.now();
+    // Mistura Cyrillic 'а' (\u0430), 'е' (\u0435), 'о' (\u043e), 'с' (\u0441), 'р' (\u0440->p) + zero-width \u200B
+    const evaded = 'а\u200Brtig\u200Bо \u0441\u0435ntr\u0430l d\u0435 \u0440\u0435squis\u0430';
+    const clean = normalizeText(evaded);
+    const expected = 'artigo central de pesquisa';
+    const passed = clean === expected;
+    tests.push({
+      id: 'sim-test-23',
+      name: 'Escudo Forense Anti-Evasão (Homóglifos Cirílicos & Zero-Width)',
+      category: 'forensic_normalization',
+      description: 'Neutraliza caracteres zero-width e substitui homóglifos cirílicos/gregos infiltrados para impedir ocultação de cópia.',
+      passed,
+      expectedExplanation: `Esperava "${expected}" após limpeza forense; obteve "${clean}".`,
+      input: evaded,
+      output: clean,
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 24: Auditoria Forense de Manipulação Bidi, Zero-Width e Citações Anômalas
+  {
+    const start = Date.now();
+    const tamperedParagraph =
+      'A\u200B pesquisa\u200B indica\u202E que modelos preditivos operam com alta acuracia conforme (SOUZA, 2039, p. 99-12).';
+    const forensic = analyzeForensicIntegrity(tamperedParagraph, [
+      { paragraphNumber: 1, text: tamperedParagraph, isExcludedSection: false },
+    ]);
+    const passed =
+      forensic.status === 'manipulacao_detectada' &&
+      forensic.zeroWidthCount >= 2 &&
+      forensic.bidiOverrideCount >= 1 &&
+      forensic.anomalousCitationCount >= 2 &&
+      forensic.integrityScore < 80;
+    tests.push({
+      id: 'sim-test-24',
+      name: 'Detecção Forense de Caracteres Ocultos, Bidi e Citações Anômalas',
+      category: 'forensic_audit',
+      description: 'Detecta zero-width, bidi overrides e citações com ano futuro/página invertida em análise determinística.',
+      passed,
+      expectedExplanation: 'Deve apontar manipulacao_detectada com contagens > 0 e integridade reduzida.',
+      input: tamperedParagraph,
+      output: forensic,
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 25: Detecção de Paráfrase por Inserção de Palavras via Skip-Grams (k=2)
+  {
+    const start = Date.now();
+    const srcDoc = prepareSourceDocument(
+      'Artigo Original SkipGram',
+      'modelos computacionais analisam documentos academicos digitais para identificar desvios estilisticos em bibliotecas universitarias',
+      'https://example.org/skipgram',
+      'scielo_pt'
+    );
+    const insertedParaphrase =
+      'Atualmente modelos altamente computacionais sempre analisam grandes documentos tipicamente academicos e bastante digitais apenas para identificar eventuais desvios muito estilisticos em modernas bibliotecas quase universitarias.';
+    const analysis = analyzeParagraphDeterministically('p-skip', 1, insertedParaphrase, [srcDoc]);
+    const passed =
+      analysis.containmentPercent === 0 &&
+      (analysis.skipGramPercent || 0) >= 45;
+    tests.push({
+      id: 'sim-test-25',
+      name: 'Detecção de Paráfrase por Inserção de Termos via Skip-Grams',
+      category: 'skipgram_paraphrase',
+      description: 'Identifica cópia disfarçada pela inserção de advérbios e adjetivos quando shingles contínuos k=5 são zerados.',
+      passed,
+      expectedExplanation: 'Contenção k=5 deve ser 0% e skipGramPercent >= 45%.',
+      input: insertedParaphrase,
+      output: {
+        containmentPercent: analysis.containmentPercent,
+        skipGramPercent: analysis.skipGramPercent,
+      },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 26: Detecção Cross-Lingual EN -> PT (Plágio Traduzido Sem Atribuição)
+  {
+    const start = Date.now();
+    const englishPaper = prepareSourceDocument(
+      'Large Language Models in Knowledge Management',
+      'Artificial intelligence and deep neural networks transform semantic information retrieval and knowledge management in digital university libraries with high accuracy.',
+      'https://pubmed.ncbi.nlm.nih.gov/999999/',
+      'pubmed'
+    );
+    const translatedPortuguese =
+      'A inteligencia artificial e as redes neurais profundas transformam a recuperacao semantica da informacao e a gestao do conhecimento em bibliotecas digitais universitarias com alta precisao.';
+    const analysis = analyzeParagraphDeterministically('p-xling', 1, translatedPortuguese, [englishPaper]);
+    const passed =
+      analysis.containmentPercent === 0 &&
+      (analysis.crossLingualPercent || 0) >= 60 &&
+      analysis.matchedSources.some((s) => s.sourceType === 'pubmed');
+    tests.push({
+      id: 'sim-test-26',
+      name: 'Detecção Cross-Lingual (Tradução Inglês → Português sem Citação)',
+      category: 'cross_lingual',
+      description: 'Detecta correspondência conceitual e de cognatos entre parágrafo em português e artigo científico original em inglês.',
+      passed,
+      expectedExplanation: 'crossLingualPercent >= 60% vinculando ao artigo em inglês (pubmed).',
+      input: translatedPortuguese,
+      output: {
+        crossLingualPercent: analysis.crossLingualPercent,
+        matchedSources: analysis.matchedSources.map((m) => m.title),
+      },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 27: Parser PubMed XML (efetch) e Extração Multi-Seção (5 Consultas)
+  {
+    const start = Date.now();
+    const sampleXml = `<?xml version="1.0"?>
+    <PubmedArticleSet>
+      <PubmedArticle>
+        <MedlineCitation>
+          <PMID Version="1">38491022</PMID>
+          <Article>
+            <ArticleTitle>Semantic Graph Indexing in Academic Integrity Systems</ArticleTitle>
+            <Abstract><AbstractText>Distributed graph retrieval improves citation audit performance.</AbstractText></Abstract>
+            <AuthorList><Author><LastName>Silva</LastName><ForeName>Maria</ForeName></Author></AuthorList>
+          </Article>
+        </MedlineCitation>
+        <PubmedData>
+          <ArticleIdList><ArticleId IdType="doi">10.1000/pubmed.test</ArticleId></ArticleIdList>
+          <History><PubMedPubDate PubStatus="pubmed"><Year>2025</Year></PubMedPubDate></History>
+        </PubmedData>
+      </PubmedArticle>
+    </PubmedArticleSet>`;
+    const parsedPubmed = parsePubmedXmlArticles(sampleXml);
+    const multiQueries = extractSearchQueriesFromDocument(
+      'Auditoria Semântica em Bibliotecas Universitárias',
+      [
+        { text: 'Introducao algoritmos semanticos bibliotecas digitais integridade academica' },
+        { text: 'Revisao literaria modelos neurais recuperacao textual fontes cientificas' },
+        { text: 'Metodologia experimental corpus universitarios validacao estatistica resultados' },
+        { text: 'Conclusao impacto governanca educacional transparencia bibliografica futura' },
+      ],
+      5
+    );
+    const passed =
+      parsedPubmed.length === 1 &&
+      parsedPubmed[0].sourceType === 'pubmed' &&
+      parsedPubmed[0].doi === '10.1000/pubmed.test' &&
+      parsedPubmed[0].authors?.[0] === 'Maria Silva' &&
+      multiQueries.length >= 4;
+    tests.push({
+      id: 'sim-test-27',
+      name: 'Parser PubMed XML (efetch) & Consultas Multi-Seção (Até 5 Blocos)',
+      category: 'sources_and_queries',
+      description: 'Extrai metadados completos de artigos PubMed (PMID, DOI, resumo) e gera consultas distribuídas pelo TCC.',
+      passed,
+      expectedExplanation: 'Deve parsear 1 artigo PubMed completo e gerar >= 4 consultas de busca.',
+      input: { xmlBytes: sampleXml.length, paragraphsCount: 4 },
+      output: { pubmedParsed: parsedPubmed[0], queriesCount: multiQueries.length },
       durationMs: Date.now() - start,
     });
   }

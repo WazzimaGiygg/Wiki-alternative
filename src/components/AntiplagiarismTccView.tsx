@@ -239,6 +239,74 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
       : buildRankedSourcesFromParagraphs(effectiveReport.paragraphs);
   }, [effectiveReport, excludedSourceKeys]);
 
+  const formatSourceAsAbntNbr10520 = (src: { authors?: string[]; title: string; publishedYear?: number }) => {
+    const year = src.publishedYear || new Date().getFullYear();
+    if (Array.isArray(src.authors) && src.authors.length > 0) {
+      const formatted = src.authors.slice(0, 3).map((a) => {
+        const parts = a.trim().split(/[\s,]+/).filter(Boolean);
+        const last = parts.length > 0 ? parts[parts.length - 1] : a;
+        return last.toUpperCase();
+      });
+      const suffix = src.authors.length > 3 ? ' et al.' : '';
+      return `(${formatted.join('; ')}${suffix}, ${year})`;
+    }
+    const titleWords = (src.title || 'FONTE')
+      .replace(/[^A-Za-zÀ-ÿ0-9\s]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter((w) => w.length > 2)
+      .slice(0, 2);
+    const label = titleWords.length > 0 ? titleWords.join(' ').toUpperCase() : 'AUTOR';
+    return `(${label}..., ${year})`;
+  };
+
+  const comparatorData = useMemo(() => {
+    if (!effectiveReport || !selectedSourceKey) return null;
+    const source = rankedSources.find((s) => s.sourceKey === selectedSourceKey);
+    if (!source) return null;
+
+    const matchedItems: Array<{
+      paragraphId: string;
+      paragraphNumber: number;
+      pageNumber?: number;
+      sentenceNumber: number;
+      sentenceText: string;
+      similarityPercent: number;
+      shingle3Percent?: number;
+      lexicalOverlapPercent?: number;
+      skipGramPercent?: number;
+      crossLingualPercent?: number;
+      matchedExcerpt?: string;
+    }> = [];
+
+    for (const p of effectiveReport.paragraphs) {
+      if (Array.isArray(p.sentences) && p.sentences.length > 0) {
+        for (const s of p.sentences) {
+          if (s.matchedSourceKey === selectedSourceKey && (s.status === 'high' || s.status === 'moderate')) {
+            matchedItems.push({
+              paragraphId: p.id,
+              paragraphNumber: p.paragraphNumber,
+              pageNumber: p.pageNumber,
+              sentenceNumber: s.sentenceNumber,
+              sentenceText: s.text,
+              similarityPercent: s.similarityPercent,
+              shingle3Percent: s.shingle3Percent,
+              lexicalOverlapPercent: s.lexicalOverlapPercent,
+              skipGramPercent: s.skipGramPercent,
+              crossLingualPercent: s.crossLingualPercent,
+              matchedExcerpt: s.matchedExcerpt,
+            });
+          }
+        }
+      }
+    }
+
+    return {
+      source,
+      matchedItems,
+    };
+  }, [effectiveReport, rankedSources, selectedSourceKey]);
+
   const plagiusSummary = useMemo(() => {
     if (!effectiveReport) {
       return {
@@ -827,6 +895,11 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
         `- **Similaridade Global:** ${activeRep.overallSimilarityScore !== null && activeRep.overallSimilarityScore !== undefined ? `${activeRep.overallSimilarityScore}%` : 'Não verificado'}`,
         `- **Originalidade:** ${activeRep.originalityScore !== null && activeRep.originalityScore !== undefined ? `${activeRep.originalityScore}%` : 'Não verificado'}`,
         `- **Risco:** ${activeRep.riskLevel.toUpperCase()}`,
+        ...(activeRep.forensicIntegrity
+          ? [
+              `- **Escudo Forense (Integridade):** ${activeRep.forensicIntegrity.integrityScore}/100 (${activeRep.forensicIntegrity.status}) — ${activeRep.forensicIntegrity.summary}`,
+            ]
+          : []),
         '',
         '## Fontes Encontradas (Ranking)',
         ...rankedSources.map(
@@ -842,7 +915,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
           (p) =>
             `### Parágrafo § ${p.paragraphNumber}${p.pageNumber ? ` (Pág. ${p.pageNumber})` : ''} [${p.status}]\n` +
             `- **Descrição:** ${p.description}\n` +
-            `- **Contenção k=5:** ${p.containmentPercent ?? 'N/D'}% | **Radicais:** ${p.lexicalOverlapPercent ?? 0}%\n` +
+            `- **Contenção k=5:** ${p.containmentPercent ?? 'N/D'}% | **Radicais:** ${p.lexicalOverlapPercent ?? 0}%${typeof p.skipGramPercent === 'number' && p.skipGramPercent > 0 ? ` | **Skip-Gram:** ${p.skipGramPercent}%` : ''}${typeof p.crossLingualPercent === 'number' && p.crossLingualPercent > 0 ? ` | **EN↔PT:** ${p.crossLingualPercent}%` : ''}\n` +
             `- **Norma:** ${p.abntRule}\n` +
             `- **Apontamento Orientador:** ${p.advisorNote}\n`
         ),
@@ -903,7 +976,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     const htmlRows = activeRep.paragraphs
       .map(
         (p) =>
-          `<div class="card"><h3>§ ${p.paragraphNumber}${p.pageNumber ? ` (Pág. ${p.pageNumber})` : ''} — ${escapeHtml(p.status)} (Contenção: ${p.containmentPercent ?? 'N/D'}% | Radicais: ${p.lexicalOverlapPercent ?? 0}%)</h3>` +
+          `<div class="card"><h3>§ ${p.paragraphNumber}${p.pageNumber ? ` (Pág. ${p.pageNumber})` : ''} — ${escapeHtml(p.status)} (Contenção: ${p.containmentPercent ?? 'N/D'}% | Radicais: ${p.lexicalOverlapPercent ?? 0}%${typeof p.skipGramPercent === 'number' && p.skipGramPercent > 0 ? ` | Skip-Gram: ${p.skipGramPercent}%` : ''}${typeof p.crossLingualPercent === 'number' && p.crossLingualPercent > 0 ? ` | EN↔PT: ${p.crossLingualPercent}%` : ''})</h3>` +
           `<p><strong>Texto:</strong> ${escapeHtml(p.excerpt)}</p>` +
           `<p><strong>Diagnóstico:</strong> ${escapeHtml(p.description)}</p>` +
           `<p><strong>Orientação:</strong> ${escapeHtml(p.advisorNote)} (${escapeHtml(p.abntRule)})</p>` +
@@ -911,7 +984,11 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
       )
       .join('');
 
-    const htmlDoc = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>${escapeHtml(activeRep.tccTitle)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:960px;margin:32px auto;padding:0 16px;color:#0f172a;line-height:1.6}h1,h2{color:#1e3a8a}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:left}th{background:#f1f5f9}.num{font-family:monospace;text-align:right;font-weight:700}.card{border:1px solid #cbd5e1;border-radius:10px;padding:14px;margin:12px 0;background:#f8fafc}.page-break{text-align:center;font-family:monospace;font-size:12px;color:#64748b;margin:18px 0 8px;border-bottom:1px dashed #cbd5e1;line-height:0.1em}.page-break span{background:#fff;padding:0 10px}.pdf-para{margin:8px 0;font-size:14px}.pnum{font-family:monospace;font-size:11px;color:#64748b;margin-right:6px}mark.high{background:#ffe4e6;color:#881337;padding:1px 3px;border-bottom:2px solid #e11d48}mark.mod{background:#fef3c7;color:#78350f;padding:1px 3px;border-bottom:1px solid #d97706}mark.abnt{background:#d1fae5;color:#065f46;padding:1px 3px;border-bottom:1px solid #10b981}</style></head><body><h1>Parecer de Integridade Acadêmica &amp; Verificação PDF (Estilo Plagius)</h1><p><strong>Título:</strong> ${escapeHtml(activeRep.tccTitle)}<br><strong>Orientando(a):</strong> ${escapeHtml(activeRep.studentName || '')}<br><strong>Orientador(a):</strong> ${escapeHtml(activeRep.advisorName || '')}<br><strong>Termômetro de Suspeita:</strong> ${escapeHtml(suspicionBanner)} | <strong>Originalidade:</strong> ${activeRep.originalityScore ?? 'N/D'}%${activeRep.pdfPagesCount ? ` | <strong>Páginas PDF:</strong> ${activeRep.pdfPagesCount}` : ''}</p><h2>Síntese</h2><p>${escapeHtml(activeRep.executiveSummary)}</p>${rankedTableRows ? `<h2>Fontes Encontradas (Ranking)</h2><table><thead><tr><th>#</th><th>Fonte</th><th>Domínio</th><th class="num">% Doc</th><th class="num">Máx</th><th class="num">Frases</th></tr></thead><tbody>${rankedTableRows}</tbody></table>` : ''}<h2>Documento Reconstruído com Realce Frase a Frase</h2>${continuousPdfHtml}<h2>Auditoria Detalhada por Parágrafo &amp; Sugestões ABNT</h2>${htmlRows}</body></html>`;
+    const forensicHtmlBlock = activeRep.forensicIntegrity
+      ? `<h2>Escudo Forense (Integridade: ${activeRep.forensicIntegrity.integrityScore}/100)</h2><p>${escapeHtml(activeRep.forensicIntegrity.summary)} | Zero-Width: ${activeRep.forensicIntegrity.zeroWidthCount} | Homóglifos: ${activeRep.forensicIntegrity.homoglyphCount} | Bidi: ${activeRep.forensicIntegrity.bidiOverrideCount} | Datas/Páginas Anômalas: ${activeRep.forensicIntegrity.anomalousCitationCount}</p>`
+      : '';
+
+    const htmlDoc = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>${escapeHtml(activeRep.tccTitle)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:960px;margin:32px auto;padding:0 16px;color:#0f172a;line-height:1.6}h1,h2{color:#1e3a8a}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:left}th{background:#f1f5f9}.num{font-family:monospace;text-align:right;font-weight:700}.card{border:1px solid #cbd5e1;border-radius:10px;padding:14px;margin:12px 0;background:#f8fafc}.page-break{text-align:center;font-family:monospace;font-size:12px;color:#64748b;margin:18px 0 8px;border-bottom:1px dashed #cbd5e1;line-height:0.1em}.page-break span{background:#fff;padding:0 10px}.pdf-para{margin:8px 0;font-size:14px}.pnum{font-family:monospace;font-size:11px;color:#64748b;margin-right:6px}mark.high{background:#ffe4e6;color:#881337;padding:1px 3px;border-bottom:2px solid #e11d48}mark.mod{background:#fef3c7;color:#78350f;padding:1px 3px;border-bottom:1px solid #d97706}mark.abnt{background:#d1fae5;color:#065f46;padding:1px 3px;border-bottom:1px solid #10b981}</style></head><body><h1>Parecer de Integridade Acadêmica &amp; Verificação PDF (Estilo Plagius)</h1><p><strong>Título:</strong> ${escapeHtml(activeRep.tccTitle)}<br><strong>Orientando(a):</strong> ${escapeHtml(activeRep.studentName || '')}<br><strong>Orientador(a):</strong> ${escapeHtml(activeRep.advisorName || '')}<br><strong>Termômetro de Suspeita:</strong> ${escapeHtml(suspicionBanner)} | <strong>Originalidade:</strong> ${activeRep.originalityScore ?? 'N/D'}%${activeRep.pdfPagesCount ? ` | <strong>Páginas PDF:</strong> ${activeRep.pdfPagesCount}` : ''}</p><h2>Síntese</h2><p>${escapeHtml(activeRep.executiveSummary)}</p>${forensicHtmlBlock}${rankedTableRows ? `<h2>Fontes Encontradas (Ranking)</h2><table><thead><tr><th>#</th><th>Fonte</th><th>Domínio</th><th class="num">% Doc</th><th class="num">Máx</th><th class="num">Frases</th></tr></thead><tbody>${rankedTableRows}</tbody></table>` : ''}<h2>Documento Reconstruído com Realce Frase a Frase</h2>${continuousPdfHtml}<h2>Auditoria Detalhada por Parágrafo &amp; Sugestões ABNT</h2>${htmlRows}</body></html>`;
 
     const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -2098,7 +2175,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
         <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
           <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
             <Info size={14} className="text-blue-500 shrink-0" />
-            <span>Motor Determinístico Shingles (k=5) + Fontes Reais + Assistência ABNT</span>
+            <span>Motor Determinístico (k=5, Skip-Gram, EN↔PT) + Escudo Forense + ABNT</span>
           </div>
 
           <button
@@ -2916,7 +2993,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleExportReport('html')}
-                        className="flex-1 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold text-xs hover:opacity-90 transition flex items-center justify-center gap-1.5 cursor-pointer"
+                        className="flex-1 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold text-xs hover:opacity-90 transition flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <FileDown size={13} />
                         <span>Exportar Relatório HTML</span>
@@ -2925,6 +3002,196 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Comparador Interativo Lado a Lado (TCC Submetido ↔ Fonte Identificada) */}
+              {comparatorData && (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/70 overflow-hidden">
+                  <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                        <span className="font-bold text-blue-700 dark:text-blue-300 uppercase">Comparador Lado a Lado</span>
+                        <span>·</span>
+                        <span>{comparatorData.source.domain}</span>
+                        {comparatorData.source.publishedYear && (
+                          <>
+                            <span>·</span>
+                            <span className="tabular-nums">{comparatorData.source.publishedYear}</span>
+                          </>
+                        )}
+                        {comparatorData.source.doi && (
+                          <>
+                            <span>·</span>
+                            <span className="truncate max-w-[220px]">DOI: {comparatorData.source.doi}</span>
+                          </>
+                        )}
+                        <span>·</span>
+                        <span className="font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                          {comparatorData.source.documentSharePercent}% do doc (máx. {comparatorData.source.maxContainmentPercent}%)
+                        </span>
+                      </div>
+                      <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                        {comparatorData.source.title}
+                      </h4>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopySuggestion(
+                            `comp-10520-${comparatorData.source.sourceKey}`,
+                            formatSourceAsAbntNbr10520(comparatorData.source)
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+                        title="Copiar chamada de citação ABNT NBR 10520"
+                      >
+                        {copiedId === `comp-10520-${comparatorData.source.sourceKey}`
+                          ? 'NBR 10520 ✓'
+                          : 'Copiar NBR 10520'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopySuggestion(
+                            `comp-6023-${comparatorData.source.sourceKey}`,
+                            formatSourceAsAbntNbr6023({
+                              title: comparatorData.source.title,
+                              url: comparatorData.source.url,
+                              domain: comparatorData.source.domain,
+                              doi: comparatorData.source.doi,
+                              publishedYear: comparatorData.source.publishedYear,
+                              authors: comparatorData.source.authors,
+                            })
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {copiedId === `comp-6023-${comparatorData.source.sourceKey}` ? 'NBR 6023 ✓' : 'NBR 6023'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopySuggestion(
+                            `comp-bib-${comparatorData.source.sourceKey}`,
+                            formatSourceAsBibtex({
+                              title: comparatorData.source.title,
+                              url: comparatorData.source.url,
+                              domain: comparatorData.source.domain,
+                              doi: comparatorData.source.doi,
+                              publishedYear: comparatorData.source.publishedYear,
+                              authors: comparatorData.source.authors,
+                            })
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {copiedId === `comp-bib-${comparatorData.source.sourceKey}` ? 'BibTeX ✓' : 'BibTeX'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const key = comparatorData.source.sourceKey;
+                          setExcludedSourceKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+                          setSelectedSourceKey(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-100 text-[11px] font-semibold text-amber-800 dark:text-amber-200 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Ignorar Fonte
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSourceKey(null)}
+                        className="p-1 rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                        title="Fechar comparador"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {comparatorData.matchedItems.length === 0 ? (
+                    <div className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                      Nenhuma sentença individual pendente associada exclusivamente a esta fonte. Verifique a aba de parágrafos detalhados.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                      {comparatorData.matchedItems.slice(0, 8).map((item, cIdx) => (
+                        <div
+                          key={`${item.paragraphId}-${item.sentenceNumber}-${cIdx}`}
+                          className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200 dark:divide-slate-800"
+                        >
+                          <div className="p-4 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                              <span className="font-bold text-slate-800 dark:text-slate-200">
+                                Trecho do TCC · §{item.paragraphNumber}
+                                {item.pageNumber ? ` · Pág. ${item.pageNumber}` : ''} · Sentença {item.sentenceNumber}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveTab('paragraphs');
+                                  setParagraphFilter('all');
+                                  setExpandedParagraphs((prev) => ({ ...prev, [item.paragraphId]: true }));
+                                }}
+                                className="text-blue-600 dark:text-blue-400 hover:underline font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                Abrir §{item.paragraphNumber} →
+                              </button>
+                            </div>
+                            <p className="text-xs leading-relaxed text-slate-800 dark:text-slate-200 bg-rose-50/40 dark:bg-rose-950/20 p-3 rounded-xl border border-rose-200/70 dark:border-rose-900/40">
+                              {item.sentenceText}
+                            </p>
+                          </div>
+
+                          <div className="p-4 space-y-2 bg-slate-50/40 dark:bg-slate-900/30">
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              <span className="font-bold text-rose-600 dark:text-rose-400">
+                                k=5: {item.similarityPercent}%
+                              </span>
+                              {typeof item.shingle3Percent === 'number' && item.shingle3Percent > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span>k=3: {item.shingle3Percent}%</span>
+                                </>
+                              )}
+                              {typeof item.skipGramPercent === 'number' && item.skipGramPercent > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-amber-700 dark:text-amber-300">
+                                    Skip-Gram: {item.skipGramPercent}%
+                                  </span>
+                                </>
+                              )}
+                              {typeof item.crossLingualPercent === 'number' && item.crossLingualPercent > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-indigo-700 dark:text-indigo-300">
+                                    EN↔PT: {item.crossLingualPercent}%
+                                  </span>
+                                </>
+                              )}
+                              {typeof item.lexicalOverlapPercent === 'number' && item.lexicalOverlapPercent > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span>Radicais: {item.lexicalOverlapPercent}%</span>
+                                </>
+                              )}
+                            </div>
+                            <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300 italic bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
+                              "{item.matchedExcerpt || comparatorData.source.sampleExcerpts[cIdx] || comparatorData.source.sampleExcerpts[0] || 'Coincidência estrutural de paráfrase/radicais ou tradução interlingual frente ao conteúdo indexado desta fonte.'}"
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -3181,6 +3448,92 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                       <strong className="text-lg text-indigo-600 dark:text-indigo-400">{effectiveReport.referenceComparisonSummary.avgContainmentPercent}%</strong>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {/* Escudo Forense & Integridade Documental Anti-Evasão */}
+              {effectiveReport.forensicIntegrity && (
+                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <ShieldCheck size={15} className="text-blue-600 dark:text-blue-400" />
+                      <span>Escudo Forense & Integridade Anti-Evasão</span>
+                    </h3>
+                    <div className="flex items-center gap-2 font-mono tabular-nums text-xs">
+                      <strong className="text-slate-900 dark:text-white">
+                        {effectiveReport.forensicIntegrity.integrityScore}/100
+                      </strong>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span
+                        className={`font-bold ${
+                          effectiveReport.forensicIntegrity.status === 'limpo'
+                            ? 'text-emerald-700 dark:text-emerald-300'
+                            : effectiveReport.forensicIntegrity.status === 'suspeita_evasao'
+                            ? 'text-amber-700 dark:text-amber-300'
+                            : 'text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {effectiveReport.forensicIntegrity.status === 'limpo'
+                          ? 'Integridade Limpa'
+                          : effectiveReport.forensicIntegrity.status === 'suspeita_evasao'
+                          ? 'Suspeita de Evasão'
+                          : 'Manipulação Detectada'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums text-xs">
+                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                      <span className="text-[10px] text-slate-400 block">Caracteres Zero-Width</span>
+                      <strong className="text-lg text-slate-900 dark:text-white">
+                        {effectiveReport.forensicIntegrity.zeroWidthCount}
+                      </strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                      <span className="text-[10px] text-slate-400 block">Homóglifos (Cirílico/Grego)</span>
+                      <strong className="text-lg text-slate-900 dark:text-white">
+                        {effectiveReport.forensicIntegrity.homoglyphCount}
+                      </strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                      <span className="text-[10px] text-slate-400 block">Overrides Bidi / Ocultos</span>
+                      <strong className="text-lg text-slate-900 dark:text-white">
+                        {effectiveReport.forensicIntegrity.bidiOverrideCount}
+                      </strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                      <span className="text-[10px] text-slate-400 block">Datas / Páginas Anômalas</span>
+                      <strong className="text-lg text-slate-900 dark:text-white">
+                        {effectiveReport.forensicIntegrity.anomalousCitationCount}
+                      </strong>
+                    </div>
+                  </div>
+
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {effectiveReport.forensicIntegrity.summary}
+                  </p>
+
+                  {effectiveReport.forensicIntegrity.affectedParagraphs.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {effectiveReport.forensicIntegrity.affectedParagraphs.map((ap, fIdx) => (
+                        <button
+                          key={`${ap.paragraphNumber}-${fIdx}`}
+                          type="button"
+                          onClick={() => {
+                            const matchPara = effectiveReport.paragraphs.find((p) => p.paragraphNumber === ap.paragraphNumber);
+                            setActiveTab('paragraphs');
+                            setParagraphFilter('all');
+                            if (matchPara) {
+                              setExpandedParagraphs((prev) => ({ ...prev, [matchPara.id]: true }));
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/60 text-[11px] font-mono text-rose-800 dark:text-rose-200 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                        >
+                          §{ap.paragraphNumber}: {ap.reasons.join(' · ')}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -3474,6 +3827,22 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                               Radicais: {p.lexicalOverlapPercent}%
                             </span>
                           )}
+                          {typeof p.skipGramPercent === 'number' && p.skipGramPercent > 0 && (
+                            <span
+                              className="text-[11px] font-mono tabular-nums font-semibold text-amber-700 dark:text-amber-300"
+                              title="Similaridade estrutural Skip-Gram (detecta palavras intercaladas em paráfrase)"
+                            >
+                              Skip-Gram: {p.skipGramPercent}%
+                            </span>
+                          )}
+                          {typeof p.crossLingualPercent === 'number' && p.crossLingualPercent > 0 && (
+                            <span
+                              className="text-[11px] font-mono tabular-nums font-semibold text-indigo-700 dark:text-indigo-300"
+                              title="Correspondência semântica interlingual EN↔PT"
+                            >
+                              EN↔PT: {p.crossLingualPercent}%
+                            </span>
+                          )}
                           {p.containmentPercent !== null && p.containmentPercent !== undefined ? (
                             <span className="text-xs font-mono tabular-nums font-bold text-amber-600 dark:text-amber-400" title="Contenção real de shingles (k=5)">
                               Contenção: {p.containmentPercent}%
@@ -3524,9 +3893,15 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                               <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                                 Texto do Parágrafo Submetido (Realce Inline):
                               </span>
-                              <div className="flex items-center gap-2 text-[10px] font-mono text-slate-500">
+                              <div className="flex items-center gap-2 text-[10px] font-mono tabular-nums text-slate-500">
                                 {typeof p.shingle3Percent === 'number' && p.shingle3Percent > 0 && (
                                   <span>Shingles k=3: {p.shingle3Percent}%</span>
+                                )}
+                                {typeof p.skipGramPercent === 'number' && p.skipGramPercent > 0 && (
+                                  <span className="text-amber-600 dark:text-amber-400">Skip-Gram: {p.skipGramPercent}%</span>
+                                )}
+                                {typeof p.crossLingualPercent === 'number' && p.crossLingualPercent > 0 && (
+                                  <span className="text-indigo-600 dark:text-indigo-400">EN↔PT: {p.crossLingualPercent}%</span>
                                 )}
                                 {p.citationType && p.citationType !== 'none' && (
                                   <span className="text-emerald-600 dark:text-emerald-400">
@@ -4072,7 +4447,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                 ) : (
                   <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1.5 leading-relaxed">
                     <p>
-                      Cruzamento determinístico multi-tópico executado contra <strong>Wikipédia PT/EN, Acervo Wiki Firestore, Crossref, OpenAlex, Semantic Scholar, arXiv e Google Search Grounding (Gemini 4)</strong>.
+                      Cruzamento determinístico multi-tópico em duas passagens executado contra <strong>Wikipédia PT/EN, Acervo Wiki Firestore, Crossref, OpenAlex, SciELO PT, DOAJ, PubMed, Semantic Scholar, arXiv e Google Search Grounding</strong>.
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       As correspondências e fontes abaixo refletem os documentos comparados durante a análise dos blocos de texto do trabalho.

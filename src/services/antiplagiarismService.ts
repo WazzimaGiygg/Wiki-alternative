@@ -35,6 +35,9 @@ import {
   fetchCrossrefSources,
   fetchOpenAlexSources,
   fetchDoajSources,
+  fetchScieloPtSources,
+  fetchPubmedSources,
+  analyzeForensicIntegrity,
   extractSourceDomainLabel,
   SourceQueryResult,
   PreparedSourceDocument,
@@ -45,6 +48,7 @@ import {
   OperationType,
   handleFirestoreError,
 } from './firebase';
+import { ensureFirebaseAuth } from './storageService';
 import {
   doc,
   setDoc,
@@ -876,6 +880,8 @@ export class AntiplagiarismService {
               similarityPercent: s.similarityPercent,
               shingle3Percent: s.shingle3Percent,
               lexicalOverlapPercent: s.lexicalOverlapPercent,
+              skipGramPercent: s.skipGramPercent || undefined,
+              crossLingualPercent: s.crossLingualPercent || undefined,
               status: s.status,
               matchedSourceKey: s.matchedSourceKey,
               matchedSourceTitle: this.truncateStr(s.matchedSourceTitle, 140),
@@ -953,6 +959,8 @@ export class AntiplagiarismService {
       jaccardPercent: p.jaccardPercent ?? undefined,
       lexicalOverlapPercent: p.lexicalOverlapPercent ?? undefined,
       shingle3Percent: p.shingle3Percent ?? undefined,
+      skipGramPercent: p.skipGramPercent ?? undefined,
+      crossLingualPercent: p.crossLingualPercent ?? undefined,
       selfDuplicationMatch: p.selfDuplicationMatch || undefined,
       citationType: p.citationType,
       isLegitimateCitation: p.isLegitimateCitation || undefined,
@@ -1132,6 +1140,7 @@ export class AntiplagiarismService {
     return this.stripUndefinedObj({
       id: reportId,
       userUid: currentUid,
+      profileUid: meta?.userUid && meta.userUid !== currentUid ? meta.userUid : undefined,
       userEmail: meta?.userEmail || authEmail || report.userEmail || '',
       advisorEmail: meta?.advisorEmail || report.advisorEmail || '',
       advisorUid: meta?.advisorUid || report.advisorUid || '',
@@ -1153,6 +1162,15 @@ export class AntiplagiarismService {
       abntCrossReferenceAudit: compactAbntAudit,
       abntCaseConsistency: report.abntCaseConsistency || null,
       stylometry: report.stylometry || null,
+      forensicIntegrity: report.forensicIntegrity
+        ? this.stripUndefinedObj({
+            ...report.forensicIntegrity,
+            affectedParagraphs: (report.forensicIntegrity.affectedParagraphs || []).slice(
+              0,
+              aggressiveTrim ? 10 : 25
+            ),
+          })
+        : null,
       referenceComparisonSummary: report.referenceComparisonSummary || null,
       ignoredDomains: (report.ignoredDomains || []).slice(0, 50),
       selfDuplicationPairs: (report.selfDuplicationPairs || []).slice(0, aggressiveTrim ? 30 : 100),
@@ -1193,7 +1211,11 @@ export class AntiplagiarismService {
       throw new Error('Banco de dados Firestore não inicializado.');
     }
     const auth = getAuthSafe();
-    const currentUid = meta?.userUid || auth?.currentUser?.uid || report.userUid;
+    let firebaseAuthUid = auth?.currentUser?.uid || null;
+    if (!firebaseAuthUid) {
+      firebaseAuthUid = await ensureFirebaseAuth();
+    }
+    const currentUid = firebaseAuthUid || meta?.userUid || report.userUid;
     if (!currentUid) {
       throw new Error('Usuário não autenticado. Faça login para salvar o relatório no Firestore.');
     }
@@ -1280,7 +1302,11 @@ export class AntiplagiarismService {
 
     try {
       await setDoc(reportRef, parentDoc, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `antiplagiarism_reports/${reportId}`);
+    }
 
+    try {
       const chunksCol = collection(db, 'antiplagiarism_reports', reportId, 'paragraph_chunks');
       const existingSnap = await getDocs(chunksCol).catch(() => null);
 
@@ -1305,7 +1331,11 @@ export class AntiplagiarismService {
         }
       }
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `antiplagiarism_reports/${reportId}`);
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `antiplagiarism_reports/${reportId}/paragraph_chunks`
+      );
     }
 
     return reportId;
@@ -1374,9 +1404,9 @@ export class AntiplagiarismService {
     try {
       const parentSnap = await getDoc(reportRef);
       const ownerUid =
-        meta?.userUid ||
         (parentSnap.exists() ? (parentSnap.data() as any)?.userUid : undefined) ||
         getAuthSafe()?.currentUser?.uid ||
+        meta?.userUid ||
         '';
       const chunks = this.buildParagraphChunksForFirestore(paragraphs, ownerUid, updatedAt);
       const chunksCol = collection(db, 'antiplagiarism_reports', reportId, 'paragraph_chunks');
@@ -1424,14 +1454,25 @@ export class AntiplagiarismService {
     if (!db || !userUid) return [];
 
     try {
+      const auth = getAuthSafe();
+      let authUid = auth?.currentUser?.uid || null;
+      if (!authUid) {
+        authUid = await ensureFirebaseAuth();
+      }
+      const queryUid = authUid || userUid;
+      const verifiedEmail =
+        auth?.currentUser?.emailVerified && auth?.currentUser?.email
+          ? auth.currentUser.email.trim()
+          : '';
+
       const reportsCol = collection(db, 'antiplagiarism_reports');
       const queries = isAdmin
         ? [query(reportsCol, limit(50))]
         : [
-            query(reportsCol, where('userUid', '==', userUid), limit(50)),
-            query(reportsCol, where('advisorUid', '==', userUid), limit(50)),
-            ...(userEmail && userEmail.trim()
-              ? [query(reportsCol, where('advisorEmail', '==', userEmail.trim()), limit(50))]
+            query(reportsCol, where('userUid', '==', queryUid), limit(50)),
+            query(reportsCol, where('advisorUid', '==', queryUid), limit(50)),
+            ...(verifiedEmail
+              ? [query(reportsCol, where('advisorEmail', '==', verifiedEmail), limit(50))]
               : []),
           ];
 
@@ -1502,6 +1543,7 @@ export class AntiplagiarismService {
             abntCrossReferenceAudit: data.abntCrossReferenceAudit || undefined,
             abntCaseConsistency: data.abntCaseConsistency || undefined,
             stylometry: data.stylometry || undefined,
+            forensicIntegrity: data.forensicIntegrity || undefined,
             referenceComparisonSummary: data.referenceComparisonSummary || undefined,
             ignoredDomains: Array.isArray(data.ignoredDomains) ? data.ignoredDomains : [],
             selfDuplicationPairs: data.selfDuplicationPairs || [],
@@ -1626,8 +1668,8 @@ export class AntiplagiarismService {
       };
     });
 
-    const queries = extractSearchQueriesFromDocument(title, taggedParagraphs);
-    const activeQueries = queries.length > 0 ? queries.slice(0, 3) : [title];
+    const queries = extractSearchQueriesFromDocument(title, taggedParagraphs, 5);
+    const activeQueries = queries.length > 0 ? queries.slice(0, 5) : [title];
 
     const dedup = (items: SourceQueryResult[]): SourceQueryResult[] => {
       const seen = new Set<string>();
@@ -1655,12 +1697,14 @@ export class AntiplagiarismService {
       };
     };
 
-    const [wikiPtRes, wikiEnRes, crossrefRes, openalexRes, doajRes] = await Promise.all([
+    const [wikiPtRes, wikiEnRes, crossrefRes, openalexRes, scieloPtRes, doajRes, pubmedRes] = await Promise.all([
       runMulti((q) => fetchWikipediaPtSources(q, 3)),
       runMulti((q) => fetchWikipediaEnSources(q, 3)),
       runMulti((q) => fetchCrossrefSources(q, 3)),
       runMulti((q) => fetchOpenAlexSources(q, 3)),
+      runMulti((q) => fetchScieloPtSources(q, 3)),
       runMulti((q) => fetchDoajSources(q, 3)),
+      runMulti((q) => fetchPubmedSources(q, 2)),
     ]);
 
     const sourceStatusList: SourceStatusReport[] = [
@@ -1697,12 +1741,28 @@ export class AntiplagiarismService {
         latencyMs: openalexRes.latencyMs,
       },
       {
+        source: 'scielo_pt',
+        displayName: 'SciELO / Periódicos Lusófonos (OpenAlex PT)',
+        status: scieloPtRes.error ? 'failed' : scieloPtRes.sources.length > 0 ? 'success' : 'no_matches',
+        itemsCount: scieloPtRes.sources.length,
+        error: scieloPtRes.error,
+        latencyMs: scieloPtRes.latencyMs,
+      },
+      {
         source: 'doaj',
         displayName: 'DOAJ (Periódicos Científicos de Acesso Aberto)',
         status: doajRes.error ? 'failed' : doajRes.sources.length > 0 ? 'success' : 'no_matches',
         itemsCount: doajRes.sources.length,
         error: doajRes.error,
         latencyMs: doajRes.latencyMs,
+      },
+      {
+        source: 'pubmed',
+        displayName: 'PubMed / NCBI (Literatura Biomédica e Saúde)',
+        status: pubmedRes.error ? 'failed' : pubmedRes.sources.length > 0 ? 'success' : 'no_matches',
+        itemsCount: pubmedRes.sources.length,
+        error: pubmedRes.error,
+        latencyMs: pubmedRes.latencyMs,
       },
     ];
 
@@ -1724,7 +1784,9 @@ export class AntiplagiarismService {
       ...wikiEnRes.sources,
       ...crossrefRes.sources,
       ...openalexRes.sources,
+      ...scieloPtRes.sources,
       ...doajRes.sources,
+      ...pubmedRes.sources,
     ];
 
     if (customRefs.length > 0) {
@@ -1750,6 +1812,8 @@ export class AntiplagiarismService {
       return this.runLocalHeuristicAnalysis(params);
     }
 
+    const forensicIntegrity = analyzeForensicIntegrity(text, taggedParagraphs);
+
     const preparedSources: PreparedSourceDocument[] = filteredSources.map((src) =>
       prepareSourceDocument(src.title, src.content, src.url, src.sourceType, 5, 4, {
         doi: src.doi,
@@ -1758,7 +1822,7 @@ export class AntiplagiarismService {
       })
     );
 
-    const deterministicAnalyses = taggedParagraphs.map((p) => {
+    let deterministicAnalyses = taggedParagraphs.map((p) => {
       if (p.isExcludedSection) {
         const words = tokenizeWords(normalizeText(p.text));
         return {
@@ -1772,6 +1836,8 @@ export class AntiplagiarismService {
           jaccardPercent: 0,
           lexicalOverlapPercent: 0,
           shingle3Percent: 0,
+          skipGramPercent: 0,
+          crossLingualPercent: 0,
           isLegitimateCitation: false,
           isExcludedSection: true,
           excludedSectionReason: p.excludedSectionReason,
@@ -1784,6 +1850,61 @@ export class AntiplagiarismService {
       }
       return analyzeParagraphDeterministically(p.id, p.paragraphNumber, p.text, preparedSources, 5, 4);
     });
+
+    // Pass 2 adaptativo: busca frases características dos top 3 parágrafos densos sem match e sem citação formal
+    const pass2Candidates = deterministicAnalyses
+      .filter(
+        (d) =>
+          !d.isExcludedSection &&
+          !d.isLegitimateCitation &&
+          d.containmentPercent < 10 &&
+          d.wordCount >= 32 &&
+          d.citationType === 'none'
+      )
+      .slice(0, 3);
+
+    if (pass2Candidates.length > 0) {
+      const pass2Queries = pass2Candidates
+        .map((c) => c.characteristicPhrases[0] || '')
+        .filter((q) => q.length >= 15)
+        .slice(0, 3);
+      if (pass2Queries.length > 0) {
+        const pass2Results = await Promise.all(
+          pass2Queries.flatMap((q) => [
+            fetchWikipediaPtSources(q, 2),
+            fetchCrossrefSources(q, 2),
+            fetchScieloPtSources(q, 2),
+          ])
+        );
+        const existingKeys = new Set(
+          filteredSources.map((s) => (s.url || s.title || '').trim().toLowerCase())
+        );
+        const extraPass2 = filterSourcesByIgnoredDomains(
+          dedup(pass2Results.flatMap((r) => r.sources)).filter((s) => {
+            const k = (s.url || s.title || '').trim().toLowerCase();
+            return k && !existingKeys.has(k);
+          }),
+          ignoredDomains
+        );
+        if (extraPass2.length > 0) {
+          filteredSources.push(...extraPass2);
+          const extraPrepared = extraPass2.map((src) =>
+            prepareSourceDocument(src.title, src.content, src.url, src.sourceType, 5, 4, {
+              doi: src.doi,
+              publishedYear: src.publishedYear,
+              authors: src.authors,
+            })
+          );
+          preparedSources.push(...extraPrepared);
+          deterministicAnalyses = deterministicAnalyses.map((d) => {
+            if (d.isExcludedSection || d.isLegitimateCitation || d.containmentPercent >= 15) {
+              return d;
+            }
+            return analyzeParagraphDeterministically(d.paragraphId, d.paragraphNumber, d.originalText, preparedSources, 5, 4);
+          });
+        }
+      }
+    }
 
     const pageMap = new Map<number, number>();
     taggedParagraphs.forEach((tp) => {
@@ -1835,6 +1956,8 @@ export class AntiplagiarismService {
       const selfDup = selfDupResult.byParagraphNumber.get(d.paragraphNumber) || null;
       const effectiveLex = enableParaphraseDetection ? d.lexicalOverlapPercent : 0;
       const effectiveShingle3 = enableParaphraseDetection ? d.shingle3Percent : 0;
+      const effectiveSkipGram = enableParaphraseDetection ? (d.skipGramPercent || 0) : 0;
+      const effectiveCrossLingual = enableParaphraseDetection ? (d.crossLingualPercent || 0) : 0;
       const shiftItem = shiftMap.get(d.paragraphNumber);
 
       let status: ParagraphStatus = 'regular';
@@ -1884,11 +2007,21 @@ export class AntiplagiarismService {
         suggestedCorrection = `${d.originalText} (AUTOR, ano).`;
         abntRule = 'ABNT NBR 10520 - Item 5.2';
         advisorAttentionCount++;
-      } else if (enableParaphraseDetection && !hasAnyCitation && (effectiveLex >= 48 || effectiveShingle3 >= 25)) {
+      } else if (
+        enableParaphraseDetection &&
+        !hasAnyCitation &&
+        (effectiveLex >= 48 || effectiveShingle3 >= 25 || effectiveSkipGram >= 42 || effectiveCrossLingual >= 55)
+      ) {
         status = 'atencao_orientador';
         issueType = 'possivel_parafrase_nao_atribuida';
-        description = `Indício de paráfrase em mosaico sem atribuição de fonte (radicais: ${effectiveLex}%, k=3: ${effectiveShingle3}%).`;
-        advisorNote = 'Avaliar se o trecho reescreve ideias de fonte consultada sem citar o autor.';
+        const signalList = [
+          `radicais: ${effectiveLex}%`,
+          `k=3: ${effectiveShingle3}%`,
+          ...(effectiveSkipGram >= 42 ? [`skip-gram: ${effectiveSkipGram}%`] : []),
+          ...(effectiveCrossLingual >= 55 ? [`tradução EN↔PT: ${effectiveCrossLingual}%`] : []),
+        ].join(', ');
+        description = `Indício de paráfrase em mosaico ou tradução sem atribuição de fonte (${signalList}).`;
+        advisorNote = 'Avaliar se o trecho reescreve ou traduz ideias de fonte consultada sem citar o autor.';
         suggestedCorrection = `Segundo Autor (ano), ${d.originalText.charAt(0).toLowerCase() + d.originalText.slice(1)}`;
         abntRule = 'ABNT NBR 10520 - Item 5.2';
         advisorAttentionCount++;
@@ -1918,6 +2051,8 @@ export class AntiplagiarismService {
         jaccardPercent: d.jaccardPercent,
         lexicalOverlapPercent: effectiveLex,
         shingle3Percent: effectiveShingle3,
+        skipGramPercent: effectiveSkipGram,
+        crossLingualPercent: effectiveCrossLingual,
         selfDuplicationMatch: selfDup,
         citationType: d.citationType,
         isLegitimateCitation: d.isLegitimateCitation,
@@ -2015,16 +2150,17 @@ export class AntiplagiarismService {
       abntIssuesCount,
       paragraphs: finalParagraphs,
       rankedSources,
-      executiveSummary: `Verificação gratuita estilo Plagius concluída diretamente no navegador (${finalParagraphs.length} parágrafos${pdfPagesCount ? `, ${pdfPagesCount} páginas PDF` : ''}, ${totalWords} palavras). Similaridade global ponderada (k=5): ${overallSimilarityScore}%, originalidade autoral de ${originalityScore}% e sobreposição por radicais de ${averageLexicalOverlapScore}%. Fontes públicas consultadas: Wikipédia PT/EN, Crossref, OpenAlex e DOAJ.`,
+      executiveSummary: `Verificação gratuita estilo Plagius concluída diretamente no navegador (${finalParagraphs.length} parágrafos${pdfPagesCount ? `, ${pdfPagesCount} páginas PDF` : ''}, ${totalWords} palavras). Similaridade global ponderada (k=5): ${overallSimilarityScore}%, originalidade autoral de ${originalityScore}% e sobreposição por radicais de ${averageLexicalOverlapScore}%. Fontes públicas consultadas: Wikipédia PT/EN, Crossref, OpenAlex, SciELO PT, DOAJ e PubMed.${forensicIntegrity.status !== 'limpo' ? ` Alerta forense: ${forensicIntegrity.summary}` : ''}`,
       generalRecommendations: [
         'Conferir paginação em todas as citações diretas curtas (ABNT NBR 10520).',
         'Formatar citações diretas longas (> 3 linhas) com recuo de 4 cm e sem aspas.',
+        ...(forensicIntegrity.status !== 'limpo' ? [forensicIntegrity.summary] : []),
         ...(abntCrossReferenceAudit && abntCrossReferenceAudit.missingInReferences.length > 0
           ? [`Incluir nas Referências (NBR 6023) ${abntCrossReferenceAudit.missingInReferences.length} obra(s) citada(s) no texto.`]
           : []),
       ],
       usedEngine: 'deterministic_shingles_sources',
-      engineLabel: 'Verificação Gratuita Plagius-Style (Cliente Web + 5 Bases Abertas)',
+      engineLabel: 'Verificação Gratuita Plagius-Style (Cliente Web + 7 Bases Abertas + Forense)',
       isFallback: false,
       webGroundingSourcesCount: groundingWebSources.length,
       groundingWebSources,
@@ -2032,6 +2168,7 @@ export class AntiplagiarismService {
       abntCrossReferenceAudit,
       abntCaseConsistency: stylometryAudit?.abntCaseConsistency,
       stylometry: stylometryAudit?.stylometry,
+      forensicIntegrity,
       referenceComparisonSummary,
       ignoredDomains,
       selfDuplicationPairs: selfDupResult.pairs,
@@ -2176,6 +2313,7 @@ export class AntiplagiarismService {
     const shiftMap = new Map(
       (stylometryAudit?.stylometry.stylisticShiftParagraphs || []).map((s) => [s.paragraphNumber, s])
     );
+    const forensicIntegrity = analyzeForensicIntegrity(text, tagged);
 
     const paragraphs: ParagraphAnalysisItem[] = [];
     const customRefAnalysesForScore: ReturnType<typeof analyzeParagraphDeterministically>[] = [];
@@ -2357,6 +2495,8 @@ export class AntiplagiarismService {
         containmentPercent: det.isLegitimateCitation ? 0 : allCustomRefSources.length > 0 ? customContainment : null,
         lexicalOverlapPercent: enableParaphraseDetection ? det.lexicalOverlapPercent : 0,
         shingle3Percent: enableParaphraseDetection ? det.shingle3Percent : 0,
+        skipGramPercent: enableParaphraseDetection ? (det.skipGramPercent || 0) : 0,
+        crossLingualPercent: enableParaphraseDetection ? (det.crossLingualPercent || 0) : 0,
         selfDuplicationMatch: selfDup,
         citationType: det.citationType,
         isLegitimateCitation: det.isLegitimateCitation,
@@ -2445,6 +2585,9 @@ export class AntiplagiarismService {
         `Revisar ${selfDupResult.pairs.length} par(es) de parágrafos com sobreposição interna detectada no documento.`
       );
     }
+    if (forensicIntegrity.status !== 'limpo') {
+      recommendations.push(forensicIntegrity.summary);
+    }
 
     return {
       id: `report-heuristic-${Date.now()}`,
@@ -2466,7 +2609,7 @@ export class AntiplagiarismService {
       abntIssuesCount,
       paragraphs,
       rankedSources,
-      executiveSummary: `O TCC "${title}" foi auditado pelo motor heurístico local de conformidade ABNT e estilometria (${paragraphs.length} parágrafos). Foram identificadas ${abntIssuesCount} inconformidades formais (NBR 10520) e ${advisorAttentionCount} trechos que requerem atenção direta do orientador.${selfDupResult.pairs.length > 0 ? ` Detectado(s) ${selfDupResult.pairs.length} par(es) com repetição interna.` : ''}${referenceComparisonSummary ? ` Comparação direta com "${referenceComparisonSummary.referenceTitle}": ${referenceComparisonSummary.matchedParagraphsCount} parágrafo(s) coincidente(s) (máx. ${referenceComparisonSummary.maxContainmentPercent}%).` : ' A similaridade textual externa web não foi verificada nesta modalidade offline.'}`,
+      executiveSummary: `O TCC "${title}" foi auditado pelo motor heurístico local de conformidade ABNT e estilometria (${paragraphs.length} parágrafos). Foram identificadas ${abntIssuesCount} inconformidades formais (NBR 10520) e ${advisorAttentionCount} trechos que requerem atenção direta do orientador.${selfDupResult.pairs.length > 0 ? ` Detectado(s) ${selfDupResult.pairs.length} par(es) com repetição interna.` : ''}${referenceComparisonSummary ? ` Comparação direta com "${referenceComparisonSummary.referenceTitle}": ${referenceComparisonSummary.matchedParagraphsCount} parágrafo(s) coincidente(s) (máx. ${referenceComparisonSummary.maxContainmentPercent}%).` : ' A similaridade textual externa web não foi verificada nesta modalidade offline.'}${forensicIntegrity.status !== 'limpo' ? ` Alerta forense: ${forensicIntegrity.summary}` : ''}`,
       generalRecommendations: recommendations,
       usedEngine: 'heuristic_syntax',
       engineLabel: allCustomRefSources.length > 0
@@ -2486,6 +2629,7 @@ export class AntiplagiarismService {
       abntCrossReferenceAudit,
       abntCaseConsistency: stylometryAudit?.abntCaseConsistency,
       stylometry: stylometryAudit?.stylometry,
+      forensicIntegrity,
       referenceComparisonSummary,
       ignoredDomains: options.ignoredDomains || [],
       selfDuplicationPairs: selfDupResult.pairs,

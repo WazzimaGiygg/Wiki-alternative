@@ -384,6 +384,7 @@
       "properties": {
         "id": { "type": "string" },
         "userUid": { "type": "string" },
+        "profileUid": { "type": "string" },
         "userEmail": { "type": "string" },
         "tccTitle": { "type": "string" },
         "studentName": { "type": "string" },
@@ -406,6 +407,7 @@
         "abntCrossReferenceAudit": { "type": "object" },
         "abntCaseConsistency": { "type": "object" },
         "stylometry": { "type": "object" },
+        "forensicIntegrity": { "type": "object" },
         "referenceComparisonSummary": { "type": "object" },
         "ignoredDomains": { "type": "array" },
         "selfDuplicationPairs": { "type": "array" },

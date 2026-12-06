@@ -674,7 +674,7 @@ service cloud.firestore {
     // ✅ Relatórios de Auditoria Antiplágio e Subcoleção de Chunks Particionados
     match /antiplagiarism_reports/{reportId} {
       function isValidReportDocId(id) {
-        return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+        return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
       }
 
       function isAssignedVerifiedAdvisorForData(reportData) {
@@ -699,20 +699,21 @@ service cloud.firestore {
         return data.userUid is string &&
           data.userUid.size() > 0 &&
           data.userUid.size() <= 128 &&
+          (!('profileUid' in data) || (data.profileUid is string && data.profileUid.size() <= 128)) &&
           (!('paragraphs' in data) || (data.paragraphs is list && data.paragraphs.size() <= 1500)) &&
           (!('paragraphsChunked' in data) || data.paragraphsChunked is bool) &&
           (!('paragraphChunksCount' in data) || (data.paragraphChunksCount is int && data.paragraphChunksCount >= 0 && data.paragraphChunksCount <= 500));
       }
 
       allow get: if isAuthenticated() && isValidReportDocId(reportId) && (
-        isAdmin() ||
         resource.data.userUid == request.auth.uid ||
-        isAssignedVerifiedAdvisor()
+        isAssignedVerifiedAdvisor() ||
+        isAdmin()
       );
       allow list: if isAuthenticated() && (
-        isAdmin() ||
         resource.data.userUid == request.auth.uid ||
-        isAssignedVerifiedAdvisor()
+        isAssignedVerifiedAdvisor() ||
+        isAdmin()
       );
       allow create: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) &&
         isValidAntiplagiarismReportWrite(request.resource.data) && (
@@ -720,9 +721,9 @@ service cloud.firestore {
         );
       allow update: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) &&
         isValidAntiplagiarismReportWrite(request.resource.data) && (
-          isAdmin() ||
           (resource.data.userUid == request.auth.uid && request.resource.data.userUid == resource.data.userUid) ||
-          (isAssignedVerifiedAdvisor() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paragraphs', 'parágrafos', 'paragraphsChunked', 'paragraphChunksCount', 'updatedAt']))
+          (isAssignedVerifiedAdvisor() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paragraphs', 'parágrafos', 'paragraphsChunked', 'paragraphChunksCount', 'updatedAt'])) ||
+          isAdmin()
         );
       allow delete: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) && (
         resource.data.userUid == request.auth.uid || isAdmin()
@@ -731,7 +732,7 @@ service cloud.firestore {
       // Subcoleção particionada para TCCs muito extensos (respeitando limite de 1 MiB/doc do Firestore)
       match /paragraph_chunks/{chunkId} {
         function isValidChunkDocId(id) {
-          return id is string && id.size() > 0 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+          return id is string && id.size() > 0 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_-]+$');
         }
 
         function parentReportExists() {
@@ -744,9 +745,9 @@ service cloud.firestore {
 
         function canReadParentReport() {
           return parentReportExists() && (
-            isAdmin() ||
             parentReportData().userUid == request.auth.uid ||
-            isAssignedVerifiedAdvisorForData(parentReportData())
+            isAssignedVerifiedAdvisorForData(parentReportData()) ||
+            isAdmin()
           );
         }
 
@@ -767,30 +768,25 @@ service cloud.firestore {
         allow get: if isAuthenticated() && isValidReportDocId(reportId) && isValidChunkDocId(chunkId) && canReadParentReport();
         allow list: if isAuthenticated() && isValidReportDocId(reportId) && canReadParentReport();
         allow create: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) && isValidChunkDocId(chunkId) &&
-          isValidParagraphChunk(request.resource.data) && (
-            (isAdmin() && parentReportExists()) ||
+          isValidParagraphChunk(request.resource.data) &&
+          parentReportExists() && (
             (
-              parentReportExists() &&
-              parentReportData().userUid == request.auth.uid &&
-              request.resource.data.userUid == parentReportData().userUid
+              request.resource.data.userUid == request.auth.uid &&
+              parentReportData().userUid == request.auth.uid
             ) ||
-            (
-              existsAfter(/databases/$(database)/documents/antiplagiarism_reports/$(reportId)) &&
-              getAfter(/databases/$(database)/documents/antiplagiarism_reports/$(reportId)).data.userUid == request.auth.uid &&
-              request.resource.data.userUid == request.auth.uid
-            )
+            isAdmin()
           );
         allow update: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) && isValidChunkDocId(chunkId) &&
           isValidParagraphChunk(request.resource.data) &&
           request.resource.data.userUid == resource.data.userUid &&
           parentReportExists() && (
-            isAdmin() ||
             parentReportData().userUid == request.auth.uid ||
-            (isAssignedVerifiedAdvisorForData(parentReportData()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paragraphs', 'updatedAt']))
+            (isAssignedVerifiedAdvisorForData(parentReportData()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paragraphs', 'updatedAt'])) ||
+            isAdmin()
           );
         allow delete: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) && isValidChunkDocId(chunkId) && (
-          isAdmin() ||
-          (parentReportExists() && parentReportData().userUid == request.auth.uid)
+          (parentReportExists() && parentReportData().userUid == request.auth.uid) ||
+          isAdmin()
         );
       }
     }
