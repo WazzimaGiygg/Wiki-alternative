@@ -52,7 +52,7 @@ export const GeminiApiKeyTool: React.FC<GeminiApiKeyToolProps> = ({
   const [testPrompt, setTestPrompt] = useState<string>(
     'Responda em uma frase curta confirmando que a variável GEMINI_API_KEY está ativa e funcionando no servidor da Wiki.'
   );
-  const [selectedModel, setSelectedModel] = useState<string>('gemini-3.8-flash');
+  const [selectedModel, setSelectedModel] = useState<string>('gemini-4-hydrogen');
   const [isTesting, setIsTesting] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<GeminiTestPingResponse | null>(null);
 
@@ -72,7 +72,7 @@ export const GeminiApiKeyTool: React.FC<GeminiApiKeyToolProps> = ({
     setIsTesting(true);
     setTestResult(null);
     try {
-      const res = await testGeminiKeyPing(testPrompt);
+      const res = await testGeminiKeyPing(testPrompt, selectedModel);
       setTestResult(res);
     } catch (err: any) {
       setTestResult({
@@ -180,7 +180,7 @@ export const GeminiApiKeyTool: React.FC<GeminiApiKeyToolProps> = ({
 
           <div>
             <div className="text-sm font-bold text-slate-900 dark:text-white font-mono">
-              {keyStatus?.defaultModel || 'gemini-3.8-flash'}
+              {keyStatus?.defaultModel || 'gemini-4-hydrogen'}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               Modelo oficial recomendado do Google AI Studio para geração enciclopédica rápida e precisa.
@@ -188,7 +188,7 @@ export const GeminiApiKeyTool: React.FC<GeminiApiKeyToolProps> = ({
           </div>
 
           <div className="pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
-            <span>SDK: @google/genai v2.4.0</span>
+            <span>SDK: @google/genai v3.6.0</span>
             <span className="text-emerald-600 font-semibold">✓ Oficial</span>
           </div>
         </div>

@@ -28,7 +28,7 @@ export interface GeminiApiKeySettings {
 export const DEFAULT_GEMINI_API_KEY_SETTINGS: GeminiApiKeySettings = {
   enableGemini: true,
   envVariableName: 'GEMINI_API_KEY',
-  defaultModel: 'gemini-3.8-flash',
+  defaultModel: 'gemini-4-hydrogen',
   temperature: 0.7,
   enableChatbotAssistant: true,
   enableGeminiNotebook: true,
@@ -47,21 +47,21 @@ export interface GeminiModelOption {
 
 export const RECOMMENDED_GEMINI_MODELS: GeminiModelOption[] = [
   {
-    id: 'gemini-3.8-flash',
-    name: 'Gemini 3.8 Flash (Padrão Recomendado)',
+    id: 'gemini-4-hydrogen',
+    name: 'Gemini 4 Hydrogen (Padrão Recomendado)',
     category: 'text',
-    description: 'Modelo de alta velocidade e excelente fidelidade factual para artigos, resumos e assistência.',
+    description: 'Modelo principal de alta velocidade e fidelidade factual para artigos, resumos e verificação.',
     isRecommended: true,
   },
   {
-    id: 'gemini-flash-latest',
-    name: 'Gemini Flash Latest',
+    id: 'gemini-3.1-flash-lite',
+    name: 'Gemini 3.1 Flash Lite (Leve)',
     category: 'text',
-    description: 'Versão mais recente estável da família Gemini Flash.',
+    description: 'Ultra-econômico e veloz para consultas rápidas de vocabulário e ortografia.',
   },
   {
     id: 'gemini-4-argon',
-    name: 'Gemini 4 Argon (Raciocínio Avançado)',
+    name: 'Gemini 4 Argon (Raciocínio Avançado • Chave Paga)',
     category: 'reasoning',
     description: 'Para tarefas complexas de raciocínio lógico, sínteses acadêmicas e auditoria cruzada.',
   },
@@ -127,19 +127,19 @@ export async function fetchGeminiKeyStatus(): Promise<GeminiKeyStatusResponse> {
       status: data.status || 'ok',
       hasApiKey: !!data.hasApiKey,
       variableName: data.variableName || 'GEMINI_API_KEY',
-      defaultModel: data.defaultModel || 'gemini-3.8-flash',
+      defaultModel: data.defaultModel || 'gemini-4-hydrogen',
       appletId: data.appletId || '0a14dc90-3ab3-47bc-8306-ca5bc2953699',
       provider: data.provider || 'Google AI Studio & Gemini API',
       maskedKey: data.maskedKey || null,
       serverSideProxy: true,
-      recommendedModels: data.recommendedModels || ['gemini-3.8-flash', 'gemini-flash-latest', 'gemini-4-argon'],
+      recommendedModels: data.recommendedModels || ['gemini-4-hydrogen', 'gemini-3.1-flash-lite', 'gemini-4-argon'],
     };
   } catch (err: any) {
     return {
       status: 'error',
       hasApiKey: false,
       variableName: 'GEMINI_API_KEY',
-      defaultModel: 'gemini-3.8-flash',
+      defaultModel: 'gemini-4-hydrogen',
       appletId: '0a14dc90-3ab3-47bc-8306-ca5bc2953699',
       provider: 'Google AI Studio & Gemini API',
       maskedKey: null,
@@ -153,7 +153,7 @@ import { getFirebaseIdTokenSafe } from '../../services/firebase';
 /**
  * Executa teste de conectividade e ping via GEMINI_API_KEY no servidor
  */
-export async function testGeminiKeyPing(prompt?: string): Promise<GeminiTestPingResponse> {
+export async function testGeminiKeyPing(prompt?: string, model?: string): Promise<GeminiTestPingResponse> {
   try {
     const idToken = await getFirebaseIdTokenSafe();
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -166,6 +166,7 @@ export async function testGeminiKeyPing(prompt?: string): Promise<GeminiTestPing
       headers,
       body: JSON.stringify({
         prompt: prompt || 'Responda em uma frase curta confirmando que a variável GEMINI_API_KEY está ativa e funcionando no servidor da Wiki.',
+        model: model || 'gemini-4-hydrogen',
         idToken: idToken || undefined,
       }),
     });

@@ -352,7 +352,78 @@ function getGemini(): GoogleGenAI {
   return geminiClient;
 }
 
-// Fallback resiliente para garantir disponibilidade contra indisponibilidade ou picos temporários
+// Controle de cooldown temporário para evitar cascata de chamadas quando a cota (429) está esgotada
+let geminiQuotaCooldownUntil = 0;
+
+function resolveValidGeminiModel(model?: string): string {
+  const raw = (model || '').trim();
+  if (!raw) return 'gemini-4-hydrogen';
+  const validModels = new Set([
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite',
+    'gemini-4-neon',
+    'gemini-4-argon',
+    'gemini-4-carbon',
+  ]);
+  if (validModels.has(raw)) return raw;
+  // Mapeia modelos antigos, aliases inválidos ou descontinuados (ex: gemini-flash-latest, gemini-2.5-flash, gemini-3.8-flash)
+  return 'gemini-4-hydrogen';
+}
+
+function sanitizeGeminiConfig(modelName: string, config?: Record<string, any>): Record<string, any> | undefined {
+  if (!config) return undefined;
+  const cleaned: Record<string, any> = { ...config };
+  // Modelos Gemini 4 não utilizam parâmetros de amostragem legados (temperature, topP, topK, candidateCount)
+  if (modelName.startsWith('gemini-4-')) {
+    delete cleaned.temperature;
+    delete cleaned.topP;
+    delete cleaned.topK;
+    delete cleaned.candidateCount;
+  }
+  return cleaned;
+}
+
+function getHttpStatusFromGeminiError(err: any): number {
+  if (typeof err?.status === 'number' && err.status >= 400 && err.status < 600) {
+    return err.status;
+  }
+  const msg = String(err?.message || err || '');
+  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) return 429;
+  if (msg.includes('PERMISSION_DENIED') || msg.includes('403')) return 403;
+  if (msg.includes('API_KEY_INVALID') || msg.includes('INVALID_ARGUMENT') || msg.includes('400')) return 400;
+  if (msg.includes('NOT_FOUND') || msg.includes('404')) return 404;
+  return 500;
+}
+
+function formatGeminiErrorMessage(err: any): { status: number; message: string } {
+  const status = getHttpStatusFromGeminiError(err);
+  if (status === 429) {
+    return {
+      status: 429,
+      message:
+        'Cota temporária da API do Google Gemini atingida (429 RESOURCE_EXHAUSTED). Aguarde alguns instantes e tente novamente ou selecione uma chave de API com faturamento ativo em Configurações > Secrets.',
+    };
+  }
+  if (status === 403 || status === 400) {
+    return {
+      status,
+      message:
+        'A chave GEMINI_API_KEY configurada está inválida ou sem permissão. Verifique a chave configurada em Configurações > Secrets.',
+    };
+  }
+  if (status === 404) {
+    return {
+      status: 404,
+      message: 'Modelo Gemini indisponível ou não encontrado para esta operação.',
+    };
+  }
+  return {
+    status,
+    message: err?.message || 'Falha ao comunicar com a API do Google Gemini.',
+  };
+}
+
+// Fallback resiliente alinhado aos modelos oficiais (@google/genai) sem chamadas 404 nem spam de console.warn
 async function generateWithFallback(
   ai: GoogleGenAI,
   primaryModel: string,
@@ -360,39 +431,66 @@ async function generateWithFallback(
     contents: any;
     config?: any;
   },
-  timeoutMs = 25000
+  timeoutMs = 25000,
+  options?: { respectQuotaCooldown?: boolean }
 ) {
-  // Modelo estável e de resposta ultra-rápida no Google AI Studio
-  const requested = primaryModel || 'gemini-4-hydrogen';
-  // Sanitiza modelos descontinuados que retornam 404 (como gemini-2.5-flash-lite ou pro)
-  const safePrimary = (requested.includes('lite') || requested.includes('pro'))
-    ? 'gemini-4-hydrogen'
-    : requested;
+  if (options?.respectQuotaCooldown && Date.now() < geminiQuotaCooldownUntil) {
+    const cooldownErr: any = new Error('Cota da API Gemini em janela de recuperação temporária (429 RESOURCE_EXHAUSTED).');
+    cooldownErr.status = 429;
+    throw cooldownErr;
+  }
 
-  const modelsToTry = [
-    safePrimary,
-    'gemini-4-hydrogen',
-    'gemini-2.5-flash',
-    'gemini-flash-latest',
-  ].filter((m, i, arr) => m && arr.indexOf(m) === i);
+  const safePrimary = resolveValidGeminiModel(primaryModel);
+  const hasSearchTools = Array.isArray(params.config?.tools) && params.config.tools.some((t: any) => Boolean(t?.googleSearch));
+
+  const modelsToTry = hasSearchTools
+    ? ['gemini-4-hydrogen']
+    : [safePrimary, 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'].filter(
+        (m, i, arr) => Boolean(m) && arr.indexOf(m) === i
+      );
 
   let lastErr: any = null;
   for (const modelName of modelsToTry) {
-    try {
-      // Timeout seguro por modelo para não travar a experiência do usuário
-      const response = await Promise.race([
-        ai.models.generateContent({
-          ...params,
-          model: modelName,
-        }),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error(`Tempo limite excedido ao comunicar com ${modelName}`)), timeoutMs)
-        ),
-      ]);
-      return { response: response as any, usedModel: modelName };
-    } catch (err: any) {
-      console.warn(`[Gemini Fallback] Tentativa com modelo ${modelName} falhou:`, err?.message || err);
-      lastErr = err;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const sanitizedConfig = sanitizeGeminiConfig(modelName, params.config);
+        const response = await Promise.race([
+          ai.models.generateContent({
+            contents: params.contents,
+            ...(sanitizedConfig ? { config: sanitizedConfig } : {}),
+            model: modelName,
+          }),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error(`Tempo limite excedido ao comunicar com ${modelName}`)), timeoutMs)
+          ),
+        ]);
+        geminiQuotaCooldownUntil = 0;
+        return { response: response as any, usedModel: modelName };
+      } catch (err: any) {
+        lastErr = err;
+        const errStatus = getHttpStatusFromGeminiError(err);
+
+        // Erros de chave/permissão não devem tentar outros modelos nem repetir
+        if (errStatus === 400 || errStatus === 403) {
+          throw err;
+        }
+
+        // Erro 404 (modelo inválido): pula imediatamente para o próximo modelo válido
+        if (errStatus === 404) {
+          break;
+        }
+
+        // Erro 429 (RESOURCE_EXHAUSTED): registra cooldown breve e avança uma única vez para alternativa válida se aplicável
+        if (errStatus === 429) {
+          geminiQuotaCooldownUntil = Date.now() + 25_000;
+          break;
+        }
+
+        // Erros transitórios (5xx/timeout): backoff exponencial curto (500ms) antes de tentar novamente
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+      }
     }
   }
   throw lastErr;
@@ -1321,15 +1419,19 @@ app.post('/api/gemini/search-grounding', async (req: Request, res: Response) => 
     }
 
     const ai = getGemini();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: query,
-      config: {
-        systemInstruction:
-          'Você é o motor de verificação factual com Google Search Grounding da WikiWorldWeb (https://wikizero.wazzimagiygg.com/). Responda em português do Brasil de forma objetiva, precisa e atualizada usando os resultados do Google Search. Sempre cite fontes públicas verificáveis e diferencie fatos comprovados de alegações em disputa.',
-        tools: [{ googleSearch: {} }],
+    const { response } = await generateWithFallback(
+      ai,
+      'gemini-4-hydrogen',
+      {
+        contents: query,
+        config: {
+          systemInstruction:
+            'Você é o motor de verificação factual com Google Search Grounding da WikiWorldWeb (https://wikizero.wazzimagiygg.com/). Responda em português do Brasil de forma objetiva, precisa e atualizada usando os resultados do Google Search. Sempre cite fontes públicas verificáveis e diferencie fatos comprovados de alegações em disputa.',
+          tools: [{ googleSearch: {} }],
+        },
       },
-    });
+      25000
+    );
 
     const groundingMeta = response.candidates?.[0]?.groundingMetadata;
     const rawChunks = groundingMeta?.groundingChunks || [];
@@ -1353,10 +1455,9 @@ app.post('/api/gemini/search-grounding', async (req: Request, res: Response) => 
       searchQueries: groundingMeta?.webSearchQueries || [],
     });
   } catch (err: any) {
-    console.error('[Search Grounding API] Erro:', err);
-    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
-    return res.status(status).json({
-      error: err?.message || 'Não foi possível concluir a verificação via Google Search no momento.',
+    const formatted = formatGeminiErrorMessage(err);
+    return res.status(formatted.status).json({
+      error: formatted.message,
     });
   }
 });
@@ -1369,7 +1470,7 @@ app.post('/api/gemini/test-ping', async (req: Request, res: Response) => {
 
     const startTime = Date.now();
     const ai = getGemini();
-    const testModel = req.body?.model || 'gemini-3.8-flash';
+    const testModel = resolveValidGeminiModel(req.body?.model || 'gemini-4-hydrogen');
     const prompt = req.body?.prompt || 'Responda em uma frase curta confirmando que a variável GEMINI_API_KEY está ativa e funcionando no servidor da Wiki.';
 
     const { response, usedModel } = await generateWithFallback(
@@ -1377,9 +1478,6 @@ app.post('/api/gemini/test-ping', async (req: Request, res: Response) => {
       testModel,
       {
         contents: prompt,
-        config: {
-          temperature: 0.2,
-        },
       },
       15000
     );
@@ -1394,12 +1492,11 @@ app.post('/api/gemini/test-ping', async (req: Request, res: Response) => {
       timestamp: new Date().toISOString(),
     });
   } catch (err: any) {
-    console.error('Erro no teste de ping GEMINI_API_KEY:', err);
-    res.status(500).json({
+    const formatted = formatGeminiErrorMessage(err);
+    res.status(formatted.status).json({
       success: false,
       variable: 'GEMINI_API_KEY',
-      error: err?.message || 'Falha ao conectar à API do Gemini usando GEMINI_API_KEY.',
-      details: err?.toString(),
+      error: formatted.message,
     });
   }
 });
@@ -1416,7 +1513,7 @@ app.post('/api/gemini/chat', async (req: Request, res: Response) => {
       context = {},
       chatbotId = '0a14dc90-3ab3-47bc-8306-ca5bc2953699',
       customSystemInstruction,
-      model = 'gemini-2.5-flash',
+      model = 'gemini-4-hydrogen',
       image = null,
       userId = null,
       userEmail = null,
@@ -1548,14 +1645,14 @@ Quando o usuário pedir texto, seções ou um artigo completo, forneça sempre a
       parts: currentParts,
     });
 
+    const resolvedModel = resolveValidGeminiModel(model || 'gemini-4-hydrogen');
     const { response, usedModel } = await generateWithFallback(
       ai,
-      model || 'gemini-2.5-flash',
+      resolvedModel,
       {
         contents,
         config: {
           systemInstruction,
-          temperature: 0.7,
         },
       }
     );
@@ -1581,25 +1678,23 @@ Quando o usuário pedir texto, seções ou um artigo completo, forneça sempre a
     res.json({
       reply,
       chatbotId,
-      model: usedModel || model,
+      model: usedModel || resolvedModel,
       suggestedData,
       offerPremium: mentionsPremium,
     });
   } catch (err: any) {
-    console.error('Erro na rota /api/gemini/chat:', err);
-    const isQuota = err?.message?.includes('RESOURCE_EXHAUSTED') || err?.message?.includes('429') || err?.status === 429;
-    if (isQuota) {
-      return res.json({
-        reply: '⚠️ **Aviso de Cota Temporária da IA**: O limite de requisições por minuto/dia do plano gratuito do Google Gemini foi atingido para este projeto. Por favor, aguarde alguns instantes (cerca de 20 a 60 segundos) e envie sua mensagem novamente.',
+    const formatted = formatGeminiErrorMessage(err);
+    if (formatted.status === 429) {
+      return res.status(429).json({
+        error:
+          '⚠️ **Aviso de Cota Temporária da IA**: O limite de requisições da chave Gemini foi atingido (429 RESOURCE_EXHAUSTED). Aguarde alguns instantes e envie novamente, ou selecione uma chave com faturamento em **Configurações > Secrets**.',
         chatbotId: req.body?.chatbotId || '0a14dc90-3ab3-47bc-8306-ca5bc2953699',
-        model: 'gemini-cota-limit',
-        suggestedData: null,
+        quotaExceeded: true,
         offerPremium: true,
       });
     }
-    res.status(500).json({
-      error: err.message || 'Erro ao processar solicitação com o Chatbot Gemini.',
-      details: err.toString(),
+    res.status(formatted.status).json({
+      error: formatted.message,
     });
   }
 });
@@ -1678,12 +1773,11 @@ ${targetArticleTitle ? `\nArtigo de destino na WikiWorldWeb: "${targetArticleTit
 
     const { response, usedModel } = await generateWithFallback(
       ai,
-      'gemini-2.5-flash',
+      'gemini-4-hydrogen',
       {
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         config: {
           systemInstruction,
-          temperature: 0.5,
         },
       }
     );
@@ -1708,10 +1802,9 @@ ${targetArticleTitle ? `\nArtigo de destino na WikiWorldWeb: "${targetArticleTit
       model: usedModel,
     });
   } catch (err: any) {
-    console.error('Erro na rota /api/gemini/notebook-synthesize:', err);
-    res.status(500).json({
-      error: err.message || 'Erro ao processar síntese no Gemini Notebook.',
-      details: err.toString(),
+    const formatted = formatGeminiErrorMessage(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
     });
   }
 });
@@ -1758,14 +1851,11 @@ ESTRUTURA OBRIGATÓRIA EM SINTAXE WIKITEXT:
 
 Responda APENAS com o texto em wikitext formatado, sem preâmbulos e sem blocos de código com crases triplas se não forem necessários, para ser inserido diretamente no editor.`;
 
-    const { response, usedModel } = await generateWithFallback(
+    const { response } = await generateWithFallback(
       ai,
-      'gemini-2.5-flash',
+      'gemini-4-hydrogen',
       {
         contents: prompt,
-        config: {
-          temperature: 0.6,
-        },
       },
       40000
     );
@@ -1780,9 +1870,9 @@ Responda APENAS com o texto em wikitext formatado, sem preâmbulos e sem blocos 
       generatedAt: new Date().toISOString(),
     });
   } catch (err: any) {
-    console.error('Erro na rota /api/gemini/generate-article:', err);
-    res.status(500).json({
-      error: err.message || 'Erro ao gerar artigo enciclopédico com Gemini.',
+    const formatted = formatGeminiErrorMessage(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
     });
   }
 });
@@ -1821,14 +1911,13 @@ Retorne um JSON válido e estrito com a seguinte estrutura:
 
 Retorne APENAS o JSON puro, sem crases de markdown e sem texto antes ou depois.`;
 
-    const { response, usedModel } = await generateWithFallback(
+    const { response } = await generateWithFallback(
       ai,
-      'gemini-2.5-flash',
+      'gemini-4-hydrogen',
       {
         contents: prompt,
         config: {
           responseMimeType: 'application/json',
-          temperature: 0.5,
         },
       }
     );
@@ -1854,9 +1943,9 @@ Retorne APENAS o JSON puro, sem crases de markdown e sem texto antes ou depois.`
       chatbotId,
     });
   } catch (err: any) {
-    console.error('Erro na rota /api/gemini/generate-collection:', err);
-    res.status(500).json({
-      error: err.message || 'Erro ao gerar coleção com Gemini.',
+    const formatted = formatGeminiErrorMessage(err);
+    res.status(formatted.status).json({
+      error: formatted.message,
     });
   }
 });
@@ -2290,6 +2379,7 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       }
     }
 
+    let geminiQuotaExhausted = false;
     if (allCharacteristicPhrases.length > 0) {
       try {
         const ai = getGemini();
@@ -2305,7 +2395,8 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
               tools: [{ googleSearch: {} }],
             },
           },
-          30000
+          30000,
+          { respectQuotaCooldown: true }
         );
 
         const groundingMeta = (response as any)?.candidates?.[0]?.groundingMetadata;
@@ -2344,7 +2435,11 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
           });
         }
       } catch (gErr: any) {
-        groundingError = gErr?.message || String(gErr);
+        const formatted = formatGeminiErrorMessage(gErr);
+        if (formatted.status === 429) {
+          geminiQuotaExhausted = true;
+        }
+        groundingError = formatted.message;
       }
     }
 
@@ -2471,9 +2566,9 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
     }
     const averageLexicalOverlapScore = lexicalWordsSum > 0 ? Math.round(lexicalWeightSum / lexicalWordsSum) : 0;
 
-    // 7. Parecer pedagógico e correções ABNT com Gemini 4 Hydrogen
+    // 7. Parecer pedagógico e correções ABNT com Gemini 4 Hydrogen (ignora chamada extra se cota acabou no grounding)
     const explanationsMap = new Map<string, any>();
-    if (geminiDeepSemantic) {
+    if (geminiDeepSemantic && !geminiQuotaExhausted) {
       try {
         const ai = getGemini();
         const explainPayload = deterministicAnalyses
@@ -2549,7 +2644,8 @@ Retorne APENAS um JSON no seguinte formato:
               responseMimeType: 'application/json',
             },
           },
-          35000
+          35000,
+          { respectQuotaCooldown: true }
         );
 
         const rawJsonText = String(response.text || '{}')
@@ -2565,8 +2661,8 @@ Retorne APENAS um JSON no seguinte formato:
             }
           }
         }
-      } catch (explainErr: any) {
-        console.warn('[Antiplagiarism API] Gemini indisponível para parecer explicativo, adotando heurísticas determinísticas ABNT:', explainErr?.message);
+      } catch {
+        // Adota heurísticas determinísticas ABNT silenciosamente se a cota Gemini estiver indisponível
       }
     }
 

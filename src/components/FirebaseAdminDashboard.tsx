@@ -1282,8 +1282,9 @@ service cloud.firestore {
                     }
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 text-slate-900 dark:text-white font-mono"
                   >
-                    <option value="gemini-3.8-flash">gemini-3.8-flash (Recomendado para artigos enciclopédicos)</option>
-                    <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview (Raciocínio complexo)</option>
+                    <option value="gemini-4-hydrogen">gemini-4-hydrogen (Recomendado para artigos enciclopédicos)</option>
+                    <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Leve e veloz)</option>
+                    <option value="gemini-4-argon">gemini-4-argon (Raciocínio complexo • Chave paga)</option>
                   </select>
                 </div>
               </div>

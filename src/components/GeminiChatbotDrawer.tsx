@@ -298,7 +298,7 @@ export const GeminiChatbotDrawer: React.FC<GeminiChatbotDrawerProps> = ({
   const [adminChatbotId, setAdminChatbotId] = useState('');
   const [adminEnabled, setAdminEnabled] = useState(true);
   const [adminDisplayName, setAdminDisplayName] = useState('');
-  const [adminModel, setAdminModel] = useState('gemini-2.5-flash');
+  const [adminModel, setAdminModel] = useState('gemini-4-hydrogen');
   const [adminSystemPrompt, setAdminSystemPrompt] = useState('');
   const [isSavingConfig, setIsSavingConfig] = useState(false);
   const [configSaveSuccess, setConfigSaveSuccess] = useState(false);
@@ -1449,9 +1449,9 @@ export const GeminiChatbotDrawer: React.FC<GeminiChatbotDrawerProps> = ({
                   onChange={(e) => setAdminModel(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 font-mono"
                 >
-                  <option value="gemini-2.5-flash">gemini-2.5-flash (Recomendado - Ultra rápido, estável e alta disponibilidade)</option>
-                  <option value="gemini-flash-latest">gemini-flash-latest (Última geração Flash)</option>
-                  <option value="gemini-3.8-flash">gemini-3.8-flash (Rápido e versátil)</option>
+                  <option value="gemini-4-hydrogen">gemini-4-hydrogen (Recomendado - Rápido e Versátil)</option>
+                  <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Leve e ultra-rápido)</option>
+                  <option value="gemini-4-argon">gemini-4-argon (Raciocínio avançado • Chave paga)</option>
                 </select>
               </div>
 

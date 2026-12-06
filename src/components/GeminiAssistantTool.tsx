@@ -609,7 +609,7 @@ export const GeminiAssistantTool: React.FC<GeminiAssistantToolProps> = ({
         <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-400 px-1">
           <div className="flex items-center gap-1.5">
             <Shield className="w-3 h-3 text-emerald-500" />
-            <span>Processamento seguro via proxy do servidor • Modelo: gemini-3.8-flash</span>
+            <span>Processamento seguro via proxy do servidor • Modelo: gemini-4-hydrogen</span>
           </div>
           {onNavigateToExtensions && (
             <button

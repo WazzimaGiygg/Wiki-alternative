@@ -7,7 +7,7 @@ export const DEFAULT_GEMINI_CHATBOT_CONFIG: GeminiChatbotConfig = {
   chatbotId: '0a14dc90-3ab3-47bc-8306-ca5bc2953699', // Google AI Studio Applet / Chatbot ID padrão
   enabled: true,
   displayName: 'Gemini Wiki Assistant (AI Studio)',
-  model: 'gemini-2.5-flash',
+  model: 'gemini-4-hydrogen',
   systemInstruction:
     'Você é o assistente oficial do Google AI Studio integrado à WikiWorldWeb. Auxilie os usuários na estruturação e redação de coleções temáticas e artigos enciclopédicos completos com neutralidade, verificabilidade, sintaxe Wikitext e clareza informativa.',
   allowArticleGeneration: true,
@@ -19,12 +19,17 @@ export const DEFAULT_GEMINI_CHATBOT_CONFIG: GeminiChatbotConfig = {
 const LOCAL_STORAGE_KEY = 'wikizero_gemini_chatbot_config';
 
 function sanitizeModelName(model?: string): string {
-  if (!model) return 'gemini-2.5-flash';
-  // Modela descontinuados que retornam 404 NOT FOUND ou restritos
-  if (model.includes('lite') || model.includes('pro')) {
-    return 'gemini-2.5-flash';
+  const validModels = new Set([
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite',
+    'gemini-4-argon',
+    'gemini-4-neon',
+    'gemini-4-carbon',
+  ]);
+  if (model && validModels.has(model.trim())) {
+    return model.trim();
   }
-  return model;
+  return 'gemini-4-hydrogen';
 }
 
 export class GeminiChatbotService {
@@ -123,7 +128,7 @@ export class GeminiChatbotService {
       return {
         status: 'error',
         hasApiKey: false,
-        defaultModel: 'gemini-2.5-flash',
+        defaultModel: 'gemini-4-hydrogen',
         appletId: '0a14dc90-3ab3-47bc-8306-ca5bc2953699',
       };
     }

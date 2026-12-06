@@ -173,7 +173,7 @@ export default class GeminiApiKeyExtension implements WikiExtension {
     // 3. Fornece o modelo padrão selecionado
     hooks.addFilter<string>(
       'gemini:get_default_model',
-      () => this.settings.defaultModel || 'gemini-3.8-flash',
+      () => this.settings.defaultModel || 'gemini-4-hydrogen',
       10,
       this.getName()
     );
