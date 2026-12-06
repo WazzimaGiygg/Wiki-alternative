@@ -253,6 +253,8 @@ export interface AntiplagiarismReport {
   userEmail?: string;
   advisorEmail?: string;
   advisorUid?: string;
+  paragraphsChunked?: boolean;
+  paragraphChunksCount?: number;
   optionsUsed?: {
     similarityAlertThreshold?: number;
     abntStrictMode?: boolean;

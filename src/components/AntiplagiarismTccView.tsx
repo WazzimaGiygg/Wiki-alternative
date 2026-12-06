@@ -172,6 +172,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
   // Requisito 1: Histórico de Relatórios no Firestore (coleção antiplagiarism_reports)
   const [savedReports, setSavedReports] = useState<AntiplagiarismReport[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
+  const [loadingReportId, setLoadingReportId] = useState<string | null>(null);
   const [historySearch, setHistorySearch] = useState('');
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
@@ -390,7 +391,10 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
 
     setSavingReviewId(paragraphId);
     try {
-      await AntiplagiarismService.updateReportParagraphReview(report.id, nextParagraphs);
+      await AntiplagiarismService.updateReportParagraphReview(report.id, nextParagraphs, {
+        isChunked: Boolean(report.paragraphsChunked),
+        userUid: report.userUid || currentUser.uid,
+      });
       setUiNotice({
         type: 'success',
         text: 'Status e comentário de revisão do orientador salvos no Firestore.',
@@ -403,6 +407,35 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     } finally {
       setSavingReviewId(null);
     }
+  };
+
+  // Abre relatório salvo no histórico hidratando chunks particionados sob demanda
+  const handleOpenSavedReport = async (rep: AntiplagiarismReport) => {
+    setExcludedSourceKeys([]);
+    setSelectedSourceKey(null);
+    if (rep.paragraphsChunked && (!rep.paragraphs || rep.paragraphs.length === 0)) {
+      setLoadingReportId(rep.id);
+      try {
+        const hydratedParagraphs = await AntiplagiarismService.loadReportParagraphsFromChunks(rep.id);
+        const fullRep: AntiplagiarismReport = {
+          ...rep,
+          paragraphs: hydratedParagraphs,
+        };
+        setSavedReports((prev) => prev.map((item) => (item.id === rep.id ? fullRep : item)));
+        setReport(fullRep);
+        setActiveTab(hydratedParagraphs.some((p) => (p.sentences?.length || 0) > 0) ? 'plagius-viewer' : 'dashboard');
+      } catch (err: any) {
+        setUiNotice({
+          type: 'error',
+          text: `Falha ao carregar blocos detalhados do relatório: ${err?.message || err}`,
+        });
+      } finally {
+        setLoadingReportId(null);
+      }
+      return;
+    }
+    setReport(rep);
+    setActiveTab(rep.paragraphs?.some((p) => (p.sentences?.length || 0) > 0) ? 'plagius-viewer' : 'dashboard');
   };
 
   // Alterna seleção de relatórios no histórico para comparação lado a lado (máx. 2)
@@ -1263,16 +1296,12 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                     </button>
 
                     <button
-                      onClick={() => {
-                        setExcludedSourceKeys([]);
-                        setSelectedSourceKey(null);
-                        setReport(rep);
-                        setActiveTab(rep.paragraphs?.some((p) => (p.sentences?.length || 0) > 0) ? 'plagius-viewer' : 'dashboard');
-                      }}
-                      className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+                      onClick={() => handleOpenSavedReport(rep)}
+                      disabled={loadingReportId === rep.id}
+                      className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-xs shadow-xs transition flex items-center gap-1.5 cursor-pointer"
                     >
-                      <FileText size={13} />
-                      <span>Visualizar no Painel</span>
+                      {loadingReportId === rep.id ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />}
+                      <span>{loadingReportId === rep.id ? 'Carregando...' : 'Visualizar no Painel'}</span>
                     </button>
 
                     {confirmDeleteId === rep.id ? (

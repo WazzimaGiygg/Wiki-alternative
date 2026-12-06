@@ -671,23 +671,40 @@ service cloud.firestore {
       }
     }
 
-    // ✅ Relatórios de Auditoria Antiplágio
+    // ✅ Relatórios de Auditoria Antiplágio e Subcoleção de Chunks Particionados
     match /antiplagiarism_reports/{reportId} {
-      function isAssignedVerifiedAdvisor() {
+      function isValidReportDocId(id) {
+        return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      }
+
+      function isAssignedVerifiedAdvisorForData(reportData) {
         return isAuthenticated() && (
-          (resource.data.advisorUid != null && resource.data.advisorUid != '' && resource.data.advisorUid == request.auth.uid) ||
+          (reportData.advisorUid != null && reportData.advisorUid != '' && reportData.advisorUid == request.auth.uid) ||
           (
             'email' in request.auth.token &&
             'email_verified' in request.auth.token &&
             request.auth.token.email_verified == true &&
-            resource.data.advisorEmail != null &&
-            resource.data.advisorEmail != '' &&
-            resource.data.advisorEmail == request.auth.token.email
+            reportData.advisorEmail != null &&
+            reportData.advisorEmail != '' &&
+            reportData.advisorEmail == request.auth.token.email
           )
         );
       }
 
-      allow get: if isAuthenticated() && (
+      function isAssignedVerifiedAdvisor() {
+        return isAssignedVerifiedAdvisorForData(resource.data);
+      }
+
+      function isValidAntiplagiarismReportWrite(data) {
+        return data.userUid is string &&
+          data.userUid.size() > 0 &&
+          data.userUid.size() <= 128 &&
+          (!('paragraphs' in data) || (data.paragraphs is list && data.paragraphs.size() <= 1500)) &&
+          (!('paragraphsChunked' in data) || data.paragraphsChunked is bool) &&
+          (!('paragraphChunksCount' in data) || (data.paragraphChunksCount is int && data.paragraphChunksCount >= 0 && data.paragraphChunksCount <= 500));
+      }
+
+      allow get: if isAuthenticated() && isValidReportDocId(reportId) && (
         isAdmin() ||
         resource.data.userUid == request.auth.uid ||
         isAssignedVerifiedAdvisor()
@@ -697,19 +714,85 @@ service cloud.firestore {
         resource.data.userUid == request.auth.uid ||
         isAssignedVerifiedAdvisor()
       );
-      allow create: if isAuthenticated() && isNotBanned() &&
-        request.resource.data.userUid is string &&
-        request.resource.data.userUid.size() > 0 && (
-        request.resource.data.userUid == request.auth.uid || isAdmin()
-      );
-      allow update: if isAuthenticated() && isNotBanned() && (
-        isAdmin() ||
-        (resource.data.userUid == request.auth.uid && request.resource.data.userUid == resource.data.userUid) ||
-        (isAssignedVerifiedAdvisor() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paragraphs', 'parágrafos', 'updatedAt']))
-      );
-      allow delete: if isAuthenticated() && isNotBanned() && (
+      allow create: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) &&
+        isValidAntiplagiarismReportWrite(request.resource.data) && (
+          request.resource.data.userUid == request.auth.uid || isAdmin()
+        );
+      allow update: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) &&
+        isValidAntiplagiarismReportWrite(request.resource.data) && (
+          isAdmin() ||
+          (resource.data.userUid == request.auth.uid && request.resource.data.userUid == resource.data.userUid) ||
+          (isAssignedVerifiedAdvisor() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paragraphs', 'parágrafos', 'paragraphsChunked', 'paragraphChunksCount', 'updatedAt']))
+        );
+      allow delete: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) && (
         resource.data.userUid == request.auth.uid || isAdmin()
       );
+
+      // Subcoleção particionada para TCCs muito extensos (respeitando limite de 1 MiB/doc do Firestore)
+      match /paragraph_chunks/{chunkId} {
+        function isValidChunkDocId(id) {
+          return id is string && id.size() > 0 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+        }
+
+        function parentReportExists() {
+          return exists(/databases/$(database)/documents/antiplagiarism_reports/$(reportId));
+        }
+
+        function parentReportData() {
+          return get(/databases/$(database)/documents/antiplagiarism_reports/$(reportId)).data;
+        }
+
+        function canReadParentReport() {
+          return parentReportExists() && (
+            isAdmin() ||
+            parentReportData().userUid == request.auth.uid ||
+            isAssignedVerifiedAdvisorForData(parentReportData())
+          );
+        }
+
+        function isValidParagraphChunk(data) {
+          return data.keys().hasAll(['chunkIndex', 'userUid', 'paragraphs']) &&
+            data.keys().hasOnly(['chunkIndex', 'userUid', 'paragraphs', 'updatedAt']) &&
+            data.chunkIndex is int &&
+            data.chunkIndex >= 0 &&
+            data.chunkIndex <= 500 &&
+            data.userUid is string &&
+            data.userUid.size() > 0 &&
+            data.userUid.size() <= 128 &&
+            data.paragraphs is list &&
+            data.paragraphs.size() <= 500 &&
+            (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+        }
+
+        allow get: if isAuthenticated() && isValidReportDocId(reportId) && isValidChunkDocId(chunkId) && canReadParentReport();
+        allow list: if isAuthenticated() && isValidReportDocId(reportId) && canReadParentReport();
+        allow create: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) && isValidChunkDocId(chunkId) &&
+          isValidParagraphChunk(request.resource.data) && (
+            (isAdmin() && parentReportExists()) ||
+            (
+              parentReportExists() &&
+              parentReportData().userUid == request.auth.uid &&
+              request.resource.data.userUid == parentReportData().userUid
+            ) ||
+            (
+              existsAfter(/databases/$(database)/documents/antiplagiarism_reports/$(reportId)) &&
+              getAfter(/databases/$(database)/documents/antiplagiarism_reports/$(reportId)).data.userUid == request.auth.uid &&
+              request.resource.data.userUid == request.auth.uid
+            )
+          );
+        allow update: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) && isValidChunkDocId(chunkId) &&
+          isValidParagraphChunk(request.resource.data) &&
+          request.resource.data.userUid == resource.data.userUid &&
+          parentReportExists() && (
+            isAdmin() ||
+            parentReportData().userUid == request.auth.uid ||
+            (isAssignedVerifiedAdvisorForData(parentReportData()) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paragraphs', 'updatedAt']))
+          );
+        allow delete: if isAuthenticated() && isNotBanned() && isValidReportDocId(reportId) && isValidChunkDocId(chunkId) && (
+          isAdmin() ||
+          (parentReportExists() && parentReportData().userUid == request.auth.uid)
+        );
+      }
     }
 
     // ✅ Limites diários de edição

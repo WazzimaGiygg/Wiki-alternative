@@ -49,12 +49,14 @@ import {
   doc,
   setDoc,
   updateDoc,
+  getDoc,
   getDocs,
   collection,
   query,
   where,
   deleteDoc,
   limit,
+  writeBatch,
 } from 'firebase/firestore';
 
 export interface DocumentExtractionProgress {
@@ -797,9 +799,385 @@ export class AntiplagiarismService {
     return this.runFreePublicClientAnalysis(params, !idToken);
   }
 
+  private static readonly FIRESTORE_SAFE_DOC_BYTES = 680_000;
+  private static readonly FIRESTORE_SAFE_CHUNK_BYTES = 500_000;
+  private static readonly FIRESTORE_MAX_INLINE_PARAGRAPHS = 1200;
+
+  private static measureUtf8Bytes(value: unknown): number {
+    try {
+      const json = typeof value === 'string' ? value : JSON.stringify(value);
+      if (typeof TextEncoder !== 'undefined') {
+        return new TextEncoder().encode(json).length;
+      }
+      return unescape(encodeURIComponent(json)).length;
+    } catch {
+      return 0;
+    }
+  }
+
+  private static truncateStr(val: string | undefined | null, maxLen: number): string | undefined {
+    if (typeof val !== 'string') return undefined;
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen - 1)}…` : trimmed;
+  }
+
+  private static stripUndefinedObj<T>(val: T): T {
+    if (val === null || val === undefined || typeof val !== 'object') {
+      return val;
+    }
+    if (Array.isArray(val)) {
+      return val.map((item) =>
+        item === undefined ? null : this.stripUndefinedObj(item)
+      ) as unknown as T;
+    }
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val as Record<string, any>)) {
+      if (v !== undefined) {
+        out[k] = this.stripUndefinedObj(v);
+      }
+    }
+    return out as T;
+  }
+
+  private static compactParagraphForFirestore(
+    p: ParagraphAnalysisItem,
+    level: 0 | 1 | 2 = 0
+  ): Record<string, any> {
+    const isCleanRegular = p.status === 'regular' && p.issueType === 'nenhum';
+    const maxExcerptLen = level === 2 ? 1200 : level === 1 ? 3500 : 8000;
+    const excerpt = this.truncateStr(p.excerpt, maxExcerptLen) || '';
+
+    const isDefaultDesc =
+      p.description === 'Parágrafo com redação autoral e conformidade textual.' ||
+      p.description === 'Redação acadêmica auditada.';
+    const isDefaultAdvisorNote =
+      p.advisorNote === 'Redação satisfatória para leitura do orientador.' ||
+      p.advisorNote === 'Sem pendências para o orientador.';
+    const isDefaultRule = p.abntRule === 'ABNT NBR 10520 / NBR 6023';
+
+    let compactedSentences: any[] | undefined;
+    if (level < 2 && Array.isArray(p.sentences) && p.sentences.length > 0) {
+      const hasFlaggedSentence = p.sentences.some((s) => s.status !== 'clean');
+      if (hasFlaggedSentence || !isCleanRegular) {
+        const filteredSentences =
+          level === 1
+            ? p.sentences.filter((s) => s.status !== 'clean').slice(0, 10)
+            : p.sentences;
+        if (filteredSentences.length > 0) {
+          compactedSentences = filteredSentences.map((s) =>
+            this.stripUndefinedObj({
+              sentenceNumber: s.sentenceNumber,
+              text:
+                level === 1
+                  ? this.truncateStr(s.text, 500) || ''
+                  : this.truncateStr(s.text, 1500) || '',
+              wordCount: s.wordCount,
+              similarityPercent: s.similarityPercent,
+              shingle3Percent: s.shingle3Percent,
+              lexicalOverlapPercent: s.lexicalOverlapPercent,
+              status: s.status,
+              matchedSourceKey: s.matchedSourceKey,
+              matchedSourceTitle: this.truncateStr(s.matchedSourceTitle, 140),
+              matchedSourceUrl: this.truncateStr(s.matchedSourceUrl, 300),
+              matchedSourceDomain: this.truncateStr(s.matchedSourceDomain, 100),
+              matchedExcerpt: this.truncateStr(s.matchedExcerpt, 180),
+            })
+          );
+        }
+      }
+    }
+
+    const maxMatches = level === 2 ? 1 : level === 1 ? 2 : 3;
+    const maxMatchTextLen = level === 2 ? 120 : level === 1 ? 150 : 200;
+
+    const matchingExcerpts =
+      Array.isArray(p.matchingExcerpts) && p.matchingExcerpts.length > 0
+        ? p.matchingExcerpts.slice(0, maxMatches).map((m) =>
+            this.stripUndefinedObj({
+              matchedText: this.truncateStr(m.matchedText, maxMatchTextLen) || '',
+              sourceName: this.truncateStr(m.sourceName, 140) || '',
+              sourceUrl: this.truncateStr(m.sourceUrl, 300),
+              sourceType: m.sourceType,
+              shingleCount: m.shingleCount,
+              containmentPercent: m.containmentPercent,
+            })
+          )
+        : undefined;
+
+    const matchedSources =
+      Array.isArray(p.matchedSources) && p.matchedSources.length > 0
+        ? p.matchedSources.slice(0, maxMatches).map((ms) =>
+            this.stripUndefinedObj({
+              title: this.truncateStr(ms.title, 140) || '',
+              url: this.truncateStr(ms.url, 300) || '',
+              similarityPercent: ms.similarityPercent,
+              similarity: ms.similarity,
+              domain: this.truncateStr(ms.domain, 100),
+              sourceType: ms.sourceType,
+              doi: ms.doi,
+              publishedYear: ms.publishedYear,
+            })
+          )
+        : undefined;
+
+    const characteristicPhrases =
+      level === 0 && Array.isArray(p.characteristicPhrases) && p.characteristicPhrases.length > 0
+        ? p.characteristicPhrases
+            .slice(0, 3)
+            .map((cp) => this.truncateStr(cp, 140) || '')
+            .filter(Boolean)
+        : undefined;
+
+    const includeSuggestedCorrection =
+      Boolean(p.suggestedCorrection) &&
+      p.suggestedCorrection !== p.excerpt &&
+      !isCleanRegular;
+
+    return this.stripUndefinedObj({
+      id: p.id,
+      paragraphNumber: p.paragraphNumber,
+      pageNumber: p.pageNumber,
+      excerpt,
+      wordCount: p.wordCount,
+      status: p.status,
+      issueType: p.issueType,
+      description: isCleanRegular && isDefaultDesc ? undefined : this.truncateStr(p.description, 450),
+      advisorNote: isCleanRegular && isDefaultAdvisorNote ? undefined : this.truncateStr(p.advisorNote, 450),
+      suggestedCorrection: includeSuggestedCorrection
+        ? this.truncateStr(p.suggestedCorrection, level === 2 ? 1200 : 3500)
+        : undefined,
+      abntRule: isCleanRegular && isDefaultRule ? undefined : this.truncateStr(p.abntRule, 200),
+      similarityPercentage: p.similarityPercentage ?? undefined,
+      containmentPercent: p.containmentPercent ?? undefined,
+      jaccardPercent: p.jaccardPercent ?? undefined,
+      lexicalOverlapPercent: p.lexicalOverlapPercent ?? undefined,
+      shingle3Percent: p.shingle3Percent ?? undefined,
+      selfDuplicationMatch: p.selfDuplicationMatch || undefined,
+      citationType: p.citationType,
+      isLegitimateCitation: p.isLegitimateCitation || undefined,
+      isExcludedSection: p.isExcludedSection || undefined,
+      excludedSectionReason: p.excludedSectionReason,
+      stylometryAnomaly: p.stylometryAnomaly || undefined,
+      stylometryNote: p.stylometryAnomaly ? this.truncateStr(p.stylometryNote, 240) : undefined,
+      reviewStatus: p.reviewStatus || 'pending',
+      advisorComment: this.truncateStr(p.advisorComment, 1000),
+      reviewUpdatedAt: p.reviewUpdatedAt,
+      citationDetails: p.citationDetails,
+      matchingExcerpts,
+      characteristicPhrases,
+      matchedSourceHint: this.truncateStr(p.matchedSourceHint, 140),
+      matchedSources,
+      sentences: compactedSentences,
+    });
+  }
+
+  private static hydrateParagraphFromFirestore(raw: any): ParagraphAnalysisItem {
+    const excerpt = raw?.excerpt || '';
+    const isRegular = (raw?.status || 'regular') === 'regular';
+    return {
+      ...raw,
+      id: raw?.id || `p-${raw?.paragraphNumber || 1}`,
+      paragraphNumber: raw?.paragraphNumber || 1,
+      excerpt,
+      wordCount: raw?.wordCount || 0,
+      status: raw?.status || 'regular',
+      issueType: raw?.issueType || 'nenhum',
+      description:
+        raw?.description ||
+        (isRegular ? 'Parágrafo com redação autoral e conformidade textual.' : 'Redação acadêmica auditada.'),
+      advisorNote:
+        raw?.advisorNote ||
+        (isRegular ? 'Redação satisfatória para leitura do orientador.' : 'Sem pendências para o orientador.'),
+      suggestedCorrection: raw?.suggestedCorrection || excerpt,
+      abntRule: raw?.abntRule || 'ABNT NBR 10520 / NBR 6023',
+      reviewStatus: raw?.reviewStatus || 'pending',
+    };
+  }
+
+  private static buildParagraphChunksForFirestore(
+    paragraphs: ParagraphAnalysisItem[],
+    userUid: string,
+    updatedAt: string
+  ): Array<{ chunkIndex: number; userUid: string; paragraphs: Record<string, any>[]; updatedAt: string }> {
+    const chunks: Array<{
+      chunkIndex: number;
+      userUid: string;
+      paragraphs: Record<string, any>[];
+      updatedAt: string;
+    }> = [];
+
+    let currentBatch: Record<string, any>[] = [];
+    const baseOverhead = this.measureUtf8Bytes({
+      chunkIndex: 999,
+      userUid,
+      paragraphs: [],
+      updatedAt,
+    });
+    let currentBytes = baseOverhead;
+
+    for (const para of paragraphs) {
+      let compacted = this.compactParagraphForFirestore(para, 0);
+      let paraBytes = this.measureUtf8Bytes(compacted) + 2;
+
+      if (paraBytes > this.FIRESTORE_SAFE_CHUNK_BYTES - baseOverhead) {
+        compacted = this.compactParagraphForFirestore(para, 1);
+        paraBytes = this.measureUtf8Bytes(compacted) + 2;
+      }
+      if (paraBytes > this.FIRESTORE_SAFE_CHUNK_BYTES - baseOverhead) {
+        compacted = this.compactParagraphForFirestore(para, 2);
+        paraBytes = this.measureUtf8Bytes(compacted) + 2;
+      }
+
+      const exceedsBatch =
+        currentBatch.length > 0 &&
+        (currentBytes + paraBytes > this.FIRESTORE_SAFE_CHUNK_BYTES ||
+          currentBatch.length >= 400);
+
+      if (exceedsBatch) {
+        chunks.push({
+          chunkIndex: chunks.length,
+          userUid,
+          paragraphs: currentBatch,
+          updatedAt,
+        });
+        currentBatch = [];
+        currentBytes = baseOverhead;
+      }
+
+      currentBatch.push(compacted);
+      currentBytes += paraBytes;
+    }
+
+    if (currentBatch.length > 0 || chunks.length === 0) {
+      chunks.push({
+        chunkIndex: chunks.length,
+        userUid,
+        paragraphs: currentBatch,
+        updatedAt,
+      });
+    }
+
+    return chunks;
+  }
+
+  private static compactReportMetadataForFirestore(
+    report: AntiplagiarismReport,
+    reportId: string,
+    currentUid: string,
+    meta: {
+      userUid?: string;
+      userEmail?: string;
+      advisorEmail?: string;
+      advisorUid?: string;
+    } | undefined,
+    authEmail: string | null | undefined,
+    updatedAt: string,
+    aggressiveTrim = false
+  ): Record<string, any> {
+    const maxWebSources = aggressiveTrim ? 10 : 25;
+    const maxRankedSources = aggressiveTrim ? 15 : 35;
+    const maxAuditList = aggressiveTrim ? 40 : 120;
+
+    const compactWebSources = (report.groundingWebSources || [])
+      .slice(0, maxWebSources)
+      .map((s) =>
+        this.stripUndefinedObj({
+          title: this.truncateStr(s.title, 150) || '',
+          url: this.truncateStr(s.url, 300) || '',
+          snippet: aggressiveTrim ? undefined : this.truncateStr(s.snippet, 160),
+          domain: this.truncateStr(s.domain, 100),
+          sourceType: s.sourceType,
+          publishedYear: s.publishedYear,
+          doi: s.doi,
+        })
+      );
+
+    const compactRankedSources = (report.rankedSources || [])
+      .slice(0, maxRankedSources)
+      .map((rs) =>
+        this.stripUndefinedObj({
+          sourceKey: rs.sourceKey,
+          title: this.truncateStr(rs.title, 150) || '',
+          url: this.truncateStr(rs.url, 300),
+          domain: this.truncateStr(rs.domain, 100) || '',
+          sourceType: rs.sourceType,
+          matchedParagraphsCount: rs.matchedParagraphsCount,
+          matchedSentencesCount: rs.matchedSentencesCount,
+          matchedParagraphNumbers: (rs.matchedParagraphNumbers || []).slice(0, 60),
+          documentSharePercent: rs.documentSharePercent,
+          maxContainmentPercent: rs.maxContainmentPercent,
+          sampleExcerpts: aggressiveTrim
+            ? []
+            : (rs.sampleExcerpts || [])
+                .slice(0, 2)
+                .map((ex) => this.truncateStr(ex, 160) || '')
+                .filter(Boolean),
+          doi: rs.doi,
+          publishedYear: rs.publishedYear,
+        })
+      );
+
+    const compactAbntAudit = report.abntCrossReferenceAudit
+      ? this.stripUndefinedObj({
+          ...report.abntCrossReferenceAudit,
+          citedWorks: (report.abntCrossReferenceAudit.citedWorks || []).slice(0, maxAuditList),
+          missingInReferences: (report.abntCrossReferenceAudit.missingInReferences || []).slice(0, maxAuditList),
+          uncitedReferences: (report.abntCrossReferenceAudit.uncitedReferences || [])
+            .slice(0, maxAuditList)
+            .map((ref) => this.truncateStr(ref, 180) || ''),
+        })
+      : null;
+
+    return this.stripUndefinedObj({
+      id: reportId,
+      userUid: currentUid,
+      userEmail: meta?.userEmail || authEmail || report.userEmail || '',
+      advisorEmail: meta?.advisorEmail || report.advisorEmail || '',
+      advisorUid: meta?.advisorUid || report.advisorUid || '',
+      tccTitle: this.truncateStr(report.tccTitle, 300) || 'Trabalho de Conclusão de Curso (TCC)',
+      analyzedAt: report.analyzedAt || updatedAt,
+      engineLabel: this.truncateStr(report.engineLabel, 180) || report.usedEngine || 'deterministic_shingles_sources',
+      usedEngine: report.usedEngine || 'deterministic_shingles_sources',
+      groundingWebSources: compactWebSources,
+      webGroundingSourcesCount:
+        report.webGroundingSourcesCount ?? (report.groundingWebSources?.length ?? 0),
+      queriedSourcesStatus: report.queriedSourcesStatus || [],
+      overallSimilarityScore: report.overallSimilarityScore ?? null,
+      weightedSimilarityScore: report.weightedSimilarityScore ?? null,
+      originalityScore: report.originalityScore ?? null,
+      averageLexicalOverlapScore: report.averageLexicalOverlapScore ?? null,
+      riskLevel: report.riskLevel,
+      advisorAttentionCount: report.advisorAttentionCount,
+      abntIssuesCount: report.abntIssuesCount,
+      abntCrossReferenceAudit: compactAbntAudit,
+      abntCaseConsistency: report.abntCaseConsistency || null,
+      stylometry: report.stylometry || null,
+      referenceComparisonSummary: report.referenceComparisonSummary || null,
+      ignoredDomains: (report.ignoredDomains || []).slice(0, 50),
+      selfDuplicationPairs: (report.selfDuplicationPairs || []).slice(0, aggressiveTrim ? 30 : 100),
+      studentName: this.truncateStr(report.studentName, 160) || '',
+      advisorName: this.truncateStr(report.advisorName, 160) || '',
+      course: this.truncateStr(report.course, 160) || '',
+      totalWords: report.totalWords,
+      totalParagraphs: report.totalParagraphs ?? report.paragraphs?.length ?? 0,
+      pdfPagesCount: report.pdfPagesCount ?? null,
+      removedHeadersFootersCount: report.removedHeadersFootersCount ?? null,
+      rankedSources: compactRankedSources,
+      isFreeGuestMode: Boolean(report.isFreeGuestMode),
+      executiveSummary: this.truncateStr(report.executiveSummary, 1800) || '',
+      generalRecommendations: (report.generalRecommendations || [])
+        .slice(0, 20)
+        .map((r) => this.truncateStr(r, 300) || ''),
+      optionsUsed: report.optionsUsed || null,
+      updatedAt,
+    });
+  }
+
   /**
-   * Salva o relatório de auditoria antiplágio no Firestore (coleção antiplagiarism_reports).
-   * Campos obrigatórios: userUid, título, data, motor usado, fontes consultadas, score e parágrafos.
+   * Salva o relatório de auditoria antiplágio no Firestore (coleção antiplagiarism_reports),
+   * compactando duplicações e particionando automaticamente em subcoleção paragraph_chunks
+   * quando o trabalho for extenso, garantindo que nenhum documento ultrapasse 1 MiB.
    */
   static async saveReportToFirestore(
     report: AntiplagiarismReport,
@@ -822,109 +1200,212 @@ export class AntiplagiarismService {
 
     const reportId = report.id || `report-${Date.now()}`;
     const reportRef = doc(db, 'antiplagiarism_reports', reportId);
+    const updatedAt = new Date().toISOString();
+    const sourceParagraphs = Array.isArray(report.paragraphs) ? report.paragraphs : [];
 
-    const stripUndefined = (val: any): any => {
-      if (val === undefined) return null;
-      if (val === null || typeof val !== 'object') return val;
-      if (Array.isArray(val)) return val.map(stripUndefined);
-      const out: Record<string, any> = {};
-      for (const [k, v] of Object.entries(val)) {
-        if (v !== undefined) {
-          out[k] = stripUndefined(v);
+    let baseMetadata = this.compactReportMetadataForFirestore(
+      report,
+      reportId,
+      currentUid,
+      meta,
+      auth?.currentUser?.email,
+      updatedAt,
+      false
+    );
+
+    // Tenta armazenar em documento único compactado (nível 0 -> nível 1) se respeitar o limite seguro
+    const canTryInline = sourceParagraphs.length <= this.FIRESTORE_MAX_INLINE_PARAGRAPHS;
+    if (canTryInline) {
+      const level0Paragraphs = sourceParagraphs.map((p) => this.compactParagraphForFirestore(p, 0));
+      const inlineDocL0 = {
+        ...baseMetadata,
+        paragraphs: level0Paragraphs,
+        paragraphsChunked: false,
+        paragraphChunksCount: 0,
+      };
+
+      if (this.measureUtf8Bytes(inlineDocL0) <= this.FIRESTORE_SAFE_DOC_BYTES) {
+        try {
+          await setDoc(reportRef, inlineDocL0, { merge: true });
+          return reportId;
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `antiplagiarism_reports/${reportId}`);
         }
       }
-      return out;
+
+      const level1Paragraphs = sourceParagraphs.map((p) => this.compactParagraphForFirestore(p, 1));
+      const inlineDocL1 = {
+        ...baseMetadata,
+        paragraphs: level1Paragraphs,
+        paragraphsChunked: false,
+        paragraphChunksCount: 0,
+      };
+
+      if (this.measureUtf8Bytes(inlineDocL1) <= this.FIRESTORE_SAFE_DOC_BYTES) {
+        try {
+          await setDoc(reportRef, inlineDocL1, { merge: true });
+          return reportId;
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `antiplagiarism_reports/${reportId}`);
+        }
+      }
+    }
+
+    // Relatório extenso: garante metadados compactos + particiona parágrafos em subcoleção paragraph_chunks
+    const chunks = this.buildParagraphChunksForFirestore(sourceParagraphs, currentUid, updatedAt);
+    let parentDoc = {
+      ...baseMetadata,
+      paragraphs: [],
+      paragraphsChunked: true,
+      paragraphChunksCount: chunks.length,
     };
 
-    const docPayload = stripUndefined({
-      id: reportId,
-      userUid: currentUid,
-      userEmail: meta?.userEmail || auth?.currentUser?.email || report.userEmail || '',
-      advisorEmail: meta?.advisorEmail || report.advisorEmail || '',
-      advisorUid: meta?.advisorUid || report.advisorUid || '',
-      título: report.tccTitle || 'Trabalho de Conclusão de Curso (TCC)',
-      title: report.tccTitle || 'Trabalho de Conclusão de Curso (TCC)',
-      data: report.analyzedAt || new Date().toISOString(),
-      analyzedAt: report.analyzedAt || new Date().toISOString(),
-      motorUsado: report.engineLabel || report.usedEngine || 'deterministic_shingles_sources',
-      usedEngine: report.usedEngine || 'deterministic_shingles_sources',
-      fontesConsultadas: report.groundingWebSources || [],
-      fontesConsultadasCount: report.webGroundingSourcesCount || (report.groundingWebSources?.length ?? 0),
-      queriedSourcesStatus: report.queriedSourcesStatus || [],
-      score: report.overallSimilarityScore ?? null,
-      weightedSimilarityScore: report.weightedSimilarityScore ?? null,
-      originalityScore: report.originalityScore ?? null,
-      averageLexicalOverlapScore: report.averageLexicalOverlapScore ?? null,
-      riskLevel: report.riskLevel,
-      advisorAttentionCount: report.advisorAttentionCount,
-      abntIssuesCount: report.abntIssuesCount,
-      parágrafos: report.paragraphs,
-      paragraphs: report.paragraphs,
-      abntCrossReferenceAudit: report.abntCrossReferenceAudit || null,
-      abntCaseConsistency: report.abntCaseConsistency || null,
-      stylometry: report.stylometry || null,
-      referenceComparisonSummary: report.referenceComparisonSummary || null,
-      ignoredDomains: report.ignoredDomains || [],
-      selfDuplicationPairs: report.selfDuplicationPairs || [],
-      studentName: report.studentName || '',
-      advisorName: report.advisorName || '',
-      course: report.course || '',
-      totalWords: report.totalWords,
-      totalParagraphs: report.totalParagraphs,
-      pdfPagesCount: report.pdfPagesCount ?? null,
-      removedHeadersFootersCount: report.removedHeadersFootersCount ?? null,
-      rankedSources: report.rankedSources || [],
-      isFreeGuestMode: Boolean(report.isFreeGuestMode),
-      executiveSummary: report.executiveSummary,
-      generalRecommendations: report.generalRecommendations,
-      optionsUsed: report.optionsUsed || null,
-      updatedAt: new Date().toISOString(),
-    });
+    if (this.measureUtf8Bytes(parentDoc) > this.FIRESTORE_SAFE_DOC_BYTES) {
+      baseMetadata = this.compactReportMetadataForFirestore(
+        report,
+        reportId,
+        currentUid,
+        meta,
+        auth?.currentUser?.email,
+        updatedAt,
+        true
+      );
+      parentDoc = {
+        ...baseMetadata,
+        paragraphs: [],
+        paragraphsChunked: true,
+        paragraphChunksCount: chunks.length,
+      };
+    }
 
     try {
-      await setDoc(reportRef, docPayload, { merge: true });
+      await setDoc(reportRef, parentDoc, { merge: true });
+
+      const chunksCol = collection(db, 'antiplagiarism_reports', reportId, 'paragraph_chunks');
+      const existingSnap = await getDocs(chunksCol).catch(() => null);
+
+      const batchSize = 350;
+      for (let i = 0; i < chunks.length; i += batchSize) {
+        const batch = writeBatch(db);
+        const slice = chunks.slice(i, i + batchSize);
+        for (const chunk of slice) {
+          const chunkRef = doc(chunksCol, `chunk_${chunk.chunkIndex}`);
+          batch.set(chunkRef, chunk);
+        }
+        await batch.commit();
+      }
+
+      if (existingSnap && !existingSnap.empty) {
+        const validIds = new Set(chunks.map((c) => `chunk_${c.chunkIndex}`));
+        const staleDocs = existingSnap.docs.filter((d) => !validIds.has(d.id));
+        if (staleDocs.length > 0) {
+          const cleanupBatch = writeBatch(db);
+          staleDocs.forEach((d) => cleanupBatch.delete(d.ref));
+          await cleanupBatch.commit();
+        }
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `antiplagiarism_reports/${reportId}`);
     }
+
     return reportId;
   }
 
   /**
+   * Hidrata os parágrafos completos de um relatório particionado em subcoleção paragraph_chunks.
+   */
+  static async loadReportParagraphsFromChunks(reportId: string): Promise<ParagraphAnalysisItem[]> {
+    const db = getDbSafe();
+    if (!db || !reportId) return [];
+    const chunksCol = collection(db, 'antiplagiarism_reports', reportId, 'paragraph_chunks');
+    try {
+      const snap = await getDocs(chunksCol);
+      const sorted = snap.docs
+        .map((d) => d.data() as { chunkIndex?: number; paragraphs?: any[] })
+        .sort((a, b) => (a.chunkIndex ?? 0) - (b.chunkIndex ?? 0));
+      const all: ParagraphAnalysisItem[] = [];
+      for (const chunk of sorted) {
+        if (Array.isArray(chunk.paragraphs)) {
+          for (const rawPara of chunk.paragraphs) {
+            all.push(this.hydrateParagraphFromFirestore(rawPara));
+          }
+        }
+      }
+      return all;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, `antiplagiarism_reports/${reportId}/paragraph_chunks`);
+    }
+  }
+
+  /**
    * Atualiza o fluxo de revisão interativa do orientador (status e comentário por parágrafo)
-   * em um relatório existente no Firestore, respeitando as regras de segurança para autor,
-   * orientador verificado ou administrador.
+   * em um relatório existente no Firestore, respeitando limite de 1 MiB e chunks se aplicável.
    */
   static async updateReportParagraphReview(
     reportId: string,
-    paragraphs: ParagraphAnalysisItem[]
+    paragraphs: ParagraphAnalysisItem[],
+    meta?: { isChunked?: boolean; userUid?: string }
   ): Promise<void> {
     const db = getDbSafe();
     if (!db || !reportId) {
       throw new Error('Firestore não inicializado ou ID de relatório ausente.');
     }
 
-    const stripUndefined = (val: any): any => {
-      if (val === undefined) return null;
-      if (val === null || typeof val !== 'object') return val;
-      if (Array.isArray(val)) return val.map(stripUndefined);
-      const out: Record<string, any> = {};
-      for (const [k, v] of Object.entries(val)) {
-        if (v !== undefined) {
-          out[k] = stripUndefined(v);
-        }
-      }
-      return out;
-    };
-
-    const cleanParagraphs = stripUndefined(paragraphs);
     const reportRef = doc(db, 'antiplagiarism_reports', reportId);
+    const updatedAt = new Date().toISOString();
+    const compactedL0 = paragraphs.map((p) => this.compactParagraphForFirestore(p, 0));
+    const canUpdateInline =
+      !meta?.isChunked &&
+      compactedL0.length <= this.FIRESTORE_MAX_INLINE_PARAGRAPHS &&
+      this.measureUtf8Bytes({ paragraphs: compactedL0, updatedAt }) <= 600_000;
+
+    if (canUpdateInline) {
+      try {
+        await updateDoc(reportRef, {
+          paragraphs: compactedL0,
+          updatedAt,
+        });
+        return;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `antiplagiarism_reports/${reportId}`);
+      }
+    }
 
     try {
-      await updateDoc(reportRef, {
-        paragraphs: cleanParagraphs,
-        parágrafos: cleanParagraphs,
-        updatedAt: new Date().toISOString(),
-      });
+      const parentSnap = await getDoc(reportRef);
+      const ownerUid =
+        meta?.userUid ||
+        (parentSnap.exists() ? (parentSnap.data() as any)?.userUid : undefined) ||
+        getAuthSafe()?.currentUser?.uid ||
+        '';
+      const chunks = this.buildParagraphChunksForFirestore(paragraphs, ownerUid, updatedAt);
+      const chunksCol = collection(db, 'antiplagiarism_reports', reportId, 'paragraph_chunks');
+      const existingSnap = await getDocs(chunksCol).catch(() => null);
+      const existingIds = new Set(existingSnap ? existingSnap.docs.map((d) => d.id) : []);
+
+      const batchSize = 350;
+      for (let i = 0; i < chunks.length; i += batchSize) {
+        const batch = writeBatch(db);
+        const slice = chunks.slice(i, i + batchSize);
+        for (const chunk of slice) {
+          const chunkId = `chunk_${chunk.chunkIndex}`;
+          const chunkRef = doc(chunksCol, chunkId);
+          if (existingIds.has(chunkId)) {
+            batch.update(chunkRef, { paragraphs: chunk.paragraphs, updatedAt });
+          } else {
+            batch.set(chunkRef, chunk);
+          }
+        }
+        if (i === 0) {
+          batch.update(reportRef, {
+            paragraphs: [],
+            paragraphsChunked: true,
+            paragraphChunksCount: chunks.length,
+            updatedAt,
+          });
+        }
+        await batch.commit();
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `antiplagiarism_reports/${reportId}`);
     }
@@ -972,10 +1453,17 @@ export class AntiplagiarismService {
           if (seenIds.has(d.id)) return;
           seenIds.add(d.id);
           const data = d.data() as any;
+          const rawParagraphs = Array.isArray(data.paragraphs)
+            ? data.paragraphs
+            : Array.isArray(data['parágrafos'])
+            ? data['parágrafos']
+            : [];
+          const hydratedParagraphs = rawParagraphs.map((p: any) => this.hydrateParagraphFromFirestore(p));
+
           reports.push({
             id: d.id,
-            analyzedAt: data.data || data.analyzedAt || new Date().toISOString(),
-            tccTitle: data.título || data.title || 'TCC sem título',
+            analyzedAt: data.analyzedAt || data.data || new Date().toISOString(),
+            tccTitle: data.tccTitle || data['título'] || data.title || 'TCC sem título',
             studentName: data.studentName,
             advisorName: data.advisorName,
             advisorEmail: data.advisorEmail,
@@ -983,26 +1471,33 @@ export class AntiplagiarismService {
             course: data.course,
             userUid: data.userUid,
             userEmail: data.userEmail,
+            paragraphsChunked: Boolean(data.paragraphsChunked),
+            paragraphChunksCount: typeof data.paragraphChunksCount === 'number' ? data.paragraphChunksCount : 0,
             totalWords: data.totalWords || 0,
-            totalParagraphs: data.totalParagraphs || (Array.isArray(data.parágrafos) ? data.parágrafos.length : 0),
+            totalParagraphs: data.totalParagraphs || hydratedParagraphs.length,
             pdfPagesCount: data.pdfPagesCount ?? undefined,
             removedHeadersFootersCount: data.removedHeadersFootersCount ?? undefined,
             rankedSources: Array.isArray(data.rankedSources) ? data.rankedSources : undefined,
             isFreeGuestMode: Boolean(data.isFreeGuestMode),
-            overallSimilarityScore: typeof data.score === 'number' ? data.score : (data.overallSimilarityScore ?? null),
-            weightedSimilarityScore: data.weightedSimilarityScore ?? data.score ?? null,
+            overallSimilarityScore:
+              typeof data.overallSimilarityScore === 'number'
+                ? data.overallSimilarityScore
+                : typeof data.score === 'number'
+                ? data.score
+                : null,
+            weightedSimilarityScore: data.weightedSimilarityScore ?? data.score ?? data.overallSimilarityScore ?? null,
             originalityScore: data.originalityScore ?? null,
             averageLexicalOverlapScore: data.averageLexicalOverlapScore ?? null,
             riskLevel: data.riskLevel || 'baixo',
             advisorAttentionCount: data.advisorAttentionCount || 0,
             abntIssuesCount: data.abntIssuesCount || 0,
-            paragraphs: data.parágrafos || data.paragraphs || [],
+            paragraphs: hydratedParagraphs,
             executiveSummary: data.executiveSummary || '',
             generalRecommendations: data.generalRecommendations || [],
             usedEngine: data.usedEngine || 'deterministic_shingles_sources',
-            engineLabel: data.motorUsado || data.engineLabel,
-            groundingWebSources: data.fontesConsultadas || data.groundingWebSources || [],
-            webGroundingSourcesCount: data.fontesConsultadasCount || 0,
+            engineLabel: data.engineLabel || data.motorUsado,
+            groundingWebSources: data.groundingWebSources || data.fontesConsultadas || [],
+            webGroundingSourcesCount: data.webGroundingSourcesCount ?? data.fontesConsultadasCount ?? 0,
             queriedSourcesStatus: data.queriedSourcesStatus || [],
             abntCrossReferenceAudit: data.abntCrossReferenceAudit || undefined,
             abntCaseConsistency: data.abntCaseConsistency || undefined,
@@ -1023,13 +1518,20 @@ export class AntiplagiarismService {
   }
 
   /**
-   * Exclui um relatório do histórico no Firestore.
+   * Exclui um relatório (e seus eventuais chunks particionados) do histórico no Firestore.
    */
   static async deleteReport(reportId: string): Promise<void> {
     const db = getDbSafe();
     if (!db || !reportId) return;
     const reportRef = doc(db, 'antiplagiarism_reports', reportId);
     try {
+      const chunksCol = collection(db, 'antiplagiarism_reports', reportId, 'paragraph_chunks');
+      const chunkSnap = await getDocs(chunksCol).catch(() => null);
+      if (chunkSnap && !chunkSnap.empty) {
+        const batch = writeBatch(db);
+        chunkSnap.docs.forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
       await deleteDoc(reportRef);
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `antiplagiarism_reports/${reportId}`);

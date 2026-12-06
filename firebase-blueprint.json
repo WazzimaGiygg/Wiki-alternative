@@ -415,9 +415,23 @@
         "isFreeGuestMode": { "type": "boolean" },
         "executiveSummary": { "type": "string" },
         "generalRecommendations": { "type": "array" },
-        "paragraphs": { "type": "array" }
+        "paragraphs": { "type": "array" },
+        "paragraphsChunked": { "type": "boolean" },
+        "paragraphChunksCount": { "type": "number" }
       },
       "required": ["id", "userUid", "tccTitle", "analyzedAt", "usedEngine", "overallSimilarityScore", "paragraphs"]
+    },
+    "AntiplagiarismParagraphChunk": {
+      "title": "AntiplagiarismParagraphChunk",
+      "description": "Bloco particionado de parágrafos para relatórios antiplágio extensos (abaixo do limite de 1 MiB por documento do Firestore)",
+      "type": "object",
+      "properties": {
+        "chunkIndex": { "type": "number" },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "paragraphs": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["chunkIndex", "userUid", "paragraphs"]
     }
   },
   "firestore": {
@@ -524,6 +538,10 @@
     "/antiplagiarism_reports/{reportId}": {
       "schema": "AntiplagiarismReport",
       "description": "Relatórios de auditoria antiplágio e análise de TCC acessíveis apenas pelo autor, orientador e admins"
+    },
+    "/antiplagiarism_reports/{reportId}/paragraph_chunks/{chunkId}": {
+      "schema": "AntiplagiarismParagraphChunk",
+      "description": "Subcoleção de blocos particionados de parágrafos para relatórios antiplágio extensos dentro do limite de 1 MiB do Firestore"
     }
   }
 }
