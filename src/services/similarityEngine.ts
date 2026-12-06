@@ -11,7 +11,12 @@ import type {
   AbntCrossReferenceAudit,
   AbntCaseConsistencyReport,
   AbntCitedWorkItem,
+  AntiplagiarismReport,
+  ParagraphAnalysisItem,
+  PlagiarismRiskLevel,
+  RankedPlagiarismSource,
   SelfDuplicationPair,
+  SentenceAnalysisItem,
   SourceKind,
   StylometryReport,
   StylometryShiftItem,
@@ -66,6 +71,7 @@ export interface ParagraphSimilarityAnalysis {
     authors?: string[];
   }[];
   characteristicPhrases: string[]; // 2 a 3 frases características extraídas
+  sentences: SentenceAnalysisItem[];
 }
 
 export interface SourceQueryResult {
@@ -88,6 +94,7 @@ export interface SourceStatusReport {
     | 'openalex'
     | 'arxiv'
     | 'doaj'
+    | 'semantic_scholar'
     | 'custom_reference'
     | 'google_grounding';
   displayName: string;
@@ -681,6 +688,7 @@ export function analyzeParagraphDeterministically(
 
   if (allTextIsLegitimateQuote && legitCheck.isLegitimate) {
     const fullShingles = generateShingles(fullWords, k);
+    const exemptSentences = analyzeSentencesDeterministically(originalText, [], true, false);
     return {
       paragraphId,
       paragraphNumber,
@@ -703,6 +711,7 @@ export function analyzeParagraphDeterministically(
       matchingExcerpts: [],
       matchedSources: [],
       characteristicPhrases,
+      sentences: exemptSentences,
     };
   }
 
@@ -795,6 +804,8 @@ export function analyzeParagraphDeterministically(
       (b.lexicalOverlapPercent || 0) - (a.lexicalOverlapPercent || 0)
   );
 
+  const sentenceAnalyses = analyzeSentencesDeterministically(originalText, sources, false, false);
+
   return {
     paragraphId,
     paragraphNumber,
@@ -819,6 +830,425 @@ export function analyzeParagraphDeterministically(
     matchingExcerpts: allMatchingExcerpts,
     matchedSources: matchedSourcesList,
     characteristicPhrases,
+    sentences: sentenceAnalyses,
+  };
+}
+
+export function makePlagiarismSourceKey(url?: string, title?: string): string {
+  const normalizedUrl = (url || '').trim().toLowerCase().replace(/\/+$/, '');
+  if (normalizedUrl) return normalizedUrl;
+  return `title:${normalizeText(title || 'fonte-desconhecida')}`;
+}
+
+export function extractSourceDomainLabel(url?: string, fallbackTitle?: string): string {
+  if (url) {
+    try {
+      const host = new URL(url).hostname.replace(/^www\./, '');
+      if (host) return host;
+    } catch {
+      if (url.startsWith('/')) return 'wikiworldweb.local';
+    }
+  }
+  return (fallbackTitle || 'Documento / Fonte Externa').slice(0, 48);
+}
+
+/**
+ * Divide um parágrafo em sentenças individuais preservando citações ABNT (ex: p. 45, et al.).
+ */
+export function splitParagraphIntoSentences(paragraphText: string): string[] {
+  if (!paragraphText || typeof paragraphText !== 'string') return [];
+  // Protege abreviações acadêmicas comuns contra quebra falsa
+  const protectedText = paragraphText
+    .replace(/\b(p|pp|et al|op|cit|apud|ed|vol|v|n|nr|cap|fig|tab|prof|dr|dra|sr|sra)\.\s+/gi, (m) =>
+      m.replace('.', '§DOT§')
+    );
+
+  const parts = protectedText
+    .split(/(?<=[.!?])\s+(?=[A-ZÀ-Ú0-9"“(\[])/)
+    .map((s) => s.replace(/§DOT§/g, '.').trim())
+    .filter((s) => s.length > 0);
+
+  if (parts.length === 0) return [paragraphText.trim()];
+
+  // Mescla fragmentos curtos (< 3 palavras) com a sentença anterior quando aplicável
+  const merged: string[] = [];
+  for (const part of parts) {
+    const wc = part.split(/\s+/).filter(Boolean).length;
+    if (merged.length > 0 && wc < 3) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${part}`;
+    } else {
+      merged.push(part);
+    }
+  }
+  return merged;
+}
+
+/**
+ * Análise frase a frase estilo Plagius: classifica cada sentença individualmente
+ * contra as fontes indexadas, preservando isenção ABNT quando a frase traz citação direta regular.
+ */
+export function analyzeSentencesDeterministically(
+  paragraphText: string,
+  sources: PreparedSourceDocument[],
+  isWholeParagraphLegitimateCitation = false,
+  isExcludedSection = false
+): SentenceAnalysisItem[] {
+  const rawSentences = splitParagraphIntoSentences(paragraphText);
+  if (rawSentences.length === 0) return [];
+
+  return rawSentences.map((sentText, sIdx) => {
+    const sentWords = tokenizeWords(normalizeText(sentText));
+    const wordCount = sentWords.length;
+
+    if (isExcludedSection) {
+      return {
+        sentenceNumber: sIdx + 1,
+        text: sentText,
+        wordCount,
+        similarityPercent: 0,
+        shingle3Percent: 0,
+        lexicalOverlapPercent: 0,
+        status: 'clean',
+      };
+    }
+
+    const sentLegit = detectLegitimateAbntCitation(sentText);
+    if (isWholeParagraphLegitimateCitation || sentLegit.isLegitimate) {
+      return {
+        sentenceNumber: sIdx + 1,
+        text: sentText,
+        wordCount,
+        similarityPercent: 0,
+        shingle3Percent: 0,
+        lexicalOverlapPercent: 0,
+        status: 'abnt_exempt',
+      };
+    }
+
+    if (wordCount < 4 || sources.length === 0) {
+      return {
+        sentenceNumber: sIdx + 1,
+        text: sentText,
+        wordCount,
+        similarityPercent: 0,
+        shingle3Percent: 0,
+        lexicalOverlapPercent: 0,
+        status: 'clean',
+      };
+    }
+
+    const kPrimary = wordCount >= 8 ? 5 : 3;
+    const sentShinglePrimary = new Set(generateShingles(sentWords, kPrimary));
+    const sentShingle3 = new Set(generateShingles(sentWords, 3));
+    const sentStems = extractContentStems(sentWords);
+
+    let bestSim = 0;
+    let bestShingle3 = 0;
+    let bestLex = 0;
+    let bestSource: PreparedSourceDocument | null = null;
+    let bestExcerpt = '';
+
+    for (const src of sources) {
+      if (src.shingleSet.size === 0 && src.contentStems.size === 0) continue;
+
+      const targetShingleSet = kPrimary === 5 ? src.shingleSet : src.shingle3Set;
+      const primaryContainment =
+        sentShinglePrimary.size > 0
+          ? Math.round(calculateContainment(sentShinglePrimary, targetShingleSet) * 100)
+          : 0;
+      const shingle3Pct =
+        sentShingle3.size > 0
+          ? Math.round(calculateContainment(sentShingle3, src.shingle3Set) * 100)
+          : 0;
+      const lexPct =
+        sentStems.size >= 3
+          ? Math.round(calculateContainment(sentStems, src.contentStems) * 100)
+          : 0;
+
+      const scoreRank = primaryContainment * 2 + shingle3Pct + lexPct * 0.5;
+      const bestRank = bestSim * 2 + bestShingle3 + bestLex * 0.5;
+
+      if (scoreRank > bestRank && (primaryContainment > 0 || shingle3Pct >= 25 || lexPct >= 50)) {
+        bestSim = primaryContainment;
+        bestShingle3 = shingle3Pct;
+        bestLex = lexPct;
+        bestSource = src;
+        const excerpts =
+          primaryContainment > 0
+            ? extractMatchingExcerpts(sentWords, src.words, src.title, src.url, src.sourceType, kPrimary)
+            : extractMatchingExcerpts(sentWords, src.words, src.title, src.url, src.sourceType, 3);
+        bestExcerpt = excerpts[0]?.matchedText || '';
+      }
+    }
+
+    let status: SentenceAnalysisItem['status'] = 'clean';
+    if (bestSim >= 45 || (wordCount >= 6 && bestShingle3 >= 55)) {
+      status = 'high';
+    } else if (bestSim >= 15 || bestShingle3 >= 28 || bestLex >= 55) {
+      status = 'moderate';
+    }
+
+    return {
+      sentenceNumber: sIdx + 1,
+      text: sentText,
+      wordCount,
+      similarityPercent: bestSim,
+      shingle3Percent: bestShingle3,
+      lexicalOverlapPercent: bestLex,
+      status,
+      matchedSourceKey: bestSource ? makePlagiarismSourceKey(bestSource.url, bestSource.title) : undefined,
+      matchedSourceTitle: bestSource ? bestSource.title : undefined,
+      matchedSourceUrl: bestSource ? bestSource.url : undefined,
+      matchedSourceDomain: bestSource
+        ? extractSourceDomainLabel(bestSource.url, bestSource.title)
+        : undefined,
+      matchedExcerpt: bestExcerpt || undefined,
+    };
+  });
+}
+
+/**
+ * Agrupa e ranqueia fontes encontradas estilo Plagius ("Fontes Encontradas"),
+ * ordenadas pela participação ponderada no documento e maior contenção detectada.
+ */
+export function buildRankedSourcesFromParagraphs(
+  paragraphs: ParagraphAnalysisItem[]
+): RankedPlagiarismSource[] {
+  const auditedParagraphs = paragraphs.filter((p) => !p.isExcludedSection);
+  const totalAuditedWords = auditedParagraphs.reduce((acc, p) => acc + Math.max(1, p.wordCount), 0);
+
+  const sourceMap = new Map<
+    string,
+    {
+      sourceKey: string;
+      title: string;
+      url?: string;
+      domain: string;
+      sourceType: SourceKind;
+      paragraphNums: Set<number>;
+      matchedWordsAccum: number;
+      matchedSentencesCount: number;
+      maxContainmentPercent: number;
+      excerpts: Set<string>;
+      doi?: string;
+      publishedYear?: number;
+      authors?: string[];
+    }
+  >();
+
+  for (const p of auditedParagraphs) {
+    if (p.isLegitimateCitation) continue;
+
+    if (Array.isArray(p.matchedSources)) {
+      for (const ms of p.matchedSources) {
+        const key = makePlagiarismSourceKey(ms.url, ms.title);
+        const sim = ms.similarityPercent ?? ms.similarity ?? 0;
+        const existing = sourceMap.get(key) || {
+          sourceKey: key,
+          title: ms.title,
+          url: ms.url || undefined,
+          domain: ms.domain || extractSourceDomainLabel(ms.url, ms.title),
+          sourceType: (ms.sourceType as SourceKind) || 'web',
+          paragraphNums: new Set<number>(),
+          matchedWordsAccum: 0,
+          matchedSentencesCount: 0,
+          maxContainmentPercent: 0,
+          excerpts: new Set<string>(),
+          doi: ms.doi,
+          publishedYear: ms.publishedYear,
+          authors: ms.authors,
+        };
+
+        existing.paragraphNums.add(p.paragraphNumber);
+        existing.matchedWordsAccum += Math.round((sim / 100) * Math.max(1, p.wordCount));
+        if (sim > existing.maxContainmentPercent) {
+          existing.maxContainmentPercent = sim;
+        }
+        sourceMap.set(key, existing);
+      }
+    }
+
+    if (Array.isArray(p.matchingExcerpts)) {
+      for (const ex of p.matchingExcerpts) {
+        const key = makePlagiarismSourceKey(ex.sourceUrl, ex.sourceName);
+        const target = sourceMap.get(key);
+        if (target && ex.matchedText) {
+          target.excerpts.add(ex.matchedText);
+        }
+      }
+    }
+
+    if (Array.isArray(p.sentences)) {
+      for (const s of p.sentences) {
+        if (s.status === 'clean' || s.status === 'abnt_exempt') continue;
+        const key = s.matchedSourceKey || makePlagiarismSourceKey(s.matchedSourceUrl, s.matchedSourceTitle);
+        if (!key || key === 'title:fonte desconhecida') continue;
+        const target = sourceMap.get(key);
+        if (target) {
+          target.matchedSentencesCount += 1;
+          if (s.matchedExcerpt) target.excerpts.add(s.matchedExcerpt);
+        }
+      }
+    }
+  }
+
+  const ranked: RankedPlagiarismSource[] = [];
+  for (const item of sourceMap.values()) {
+    const share =
+      totalAuditedWords > 0
+        ? Math.min(100, Math.max(1, Math.round((item.matchedWordsAccum / totalAuditedWords) * 100)))
+        : 0;
+    ranked.push({
+      sourceKey: item.sourceKey,
+      title: item.title,
+      url: item.url,
+      domain: item.domain,
+      sourceType: item.sourceType,
+      matchedParagraphsCount: item.paragraphNums.size,
+      matchedSentencesCount: item.matchedSentencesCount,
+      matchedParagraphNumbers: Array.from(item.paragraphNums).sort((a, b) => a - b),
+      documentSharePercent: item.matchedWordsAccum === 0 ? 0 : share,
+      maxContainmentPercent: item.maxContainmentPercent,
+      sampleExcerpts: Array.from(item.excerpts).slice(0, 3),
+      doi: item.doi,
+      publishedYear: item.publishedYear,
+      authors: item.authors,
+    });
+  }
+
+  ranked.sort(
+    (a, b) =>
+      b.documentSharePercent - a.documentSharePercent ||
+      b.maxContainmentPercent - a.maxContainmentPercent ||
+      b.matchedSentencesCount - a.matchedSentencesCount
+  );
+
+  return ranked;
+}
+
+/**
+ * Recalcula ao vivo (estilo Plagius) o relatório completo após o usuário ignorar/desmarcar
+ * fontes falsas-positivas ou já licenciadas/autorais, sem nova chamada de rede.
+ */
+export function recalculateReportExcludingSources(
+  report: AntiplagiarismReport,
+  excludedSourceKeys: string[]
+): AntiplagiarismReport {
+  if (!excludedSourceKeys || excludedSourceKeys.length === 0) {
+    return report;
+  }
+
+  const excludedSet = new Set(excludedSourceKeys.map((k) => k.trim().toLowerCase()));
+  const alertThreshold = report.optionsUsed?.similarityAlertThreshold ?? 15;
+  const criticalThreshold = Math.max(30, alertThreshold * 1.8);
+
+  let weightedSum = 0;
+  let auditedWords = 0;
+  let criticalCount = 0;
+  let advisorAttentionCount = 0;
+  let abntIssuesCount = 0;
+
+  const updatedParagraphs: ParagraphAnalysisItem[] = report.paragraphs.map((p) => {
+    if (p.isExcludedSection || p.isLegitimateCitation) {
+      if (p.status === 'inconformidade_abnt') abntIssuesCount++;
+      return p;
+    }
+
+    const activeSources = (p.matchedSources || []).filter(
+      (ms) => !excludedSet.has(makePlagiarismSourceKey(ms.url, ms.title).toLowerCase())
+    );
+    const activeExcerpts = (p.matchingExcerpts || []).filter(
+      (ex) => !excludedSet.has(makePlagiarismSourceKey(ex.sourceUrl, ex.sourceName).toLowerCase())
+    );
+    const nextSentences = (p.sentences || []).map((s) => {
+      const sKey = (
+        s.matchedSourceKey || makePlagiarismSourceKey(s.matchedSourceUrl, s.matchedSourceTitle)
+      ).toLowerCase();
+      if (s.status !== 'clean' && s.status !== 'abnt_exempt' && excludedSet.has(sKey)) {
+        return {
+          ...s,
+          similarityPercent: 0,
+          shingle3Percent: 0,
+          lexicalOverlapPercent: 0,
+          status: 'clean' as const,
+          matchedSourceKey: undefined,
+          matchedSourceTitle: undefined,
+          matchedSourceUrl: undefined,
+          matchedSourceDomain: undefined,
+          matchedExcerpt: undefined,
+        };
+      }
+      return s;
+    });
+
+    const newContainment = activeSources.reduce(
+      (mx, s) => Math.max(mx, s.similarityPercent ?? s.similarity ?? 0),
+      0
+    );
+
+    auditedWords += p.wordCount;
+    weightedSum += newContainment * p.wordCount;
+
+    let nextStatus = p.status;
+    if (
+      p.issueType === 'copia_literal_suspeita' ||
+      p.status === 'risco_plagio_critico' ||
+      p.status === 'atencao_orientador'
+    ) {
+      if (p.issueType === 'autoplagio_duplicacao_interna' || p.issueType === 'sem_citacao') {
+        nextStatus = p.status;
+      } else if (newContainment >= criticalThreshold) {
+        nextStatus = 'risco_plagio_critico';
+      } else if (newContainment >= alertThreshold) {
+        nextStatus = 'atencao_orientador';
+      } else {
+        nextStatus = 'regular';
+      }
+    }
+
+    if (nextStatus === 'risco_plagio_critico') criticalCount++;
+    else if (nextStatus === 'atencao_orientador') advisorAttentionCount++;
+    else if (nextStatus === 'inconformidade_abnt') abntIssuesCount++;
+
+    return {
+      ...p,
+      status: nextStatus,
+      containmentPercent: newContainment,
+      similarityPercentage: newContainment,
+      matchedSources: activeSources,
+      matchingExcerpts: activeExcerpts,
+      matchedSourceHint: activeSources[0]?.title,
+      sentences: nextSentences,
+    };
+  });
+
+  const nextOverall =
+    report.overallSimilarityScore === null || report.overallSimilarityScore === undefined
+      ? null
+      : auditedWords > 0
+      ? Math.round(weightedSum / auditedWords)
+      : 0;
+  const nextOriginality = nextOverall !== null ? Math.max(0, 100 - nextOverall) : null;
+
+  let riskLevel: PlagiarismRiskLevel = 'baixo';
+  if (criticalCount > 0 || (nextOverall !== null && nextOverall >= criticalThreshold)) {
+    riskLevel = 'critico';
+  } else if (abntIssuesCount > 3 || (nextOverall !== null && nextOverall >= alertThreshold)) {
+    riskLevel = 'alto';
+  } else if (advisorAttentionCount > 2 || (nextOverall !== null && nextOverall >= Math.max(5, alertThreshold * 0.5))) {
+    riskLevel = 'moderado';
+  }
+
+  return {
+    ...report,
+    overallSimilarityScore: nextOverall,
+    weightedSimilarityScore: nextOverall,
+    originalityScore: nextOriginality,
+    riskLevel,
+    advisorAttentionCount,
+    abntIssuesCount,
+    paragraphs: updatedParagraphs,
+    rankedSources: buildRankedSourcesFromParagraphs(updatedParagraphs),
   };
 }
 
@@ -1800,8 +2230,89 @@ export async function fetchDoajSources(
   }
 }
 
+/**
+ * Consulta a API aberta Semantic Scholar Academic Graph (200M+ artigos científicos, sem exigência de chave).
+ */
+export async function fetchSemanticScholarSources(
+  query: string,
+  limit = 4,
+  timeoutMs = 8000
+): Promise<{ sources: SourceQueryResult[]; error?: string; latencyMs: number }> {
+  const start = Date.now();
+  if (!query || query.trim().length < 3) {
+    return { sources: [], latencyMs: 0 };
+  }
+
+  const cleanQuery = query.trim().slice(0, 120);
+  const url = `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(cleanQuery)}&limit=${limit}&fields=title,abstract,url,year,authors,externalIds`;
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'WikiWorldWeb-AntiplagiarismEngine/4.4 (Academic integrity audit)',
+        Accept: 'application/json',
+      },
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) {
+      const errText = res.status === 429
+        ? 'HTTP 429: Limite momentâneo do Semantic Scholar atingido'
+        : `HTTP ${res.status}: ${res.statusText}`;
+      return {
+        sources: [],
+        error: errText,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    const data = await res.json();
+    const items = data?.data;
+    if (!Array.isArray(items)) {
+      return { sources: [], latencyMs: Date.now() - start };
+    }
+
+    const results: SourceQueryResult[] = [];
+    for (const paper of items) {
+      if (!paper || !paper.title) continue;
+      const doi = paper.externalIds?.DOI ? String(paper.externalIds.DOI) : undefined;
+      const authors: string[] = Array.isArray(paper.authors)
+        ? paper.authors.map((a: any) => a?.name).filter(Boolean)
+        : [];
+      const paperUrl = paper.url || (doi ? `https://doi.org/${doi}` : undefined);
+      const abstractText = typeof paper.abstract === 'string' ? paper.abstract.trim() : '';
+
+      results.push({
+        sourceName: 'Semantic Scholar Academic Graph (Artigos & Abstracts)',
+        sourceType: 'semantic_scholar',
+        title: String(paper.title).trim(),
+        url: paperUrl,
+        content: [String(paper.title).trim(), abstractText].filter(Boolean).join('. '),
+        doi,
+        publishedYear: typeof paper.year === 'number' ? paper.year : undefined,
+        authors: authors.length > 0 ? authors : undefined,
+      });
+    }
+
+    return {
+      sources: results,
+      latencyMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      sources: [],
+      error: err?.name === 'AbortError' ? 'Tempo limite esgotado (timeout)' : err?.message || String(err),
+      latencyMs: Date.now() - start,
+    };
+  }
+}
+
 // ============================================================================
-// 12. SUÍTE DE TESTES UNITÁRIOS DETERMINÍSTICOS (20 TESTES)
+// 12. SUÍTE DE TESTES UNITÁRIOS DETERMINÍSTICOS (22 TESTES)
 // ============================================================================
 
 export function runSimilarityTestSuite(): SimilaritySuiteReport {
@@ -1994,6 +2505,7 @@ export function runSimilarityTestSuite(): SimilaritySuiteReport {
         matchingExcerpts: [],
         matchedSources: [],
         characteristicPhrases: [],
+        sentences: [],
       },
       {
         paragraphId: 'p2',
@@ -2011,6 +2523,7 @@ export function runSimilarityTestSuite(): SimilaritySuiteReport {
         matchingExcerpts: [],
         matchedSources: [],
         characteristicPhrases: [],
+        sentences: [],
       },
     ];
 
@@ -2276,6 +2789,7 @@ export function runSimilarityTestSuite(): SimilaritySuiteReport {
         matchingExcerpts: [],
         matchedSources: [],
         characteristicPhrases: [],
+        sentences: [],
       },
       {
         paragraphId: 'p-2',
@@ -2295,6 +2809,7 @@ export function runSimilarityTestSuite(): SimilaritySuiteReport {
         matchingExcerpts: [],
         matchedSources: [],
         characteristicPhrases: [],
+        sentences: [],
       },
     ];
     const weighted = calculateWeightedOverallSimilarity(mockAnalyses, true);
@@ -2373,6 +2888,117 @@ export function runSimilarityTestSuite(): SimilaritySuiteReport {
       expectedExplanation: 'Deve sinalizar isConsistent=false quando há (SILVA, 2020) e (Oliveira, 2022) juntos.',
       input: mixedCaseText,
       output: abntCaseConsistency,
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 21: Análise Frase a Frase Estilo Plagius
+  {
+    const start = Date.now();
+    const srcDoc = prepareSourceDocument(
+      'Artigo PDF Base',
+      'a recuperacao semantica baseada em vetores densos melhora a precisao da busca academica em bibliotecas universitarias digitais',
+      'https://example.org/semantic-retrieval',
+      'semantic_scholar'
+    );
+    const paraText =
+      'O desenvolvimento do sistema experimental seguiu etapas simples no laboratorio local. ' +
+      'A recuperacao semantica baseada em vetores densos melhora a precisao da busca academica em bibliotecas universitarias digitais.';
+    const analysis = analyzeParagraphDeterministically('p-plagius-sent', 1, paraText, [srcDoc]);
+    const passed =
+      analysis.sentences.length === 2 &&
+      analysis.sentences[0].status === 'clean' &&
+      analysis.sentences[1].status === 'high' &&
+      analysis.sentences[1].matchedSourceTitle === 'Artigo PDF Base';
+    tests.push({
+      id: 'sim-test-21',
+      name: 'Detecção Frase a Frase Estilo Plagius (Isolamento de Sentença Copiada)',
+      category: 'plagius_sentence_scan',
+      description: 'Distingue sentença autoral limpa de sentença copiada dentro do mesmo parágrafo de PDF.',
+      passed,
+      expectedExplanation: 'Sentença 1 deve ser "clean" e sentença 2 "high" vinculada à fonte externa.',
+      input: paraText,
+      output: analysis.sentences.map((s) => ({
+        sentenceNumber: s.sentenceNumber,
+        status: s.status,
+        similarityPercent: s.similarityPercent,
+      })),
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 22: Recálculo Ao Vivo Estilo Plagius ao Excluir Fonte
+  {
+    const start = Date.now();
+    const srcDoc = prepareSourceDocument(
+      'Repositório Institucional do Próprio Autor',
+      'a arquitetura distribuida baseada em grafos semanticos acelera consultas complexas em colecoes cientificas digitais',
+      'https://repositorio.univ.edu.br/tcc-preprint',
+      'web'
+    );
+    const paraText =
+      'A arquitetura distribuida baseada em grafos semanticos acelera consultas complexas em colecoes cientificas digitais com alta estabilidade.';
+    const pDet = analyzeParagraphDeterministically('p-1', 1, paraText, [srcDoc]);
+    const mockReport: AntiplagiarismReport = {
+      id: 'rep-live-test',
+      analyzedAt: new Date().toISOString(),
+      tccTitle: 'TCC Teste Live',
+      totalWords: pDet.wordCount,
+      totalParagraphs: 1,
+      overallSimilarityScore: pDet.containmentPercent,
+      originalityScore: 100 - pDet.containmentPercent,
+      riskLevel: 'critico',
+      advisorAttentionCount: 1,
+      abntIssuesCount: 0,
+      usedEngine: 'deterministic_shingles_sources',
+      executiveSummary: '',
+      generalRecommendations: [],
+      paragraphs: [
+        {
+          id: 'p-1',
+          paragraphNumber: 1,
+          excerpt: paraText,
+          wordCount: pDet.wordCount,
+          status: 'risco_plagio_critico',
+          issueType: 'copia_literal_suspeita',
+          description: 'Cópia detectada',
+          advisorNote: 'Verificar',
+          suggestedCorrection: paraText,
+          abntRule: 'ABNT NBR 10520',
+          similarityPercentage: pDet.containmentPercent,
+          containmentPercent: pDet.containmentPercent,
+          matchedSources: pDet.matchedSources.map((ms) => ({
+            title: ms.title,
+            url: ms.url || '',
+            similarityPercent: ms.containmentPercent,
+            similarity: ms.containmentPercent,
+            sourceType: ms.sourceType,
+          })),
+          matchingExcerpts: pDet.matchingExcerpts,
+          sentences: pDet.sentences,
+        },
+      ],
+    };
+    const keyToExclude = makePlagiarismSourceKey('https://repositorio.univ.edu.br/tcc-preprint', 'Repositório Institucional do Próprio Autor');
+    const recalculated = recalculateReportExcludingSources(mockReport, [keyToExclude]);
+    const passed =
+      (mockReport.overallSimilarityScore || 0) >= 60 &&
+      recalculated.overallSimilarityScore === 0 &&
+      recalculated.originalityScore === 100 &&
+      recalculated.riskLevel === 'baixo';
+    tests.push({
+      id: 'sim-test-22',
+      name: 'Recálculo Ao Vivo Estilo Plagius ao Ignorar Fonte',
+      category: 'live_source_exclusion',
+      description: 'Zera o índice de similaridade e reclassifica sentenças instantaneamente quando a única fonte coincidente é desmarcada.',
+      passed,
+      expectedExplanation: 'Score deve cair de >= 60% para 0% e risco passar para baixo.',
+      input: { beforeScore: mockReport.overallSimilarityScore, excludedKey: keyToExclude },
+      output: {
+        afterScore: recalculated.overallSimilarityScore,
+        afterOriginality: recalculated.originalityScore,
+        afterRisk: recalculated.riskLevel,
+      },
       durationMs: Date.now() - start,
     });
   }

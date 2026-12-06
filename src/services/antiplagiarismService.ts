@@ -12,6 +12,7 @@ import {
   PlagiarismRiskLevel,
   MatchedWebSource,
   ReferenceComparisonSummary,
+  SourceStatusReport,
 } from '../types/antiplagiarism';
 import { cleanExtractedText } from '../utils/textSanitizer';
 import {
@@ -26,6 +27,17 @@ import {
   calculateWeightedOverallSimilarity,
   normalizeText,
   tokenizeWords,
+  buildRankedSourcesFromParagraphs,
+  extractSearchQueriesFromDocument,
+  filterSourcesByIgnoredDomains,
+  fetchWikipediaPtSources,
+  fetchWikipediaEnSources,
+  fetchCrossrefSources,
+  fetchOpenAlexSources,
+  fetchDoajSources,
+  extractSourceDomainLabel,
+  SourceQueryResult,
+  PreparedSourceDocument,
 } from './similarityEngine';
 import {
   getDbSafe,
@@ -92,14 +104,60 @@ export class AntiplagiarismService {
   }
 
   /**
+   * Mapeia cada parágrafo extraído (split em `\n\s*\n` com comprimento > 20)
+   * à página real do PDF em que ele se inicia.
+   */
+  private static mapParagraphsToPdfPages(
+    combinedCleanText: string,
+    pageEntries: Array<{ pageNum: number; text: string }>,
+    totalPages: number
+  ): number[] {
+    const rawParagraphs = combinedCleanText
+      .split(/\n\s*\n/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 20);
+
+    if (rawParagraphs.length === 0 || pageEntries.length === 0) {
+      return [];
+    }
+
+    let cursorIdx = 0;
+    return rawParagraphs.map((para, pIdx) => {
+      const seedA = normalizeText(para.slice(0, 80)).slice(0, 48);
+      const seedB = normalizeText(para.slice(0, 40)).slice(0, 24);
+      let matchedPage = 0;
+
+      if (seedA.length >= 12) {
+        for (let i = cursorIdx; i < pageEntries.length; i++) {
+          const normPage = normalizeText(pageEntries[i].text);
+          if (normPage.includes(seedA) || (seedB.length >= 12 && normPage.includes(seedB))) {
+            matchedPage = pageEntries[i].pageNum;
+            cursorIdx = i;
+            break;
+          }
+        }
+      }
+
+      if (!matchedPage) {
+        matchedPage = Math.min(
+          totalPages,
+          Math.max(1, Math.ceil(((pIdx + 1) / rawParagraphs.length) * totalPages))
+        );
+      }
+      return matchedPage;
+    });
+  }
+
+  /**
    * 4.1.1.2I5.6: Executa OCR diretamente no navegador utilizando Tesseract.js
    * para páginas de PDF que consistem exclusivamente em imagens digitalizadas/escaneadas.
+   * Suporta até 25 páginas com mapeamento página-a-parágrafo estilo Plagius.
    */
   private static async runClientOcrOnPdf(
     pdfDoc: any,
     totalPages: number,
     onProgress?: (progress: DocumentExtractionProgress) => void
-  ): Promise<{ text: string; pagesProcessed: number }> {
+  ): Promise<{ text: string; pagesProcessed: number; paragraphPages: number[] }> {
     onProgress?.({
       message: 'Iniciando camada de OCR (Tesseract.js) para leitura de documento digitalizado...',
       percent: 5,
@@ -124,9 +182,8 @@ export class AntiplagiarismService {
         },
       });
 
-      const ocrPagesText: string[] = [];
-      // Processa até 15 páginas para manter tempo de resposta aceitável no cliente
-      const maxOcrPages = Math.min(totalPages, 15);
+      const ocrPageEntries: Array<{ pageNum: number; text: string }> = [];
+      const maxOcrPages = Math.min(totalPages, 25);
 
       for (let pageNum = 1; pageNum <= maxOcrPages; pageNum++) {
         onProgress?.({
@@ -154,15 +211,19 @@ export class AntiplagiarismService {
 
           const { data } = await worker.recognize(canvas);
           if (data && data.text && data.text.trim()) {
-            ocrPagesText.push(data.text.trim());
+            const cleanedPage = cleanExtractedText(data.text.trim());
+            if (cleanedPage) {
+              ocrPageEntries.push({ pageNum, text: cleanedPage });
+            }
           }
         }
       }
 
       await worker.terminate();
 
-      const combinedText = ocrPagesText.join('\n\n');
+      const combinedText = ocrPageEntries.map((e) => e.text).join('\n\n');
       const cleanText = cleanExtractedText(combinedText);
+      const paragraphPages = this.mapParagraphsToPdfPages(cleanText, ocrPageEntries, maxOcrPages);
 
       onProgress?.({
         message: 'OCR concluído e texto sanitizado com sucesso.',
@@ -174,6 +235,7 @@ export class AntiplagiarismService {
       return {
         text: cleanText,
         pagesProcessed: maxOcrPages,
+        paragraphPages,
       };
     } catch (ocrErr: any) {
       console.warn('[AntiplagiarismService] Falha na camada de OCR no cliente:', ocrErr);
@@ -183,12 +245,19 @@ export class AntiplagiarismService {
 
   /**
    * 1. Extrai texto limpo de todas as páginas de um arquivo PDF utilizando
-   * a biblioteca oficial pdfjs-dist sob demanda, com fallback automático para OCR (Tesseract.js).
+   * a biblioteca oficial pdfjs-dist sob demanda, removendo cabeçalhos/rodapés repetitivos
+   * (estilo Plagius), preservando numeração de página por parágrafo e com fallback OCR.
    */
   static async extractTextFromPdfFile(
     file: File,
     onProgress?: (progress: DocumentExtractionProgress) => void
-  ): Promise<{ text: string; pagesEstimate: number; isOcr?: boolean }> {
+  ): Promise<{
+    text: string;
+    pagesEstimate: number;
+    isOcr?: boolean;
+    removedHeadersFootersCount?: number;
+    paragraphPages?: number[];
+  }> {
     try {
       onProgress?.({
         message: 'Carregando biblioteca PDF.js (Mozilla) e analisando estrutura...',
@@ -206,7 +275,7 @@ export class AntiplagiarismService {
 
       const pdfDoc = await loadingTask.promise;
       const numPages = pdfDoc.numPages;
-      const pageTexts: string[] = [];
+      const rawPageEntries: Array<{ pageNum: number; rawStr: string }> = [];
 
       onProgress?.({
         message: `Lendo ${numPages} página(s) de texto digital...`,
@@ -244,15 +313,76 @@ export class AntiplagiarismService {
         }
 
         if (pageStr.trim()) {
-          pageTexts.push(pageStr.trim());
+          rawPageEntries.push({ pageNum, rawStr: pageStr.trim() });
         }
       }
 
-      const rawJoined = pageTexts.join('\n\n');
+      // Detecção e remoção estilo Plagius de cabeçalhos/rodapés repetitivos entre páginas (>= 3 páginas)
+      let removedHeadersFootersCount = 0;
+      const normalizeEdgeKey = (line: string): string =>
+        line.trim().replace(/\s+/g, ' ').replace(/\b\d+\b/g, '#').toLowerCase();
+
+      const recurringEdgeKeys = new Set<string>();
+      if (numPages >= 3 && rawPageEntries.length >= 3) {
+        const edgePageHits = new Map<string, Set<number>>();
+        for (const entry of rawPageEntries) {
+          const lines = entry.rawStr
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          const candidateIndices = new Set<number>();
+          if (lines.length > 0) candidateIndices.add(0);
+          if (lines.length > 1) candidateIndices.add(1);
+          if (lines.length > 2) candidateIndices.add(lines.length - 1);
+          if (lines.length > 3) candidateIndices.add(lines.length - 2);
+
+          for (const idx of candidateIndices) {
+            const line = lines[idx];
+            if (line.length <= 110 && line.length >= 1) {
+              const key = normalizeEdgeKey(line);
+              if (key) {
+                if (!edgePageHits.has(key)) edgePageHits.set(key, new Set());
+                edgePageHits.get(key)!.add(entry.pageNum);
+              }
+            }
+          }
+        }
+
+        const minPagesThreshold = Math.max(2, Math.ceil(numPages * 0.45));
+        for (const [key, pageSet] of edgePageHits.entries()) {
+          if (pageSet.size >= minPagesThreshold) {
+            recurringEdgeKeys.add(key);
+          }
+        }
+      }
+
+      const cleanedPageEntries: Array<{ pageNum: number; text: string }> = [];
+      for (const entry of rawPageEntries) {
+        let pageText = entry.rawStr;
+        if (recurringEdgeKeys.size > 0) {
+          const lines = entry.rawStr.split(/\r?\n/);
+          const filteredLines = lines.filter((rawLine, idx) => {
+            const trimmed = rawLine.trim();
+            if (!trimmed) return true;
+            const isNearEdge = idx <= 2 || idx >= lines.length - 3;
+            if (isNearEdge && trimmed.length <= 110 && recurringEdgeKeys.has(normalizeEdgeKey(trimmed))) {
+              removedHeadersFootersCount++;
+              return false;
+            }
+            return true;
+          });
+          pageText = filteredLines.join('\n');
+        }
+        const cleanedPage = cleanExtractedText(pageText);
+        if (cleanedPage) {
+          cleanedPageEntries.push({ pageNum: entry.pageNum, text: cleanedPage });
+        }
+      }
+
+      const rawJoined = cleanedPageEntries.map((e) => e.text).join('\n\n');
       const cleanText = cleanExtractedText(rawJoined);
 
       // 4.1.1.2I5.6: Se o PDF possui menos de 45 caracteres legíveis, trata-se de documento escaneado
-      // Ativa automaticamente a Camada de OCR no cliente com Tesseract.js
       if (cleanText.length < 45) {
         console.info('[AntiplagiarismService] PDF sem camada de texto selecionável. Ativando fallback OCR Tesseract.js...');
         try {
@@ -262,6 +392,8 @@ export class AntiplagiarismService {
               text: ocrResult.text,
               pagesEstimate: ocrResult.pagesProcessed,
               isOcr: true,
+              removedHeadersFootersCount: 0,
+              paragraphPages: ocrResult.paragraphPages,
             };
           }
         } catch (ocrErr) {
@@ -272,11 +404,15 @@ export class AntiplagiarismService {
           text: 'O arquivo PDF foi carregado com sucesso. No entanto, o arquivo aparenta ser composto por páginas digitalizadas ou imagens escaneadas sem camada de texto selecionável legível. Por favor, cole o texto do TCC diretamente no campo de texto para prosseguir com a análise.',
           pagesEstimate: numPages,
           isOcr: false,
+          removedHeadersFootersCount: 0,
+          paragraphPages: [],
         };
       }
 
+      const paragraphPages = this.mapParagraphsToPdfPages(cleanText, cleanedPageEntries, numPages);
+
       onProgress?.({
-        message: 'Texto extraído e sanitizado com sucesso.',
+        message: 'Texto extraído, cabeçalhos filtrados e páginas mapeadas com sucesso.',
         percent: 100,
         stage: 'complete',
       });
@@ -285,6 +421,8 @@ export class AntiplagiarismService {
         text: cleanText,
         pagesEstimate: numPages,
         isOcr: false,
+        removedHeadersFootersCount,
+        paragraphPages,
       };
     } catch (err: any) {
       console.error('[AntiplagiarismService] Erro ao extrair PDF:', err);
@@ -475,6 +613,8 @@ export class AntiplagiarismService {
     format: 'pdf' | 'docx' | 'doc' | 'txt';
     isOcr?: boolean;
     formatNotice?: string;
+    removedHeadersFootersCount?: number;
+    paragraphPages?: number[];
   }> {
     const name = file.name.toLowerCase();
     const mime = file.type.toLowerCase();
@@ -545,7 +685,8 @@ export class AntiplagiarismService {
 
   /**
    * Executa a análise do TCC chamando o backend Node.js (/api/antiplagiarism/analyze)
-   * passando o token do Firebase Auth, com fallback transparente para a engine heurística local.
+   * de forma gratuita (autenticação Firebase Auth opcional), com fallback inteligente
+   * para consulta pública direta no cliente e engine heurística local.
    */
   static async analyzeTcc(params: {
     text: string;
@@ -557,6 +698,10 @@ export class AntiplagiarismService {
     course?: string;
     referenceText?: string;
     referenceTitle?: string;
+    referenceDocuments?: Array<{ title: string; text: string }>;
+    paragraphPages?: number[];
+    pdfPagesCount?: number;
+    removedHeadersFootersCount?: number;
     options?: {
       similarityAlertThreshold?: number;
       abntStrictMode?: boolean;
@@ -579,6 +724,10 @@ export class AntiplagiarismService {
       course,
       referenceText,
       referenceTitle,
+      referenceDocuments,
+      paragraphPages,
+      pdfPagesCount,
+      removedHeadersFootersCount,
       options,
     } = params;
 
@@ -613,6 +762,10 @@ export class AntiplagiarismService {
           course,
           referenceText,
           referenceTitle,
+          referenceDocuments,
+          paragraphPages,
+          pdfPagesCount,
+          removedHeadersFootersCount,
           options,
         }),
       });
@@ -626,25 +779,22 @@ export class AntiplagiarismService {
         const errJson = await response.json().catch(() => null);
         const errMsg = errJson?.error || `Falha do servidor (HTTP ${response.status})`;
         console.warn(`[AntiplagiarismService] Erro retornado pela API (${response.status}):`, errMsg);
-        if (response.status === 401 || response.status === 429 || response.status === 413) {
+        if (response.status === 429 || response.status === 413) {
           throw new Error(errMsg);
         }
       }
     } catch (e: any) {
       if (
         e?.message &&
-        (e.message.includes('Autenticação') ||
-          e.message.includes('Token') ||
-          e.message.includes('Limite') ||
-          e.message.includes('extenso'))
+        (e.message.includes('Limite') || e.message.includes('extenso'))
       ) {
         throw e;
       }
-      console.warn('[AntiplagiarismService] Falha ao comunicar com backend, usando engine heurística local:', e);
+      console.warn('[AntiplagiarismService] Backend indisponível; ativando verificação pública gratuita direta no navegador:', e);
     }
 
-    // Fallback heurístico local de alta precisão ABNT
-    return this.runLocalHeuristicAnalysis(params);
+    // Fallback gratuito direto contra bases acadêmicas públicas CORS-compatíveis (Wikipédia, Crossref, OpenAlex, DOAJ)
+    return this.runFreePublicClientAnalysis(params, !idToken);
   }
 
   /**
@@ -721,6 +871,10 @@ export class AntiplagiarismService {
       course: report.course || '',
       totalWords: report.totalWords,
       totalParagraphs: report.totalParagraphs,
+      pdfPagesCount: report.pdfPagesCount ?? null,
+      removedHeadersFootersCount: report.removedHeadersFootersCount ?? null,
+      rankedSources: report.rankedSources || [],
+      isFreeGuestMode: Boolean(report.isFreeGuestMode),
       executiveSummary: report.executiveSummary,
       generalRecommendations: report.generalRecommendations,
       optionsUsed: report.optionsUsed || null,
@@ -831,6 +985,10 @@ export class AntiplagiarismService {
             userEmail: data.userEmail,
             totalWords: data.totalWords || 0,
             totalParagraphs: data.totalParagraphs || (Array.isArray(data.parágrafos) ? data.parágrafos.length : 0),
+            pdfPagesCount: data.pdfPagesCount ?? undefined,
+            removedHeadersFootersCount: data.removedHeadersFootersCount ?? undefined,
+            rankedSources: Array.isArray(data.rankedSources) ? data.rankedSources : undefined,
+            isFreeGuestMode: Boolean(data.isFreeGuestMode),
             overallSimilarityScore: typeof data.score === 'number' ? data.score : (data.overallSimilarityScore ?? null),
             weightedSimilarityScore: data.weightedSimilarityScore ?? data.score ?? null,
             originalityScore: data.originalityScore ?? null,
@@ -879,6 +1037,518 @@ export class AntiplagiarismService {
   }
 
   /**
+   * Verificação gratuita direta no navegador contra bases científicas/web abertas (Wikipédia PT/EN, Crossref, OpenAlex, DOAJ)
+   * + comparação multi-PDF quando o servidor backend não estiver disponível.
+   */
+  static async runFreePublicClientAnalysis(
+    params: {
+      text: string;
+      title?: string;
+      studentName?: string;
+      advisorName?: string;
+      course?: string;
+      referenceText?: string;
+      referenceTitle?: string;
+      referenceDocuments?: Array<{ title: string; text: string }>;
+      paragraphPages?: number[];
+      pdfPagesCount?: number;
+      removedHeadersFootersCount?: number;
+      options?: {
+        similarityAlertThreshold?: number;
+        abntStrictMode?: boolean;
+        geminiDeepSemantic?: boolean;
+        enableParaphraseDetection?: boolean;
+        checkSelfPlagiarism?: boolean;
+        checkReferencesNbr6023?: boolean;
+        excludeReferencesFromScore?: boolean;
+        checkStylometryAndConsistency?: boolean;
+        ignoredDomains?: string[];
+      };
+    },
+    isFreeGuestMode = true
+  ): Promise<AntiplagiarismReport> {
+    const {
+      text,
+      title = 'Trabalho de Conclusão de Curso (TCC)',
+      studentName,
+      advisorName,
+      course,
+      referenceText,
+      referenceTitle = 'Documento-Base de Comparação',
+      referenceDocuments = [],
+      paragraphPages = [],
+      pdfPagesCount,
+      removedHeadersFootersCount,
+      options = {},
+    } = params;
+
+    const abntStrictMode = options.abntStrictMode !== false;
+    const enableParaphraseDetection = options.enableParaphraseDetection !== false;
+    const checkSelfPlagiarism = options.checkSelfPlagiarism !== false;
+    const checkReferencesNbr6023 = options.checkReferencesNbr6023 !== false;
+    const excludeReferencesFromScore = options.excludeReferencesFromScore !== false;
+    const checkStylometryAndConsistency = options.checkStylometryAndConsistency !== false;
+    const similarityAlertThreshold =
+      typeof options.similarityAlertThreshold === 'number' ? options.similarityAlertThreshold : 15;
+    const ignoredDomains = Array.isArray(options.ignoredDomains) ? options.ignoredDomains : [];
+
+    const rawParagraphs = text
+      .split(/\n\s*\n/)
+      .map((p) => p.trim())
+      .filter((p) => p.length > 20);
+
+    if (rawParagraphs.length === 0) {
+      return this.runLocalHeuristicAnalysis(params);
+    }
+
+    let searchOffset = 0;
+    const taggedParagraphs = rawParagraphs.map((pText, idx) => {
+      const foundPos = text.indexOf(pText, searchOffset);
+      if (foundPos !== -1) searchOffset = foundPos + pText.length;
+      const secClass = excludeReferencesFromScore
+        ? classifyPreTextualOrReferencesParagraph(pText, text, foundPos)
+        : { excluded: false };
+      const mappedPage =
+        paragraphPages[idx] && paragraphPages[idx] >= 1
+          ? paragraphPages[idx]
+          : typeof pdfPagesCount === 'number' && pdfPagesCount > 1
+          ? Math.min(pdfPagesCount, Math.max(1, Math.ceil(((idx + 1) / rawParagraphs.length) * pdfPagesCount)))
+          : undefined;
+      return {
+        id: `p-${idx + 1}`,
+        paragraphNumber: idx + 1,
+        pageNumber: mappedPage,
+        text: pText,
+        isExcludedSection: secClass.excluded,
+        excludedSectionReason: secClass.reason,
+      };
+    });
+
+    const queries = extractSearchQueriesFromDocument(title, taggedParagraphs);
+    const activeQueries = queries.length > 0 ? queries.slice(0, 3) : [title];
+
+    const dedup = (items: SourceQueryResult[]): SourceQueryResult[] => {
+      const seen = new Set<string>();
+      const out: SourceQueryResult[] = [];
+      for (const item of items) {
+        const key = (item.url || item.title || '').trim().toLowerCase();
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
+      }
+      return out;
+    };
+
+    const runMulti = async (
+      fn: (q: string) => Promise<{ sources: SourceQueryResult[]; error?: string; latencyMs: number }>
+    ) => {
+      const s = Date.now();
+      const responses = await Promise.all(activeQueries.map((q) => fn(q)));
+      const combined = dedup(responses.flatMap((r) => r.sources));
+      const errs = responses.map((r) => r.error).filter(Boolean);
+      return {
+        sources: combined,
+        error: combined.length === 0 && errs.length > 0 ? errs[0] : undefined,
+        latencyMs: Date.now() - s,
+      };
+    };
+
+    const [wikiPtRes, wikiEnRes, crossrefRes, openalexRes, doajRes] = await Promise.all([
+      runMulti((q) => fetchWikipediaPtSources(q, 3)),
+      runMulti((q) => fetchWikipediaEnSources(q, 3)),
+      runMulti((q) => fetchCrossrefSources(q, 3)),
+      runMulti((q) => fetchOpenAlexSources(q, 3)),
+      runMulti((q) => fetchDoajSources(q, 3)),
+    ]);
+
+    const sourceStatusList: SourceStatusReport[] = [
+      {
+        source: 'wikipedia',
+        displayName: 'Wikipédia Lusófona (MediaWiki pt.wikipedia.org)',
+        status: wikiPtRes.error ? 'failed' : wikiPtRes.sources.length > 0 ? 'success' : 'no_matches',
+        itemsCount: wikiPtRes.sources.length,
+        error: wikiPtRes.error,
+        latencyMs: wikiPtRes.latencyMs,
+      },
+      {
+        source: 'wikipedia_en',
+        displayName: 'Wikipedia English (MediaWiki en.wikipedia.org)',
+        status: wikiEnRes.error ? 'failed' : wikiEnRes.sources.length > 0 ? 'success' : 'no_matches',
+        itemsCount: wikiEnRes.sources.length,
+        error: wikiEnRes.error,
+        latencyMs: wikiEnRes.latencyMs,
+      },
+      {
+        source: 'crossref',
+        displayName: 'Crossref (DOIs, Títulos e Resumos Acadêmicos)',
+        status: crossrefRes.error ? 'failed' : crossrefRes.sources.length > 0 ? 'success' : 'no_matches',
+        itemsCount: crossrefRes.sources.length,
+        error: crossrefRes.error,
+        latencyMs: crossrefRes.latencyMs,
+      },
+      {
+        source: 'openalex',
+        displayName: 'OpenAlex (Base Global de Artigos Científicos)',
+        status: openalexRes.error ? 'failed' : openalexRes.sources.length > 0 ? 'success' : 'no_matches',
+        itemsCount: openalexRes.sources.length,
+        error: openalexRes.error,
+        latencyMs: openalexRes.latencyMs,
+      },
+      {
+        source: 'doaj',
+        displayName: 'DOAJ (Periódicos Científicos de Acesso Aberto)',
+        status: doajRes.error ? 'failed' : doajRes.sources.length > 0 ? 'success' : 'no_matches',
+        itemsCount: doajRes.sources.length,
+        error: doajRes.error,
+        latencyMs: doajRes.latencyMs,
+      },
+    ];
+
+    const customRefs: Array<{ title: string; text: string }> = [
+      ...(typeof referenceText === 'string' && referenceText.trim().length >= 25
+        ? [{ title: referenceTitle.trim() || 'Documento-Base de Comparação', text: referenceText.slice(0, 150000).trim() }]
+        : []),
+      ...referenceDocuments
+        .filter((d) => d && typeof d.text === 'string' && d.text.trim().length >= 25)
+        .slice(0, 4)
+        .map((d, idx) => ({
+          title: (d.title || `Documento-Base PDF #${idx + 1}`).trim().slice(0, 180),
+          text: d.text.slice(0, 150000).trim(),
+        })),
+    ];
+
+    const aggregatedSources: SourceQueryResult[] = [
+      ...wikiPtRes.sources,
+      ...wikiEnRes.sources,
+      ...crossrefRes.sources,
+      ...openalexRes.sources,
+      ...doajRes.sources,
+    ];
+
+    if (customRefs.length > 0) {
+      for (const refItem of [...customRefs].reverse()) {
+        aggregatedSources.unshift({
+          sourceName: 'Documento-Base de Referência Fornecido',
+          sourceType: 'custom_reference',
+          title: refItem.title,
+          content: refItem.text,
+        });
+      }
+      sourceStatusList.push({
+        source: 'custom_reference',
+        displayName: `Comparação Direta (${customRefs.map((r) => r.title.slice(0, 24)).join(', ')})`,
+        status: 'success',
+        itemsCount: customRefs.length,
+        latencyMs: 1,
+      });
+    }
+
+    const filteredSources = filterSourcesByIgnoredDomains(dedup(aggregatedSources), ignoredDomains);
+    if (filteredSources.length === 0) {
+      return this.runLocalHeuristicAnalysis(params);
+    }
+
+    const preparedSources: PreparedSourceDocument[] = filteredSources.map((src) =>
+      prepareSourceDocument(src.title, src.content, src.url, src.sourceType, 5, 4, {
+        doi: src.doi,
+        publishedYear: src.publishedYear,
+        authors: src.authors,
+      })
+    );
+
+    const deterministicAnalyses = taggedParagraphs.map((p) => {
+      if (p.isExcludedSection) {
+        const words = tokenizeWords(normalizeText(p.text));
+        return {
+          paragraphId: p.id,
+          paragraphNumber: p.paragraphNumber,
+          originalText: p.text,
+          normalizedText: normalizeText(p.text),
+          wordCount: words.length,
+          shingleCount: 0,
+          containmentPercent: 0,
+          jaccardPercent: 0,
+          lexicalOverlapPercent: 0,
+          shingle3Percent: 0,
+          isLegitimateCitation: false,
+          isExcludedSection: true,
+          excludedSectionReason: p.excludedSectionReason,
+          citationType: 'none' as const,
+          matchingExcerpts: [],
+          matchedSources: [],
+          characteristicPhrases: [],
+          sentences: [],
+        };
+      }
+      return analyzeParagraphDeterministically(p.id, p.paragraphNumber, p.text, preparedSources, 5, 4);
+    });
+
+    const pageMap = new Map<number, number>();
+    taggedParagraphs.forEach((tp) => {
+      if (tp.pageNumber) pageMap.set(tp.paragraphNumber, tp.pageNumber);
+    });
+
+    const bodyForDup = taggedParagraphs.filter((p) => !p.isExcludedSection);
+    const selfDupResult = checkSelfPlagiarism
+      ? detectInternalSelfDuplication(bodyForDup, 45)
+      : { pairs: [], byParagraphNumber: new Map() };
+
+    const abntCrossReferenceAudit = checkReferencesNbr6023
+      ? auditAbntCitationsAndReferences(text)
+      : undefined;
+
+    const stylometryAudit = checkStylometryAndConsistency
+      ? analyzeStylometryAndConsistency(text, taggedParagraphs)
+      : undefined;
+    const shiftMap = new Map(
+      (stylometryAudit?.stylometry.stylisticShiftParagraphs || []).map((s) => [s.paragraphNumber, s])
+    );
+
+    const { overallSimilarityScore, totalWords } = calculateWeightedOverallSimilarity(
+      deterministicAnalyses,
+      excludeReferencesFromScore
+    );
+    const originalityScore = Math.max(0, 100 - overallSimilarityScore);
+
+    let lexSum = 0;
+    let lexWords = 0;
+    for (const d of deterministicAnalyses) {
+      if (!d.isLegitimateCitation && !d.isExcludedSection) {
+        lexSum += (d.lexicalOverlapPercent || 0) * d.wordCount;
+        lexWords += d.wordCount;
+      }
+    }
+    const averageLexicalOverlapScore = lexWords > 0 ? Math.round(lexSum / lexWords) : 0;
+
+    let advisorAttentionCount = 0;
+    let abntIssuesCount = 0;
+    let criticalCount = 0;
+    const criticalThreshold = Math.max(30, similarityAlertThreshold * 1.8);
+    const warningThreshold = similarityAlertThreshold;
+
+    const finalParagraphs: ParagraphAnalysisItem[] = deterministicAnalyses.map((d) => {
+      const hasQuotes = /["“][^"”]{5,}["”]/.test(d.originalText);
+      const hasPage = /p\.\s*\d+|pp\.\s*\d+-\d+/i.test(d.originalText);
+      const hasAnyCitation = d.citationType !== 'none';
+      const selfDup = selfDupResult.byParagraphNumber.get(d.paragraphNumber) || null;
+      const effectiveLex = enableParaphraseDetection ? d.lexicalOverlapPercent : 0;
+      const effectiveShingle3 = enableParaphraseDetection ? d.shingle3Percent : 0;
+      const shiftItem = shiftMap.get(d.paragraphNumber);
+
+      let status: ParagraphStatus = 'regular';
+      let issueType: ParagraphAnalysisItem['issueType'] = 'nenhum';
+      let description = 'Parágrafo com redação autoral e conformidade textual.';
+      let advisorNote = 'Redação satisfatória para leitura do orientador.';
+      let suggestedCorrection = d.originalText;
+      let abntRule = 'ABNT NBR 10520 / NBR 6023';
+
+      if (d.isExcludedSection) {
+        description = d.excludedSectionReason || 'Elemento pré-textual ou referência bibliográfica excluída do cálculo.';
+        advisorNote = 'Trecho preservado para auditoria formal NBR 6023 e desconsiderado do score.';
+        abntRule = 'ABNT NBR 6023';
+      } else if (d.isLegitimateCitation) {
+        description = `Citação textual direta legítima (${d.citationDetails?.author}, ${d.citationDetails?.year}, p. ${d.citationDetails?.page}). Isenta de plágio segundo a NBR 10520.`;
+        advisorNote = 'Citação regular conforme ABNT NBR 10520.';
+        abntRule = 'ABNT NBR 10520 - Citações diretas com autoria, ano e página';
+      } else if (d.containmentPercent >= criticalThreshold) {
+        status = 'risco_plagio_critico';
+        issueType = 'copia_literal_suspeita';
+        description = `Elevada contenção textual (${d.containmentPercent}% >= limite ${criticalThreshold}%) detectada sem citação formal entre aspas.`;
+        advisorNote = 'Exigir inclusão de aspas e indicação da publicação de origem com página.';
+        suggestedCorrection = `"${d.originalText}" (AUTOR, ano, p. xx).`;
+        abntRule = 'ABNT NBR 10520 - Item 5.1 / Código de Ética Acadêmica';
+        criticalCount++;
+      } else if (abntStrictMode && hasQuotes && !hasPage) {
+        status = 'inconformidade_abnt';
+        issueType = 'citacao_direta_sem_pagina';
+        description = 'Citação textual direta sem indicação da página de origem (NBR 10520 item 5.1).';
+        advisorNote = 'Solicitar ao aluno a página exata da publicação consultada.';
+        suggestedCorrection = d.originalText.replace(/(\((?:[A-ZÀ-Ú\s;&.\-]+),\s*(?:19|20)\d{2}[a-z]?)(\))/g, '$1, p. xx$2');
+        abntRule = 'ABNT NBR 10520 - Item 5.1';
+        abntIssuesCount++;
+      } else if (abntStrictMode && hasQuotes && d.wordCount > 45) {
+        status = 'inconformidade_abnt';
+        issueType = 'citacao_longa_sem_recuo';
+        description = 'Citação direta longa (> 3 linhas) mantida com aspas no corpo do texto.';
+        advisorNote = 'Formatar em bloco isolado com recuo de 4 cm, fonte reduzida e sem aspas.';
+        suggestedCorrection = `[Recuo 4cm, fonte 10, espaçamento simples, sem aspas]:\n${d.originalText.replace(/["“”]/g, '')}`;
+        abntRule = 'ABNT NBR 10520 - Item 5.3';
+        abntIssuesCount++;
+      } else if (d.containmentPercent >= warningThreshold) {
+        status = 'atencao_orientador';
+        issueType = 'possivel_parafrase_nao_atribuida';
+        description = `Contenção de ${d.containmentPercent}% detectada frente às fontes consultadas.`;
+        advisorNote = 'Verificar se houve paráfrase ou aproveitamento de fonte externa sem atribuição.';
+        suggestedCorrection = `${d.originalText} (AUTOR, ano).`;
+        abntRule = 'ABNT NBR 10520 - Item 5.2';
+        advisorAttentionCount++;
+      } else if (enableParaphraseDetection && !hasAnyCitation && (effectiveLex >= 48 || effectiveShingle3 >= 25)) {
+        status = 'atencao_orientador';
+        issueType = 'possivel_parafrase_nao_atribuida';
+        description = `Indício de paráfrase em mosaico sem atribuição de fonte (radicais: ${effectiveLex}%, k=3: ${effectiveShingle3}%).`;
+        advisorNote = 'Avaliar se o trecho reescreve ideias de fonte consultada sem citar o autor.';
+        suggestedCorrection = `Segundo Autor (ano), ${d.originalText.charAt(0).toLowerCase() + d.originalText.slice(1)}`;
+        abntRule = 'ABNT NBR 10520 - Item 5.2';
+        advisorAttentionCount++;
+      } else if (checkSelfPlagiarism && selfDup && selfDup.similarityPercent >= 55) {
+        status = 'atencao_orientador';
+        issueType = 'autoplagio_duplicacao_interna';
+        description = `Duplicação interna detectada (${selfDup.similarityPercent}% com § ${selfDup.otherParagraphNumber}).`;
+        advisorNote = `Revisar redundância textual em relação ao parágrafo § ${selfDup.otherParagraphNumber}.`;
+        abntRule = 'Coesão e Originalidade Acadêmica';
+        advisorAttentionCount++;
+      }
+
+      return {
+        id: d.paragraphId,
+        paragraphNumber: d.paragraphNumber,
+        pageNumber: pageMap.get(d.paragraphNumber),
+        excerpt: d.originalText,
+        wordCount: d.wordCount,
+        status,
+        issueType,
+        description,
+        advisorNote,
+        suggestedCorrection,
+        abntRule,
+        similarityPercentage: d.containmentPercent,
+        containmentPercent: d.containmentPercent,
+        jaccardPercent: d.jaccardPercent,
+        lexicalOverlapPercent: effectiveLex,
+        shingle3Percent: effectiveShingle3,
+        selfDuplicationMatch: selfDup,
+        citationType: d.citationType,
+        isLegitimateCitation: d.isLegitimateCitation,
+        isExcludedSection: d.isExcludedSection || false,
+        excludedSectionReason: d.excludedSectionReason,
+        stylometryAnomaly: Boolean(shiftItem),
+        stylometryNote: shiftItem?.reason,
+        reviewStatus: 'pending' as const,
+        citationDetails: d.citationDetails,
+        matchingExcerpts: d.matchingExcerpts,
+        characteristicPhrases: d.characteristicPhrases,
+        matchedSourceHint: d.matchedSources.length > 0 ? d.matchedSources[0].title : undefined,
+        matchedSources: d.matchedSources.map((ms) => ({
+          title: ms.title,
+          url: ms.url || '',
+          similarityPercent: ms.containmentPercent,
+          similarity: ms.containmentPercent,
+          domain: extractSourceDomainLabel(ms.url, ms.title),
+          sourceType: ms.sourceType,
+          doi: ms.doi,
+          publishedYear: ms.publishedYear,
+          authors: ms.authors,
+        })),
+        sentences: d.sentences,
+      };
+    });
+
+    const rankedSources = buildRankedSourcesFromParagraphs(finalParagraphs);
+
+    let referenceComparisonSummary: ReferenceComparisonSummary | undefined;
+    if (customRefs.length > 0) {
+      const refMatches = deterministicAnalyses
+        .map((d) => d.matchedSources.find((m) => m.sourceType === 'custom_reference'))
+        .filter((m): m is NonNullable<typeof m> => Boolean(m));
+      const maxC = refMatches.reduce((mx, m) => Math.max(mx, m.containmentPercent), 0);
+      const avgC =
+        refMatches.length > 0
+          ? Math.round(refMatches.reduce((sum, m) => sum + m.containmentPercent, 0) / refMatches.length)
+          : 0;
+      const totalRefWords = customRefs.reduce((sum, d) => sum + d.text.split(/\s+/).filter(Boolean).length, 0);
+      referenceComparisonSummary = {
+        referenceTitle:
+          customRefs.length === 1 ? customRefs[0].title : `${customRefs.length} documentos-base comparados`,
+        referenceWordCount: totalRefWords,
+        matchedParagraphsCount: refMatches.length,
+        maxContainmentPercent: maxC,
+        avgContainmentPercent: avgC,
+      };
+    }
+
+    let riskLevel: PlagiarismRiskLevel = 'baixo';
+    if (criticalCount > 0 || overallSimilarityScore >= criticalThreshold) {
+      riskLevel = 'critico';
+    } else if (abntIssuesCount > 3 || overallSimilarityScore >= similarityAlertThreshold) {
+      riskLevel = 'alto';
+    } else if (
+      advisorAttentionCount > 2 ||
+      overallSimilarityScore >= Math.max(5, similarityAlertThreshold * 0.5) ||
+      averageLexicalOverlapScore >= 45
+    ) {
+      riskLevel = 'moderado';
+    }
+
+    const groundingWebSources: MatchedWebSource[] = filteredSources
+      .filter((s) => s.url)
+      .map((s) => ({
+        title: s.title,
+        url: s.url!,
+        snippet: s.content.slice(0, 180),
+        domain: extractSourceDomainLabel(s.url, s.sourceName),
+        sourceType: s.sourceType,
+        publishedYear: s.publishedYear,
+        doi: s.doi,
+        authors: s.authors,
+      }));
+
+    return {
+      id: `report-free-${Date.now()}`,
+      analyzedAt: new Date().toISOString(),
+      tccTitle: title,
+      studentName,
+      advisorName,
+      course,
+      isFreeGuestMode,
+      totalWords,
+      totalParagraphs: finalParagraphs.length,
+      pdfPagesCount,
+      removedHeadersFootersCount,
+      overallSimilarityScore,
+      weightedSimilarityScore: overallSimilarityScore,
+      originalityScore,
+      averageLexicalOverlapScore,
+      riskLevel,
+      advisorAttentionCount,
+      abntIssuesCount,
+      paragraphs: finalParagraphs,
+      rankedSources,
+      executiveSummary: `Verificação gratuita estilo Plagius concluída diretamente no navegador (${finalParagraphs.length} parágrafos${pdfPagesCount ? `, ${pdfPagesCount} páginas PDF` : ''}, ${totalWords} palavras). Similaridade global ponderada (k=5): ${overallSimilarityScore}%, originalidade autoral de ${originalityScore}% e sobreposição por radicais de ${averageLexicalOverlapScore}%. Fontes públicas consultadas: Wikipédia PT/EN, Crossref, OpenAlex e DOAJ.`,
+      generalRecommendations: [
+        'Conferir paginação em todas as citações diretas curtas (ABNT NBR 10520).',
+        'Formatar citações diretas longas (> 3 linhas) com recuo de 4 cm e sem aspas.',
+        ...(abntCrossReferenceAudit && abntCrossReferenceAudit.missingInReferences.length > 0
+          ? [`Incluir nas Referências (NBR 6023) ${abntCrossReferenceAudit.missingInReferences.length} obra(s) citada(s) no texto.`]
+          : []),
+      ],
+      usedEngine: 'deterministic_shingles_sources',
+      engineLabel: 'Verificação Gratuita Plagius-Style (Cliente Web + 5 Bases Abertas)',
+      isFallback: false,
+      webGroundingSourcesCount: groundingWebSources.length,
+      groundingWebSources,
+      queriedSourcesStatus: sourceStatusList,
+      abntCrossReferenceAudit,
+      abntCaseConsistency: stylometryAudit?.abntCaseConsistency,
+      stylometry: stylometryAudit?.stylometry,
+      referenceComparisonSummary,
+      ignoredDomains,
+      selfDuplicationPairs: selfDupResult.pairs,
+      optionsUsed: {
+        similarityAlertThreshold,
+        abntStrictMode,
+        geminiDeepSemantic: options.geminiDeepSemantic !== false,
+        enableParaphraseDetection,
+        checkSelfPlagiarism,
+        checkReferencesNbr6023,
+        excludeReferencesFromScore,
+        checkStylometryAndConsistency,
+        ignoredDomains,
+        hasCustomReference: customRefs.length > 0,
+      },
+    };
+  }
+
+  /**
    * Engine heurística local de conformidade ABNT, estilometria, comparação direta com
    * documento-base (quando fornecido), autoplágio interno e auditoria NBR 10520 <-> NBR 6023.
    */
@@ -890,6 +1560,10 @@ export class AntiplagiarismService {
     course?: string;
     referenceText?: string;
     referenceTitle?: string;
+    referenceDocuments?: Array<{ title: string; text: string }>;
+    paragraphPages?: number[];
+    pdfPagesCount?: number;
+    removedHeadersFootersCount?: number;
     options?: {
       similarityAlertThreshold?: number;
       abntStrictMode?: boolean;
@@ -910,6 +1584,10 @@ export class AntiplagiarismService {
       course,
       referenceText,
       referenceTitle = 'Documento-Base de Comparação',
+      referenceDocuments = [],
+      paragraphPages = [],
+      pdfPagesCount,
+      removedHeadersFootersCount,
       options = {},
     } = params;
 
@@ -930,9 +1608,28 @@ export class AntiplagiarismService {
         ? referenceTitle.trim().slice(0, 180)
         : 'Documento-Base de Comparação';
 
+    const extraCustomRefs = (referenceDocuments || [])
+      .filter((d) => d && typeof d.text === 'string' && d.text.trim().length >= 25)
+      .slice(0, 4)
+      .map((d, idx) =>
+        prepareSourceDocument(
+          (d.title || `Documento-Base PDF #${idx + 1}`).trim().slice(0, 180),
+          d.text.slice(0, 150000).trim(),
+          undefined,
+          'custom_reference',
+          5,
+          4
+        )
+      );
+
     const customRefPrepared = safeReferenceText
       ? prepareSourceDocument(safeReferenceTitle, safeReferenceText, undefined, 'custom_reference', 5, 4)
       : null;
+
+    const allCustomRefSources = [
+      ...(customRefPrepared ? [customRefPrepared] : []),
+      ...extraCustomRefs,
+    ];
 
     const rawParagraphs = text
       .split(/\n\s*\n/)
@@ -946,9 +1643,16 @@ export class AntiplagiarismService {
       const secClass = excludeReferencesFromScore
         ? classifyPreTextualOrReferencesParagraph(p, text, foundPos)
         : { excluded: false };
+      const mappedPage =
+        paragraphPages[idx] && paragraphPages[idx] >= 1
+          ? paragraphPages[idx]
+          : typeof pdfPagesCount === 'number' && pdfPagesCount > 1
+          ? Math.min(pdfPagesCount, Math.max(1, Math.ceil(((idx + 1) / rawParagraphs.length) * pdfPagesCount)))
+          : undefined;
       return {
         id: `p-${idx + 1}-${Date.now().toString(36)}`,
         paragraphNumber: idx + 1,
+        pageNumber: mappedPage,
         text: p,
         isExcludedSection: secClass.excluded,
         excludedSectionReason: secClass.reason,
@@ -989,6 +1693,7 @@ export class AntiplagiarismService {
         paragraphs.push({
           id: item.id,
           paragraphNumber: pNum,
+          pageNumber: item.pageNumber,
           excerpt: paragraph,
           wordCount: tokenizeWords(norm).length || words,
           status: 'regular',
@@ -1011,6 +1716,7 @@ export class AntiplagiarismService {
           characteristicPhrases: [],
           matchingExcerpts: [],
           matchedSources: [],
+          sentences: [],
         });
         return;
       }
@@ -1034,13 +1740,13 @@ export class AntiplagiarismService {
             4
           )
         );
-      if (customRefPrepared) {
-        peerSources.unshift(customRefPrepared);
+      if (allCustomRefSources.length > 0) {
+        peerSources.unshift(...allCustomRefSources);
       }
 
       const det = analyzeParagraphDeterministically(item.id, pNum, paragraph, peerSources, 5, 4);
       const customMatch = det.matchedSources.find((m) => m.sourceType === 'custom_reference');
-      if (customRefPrepared) {
+      if (allCustomRefSources.length > 0) {
         customRefAnalysesForScore.push({
           ...det,
           containmentPercent: customMatch ? customMatch.containmentPercent : 0,
@@ -1070,8 +1776,8 @@ export class AntiplagiarismService {
       } else if (customContainment >= Math.max(30, similarityAlertThreshold * 1.8)) {
         status = 'risco_plagio_critico';
         issueType = 'copia_literal_suspeita';
-        description = `Elevada contenção literal (${customContainment}%) em relação ao documento-base "${safeReferenceTitle}" sem citação direta entre aspas.`;
-        advisorNote = `Exigir atribuição formal ou reescrita integral frente ao documento-base "${safeReferenceTitle}".`;
+        description = `Elevada contenção literal (${customContainment}%) em relação ao documento-base "${customMatch?.title || safeReferenceTitle}" sem citação direta entre aspas.`;
+        advisorNote = `Exigir atribuição formal ou reescrita integral frente ao documento-base "${customMatch?.title || safeReferenceTitle}".`;
         suggestedCorrection = `"${paragraph}" (AUTOR, ano, p. xx).`;
         abntRule = 'ABNT NBR 10520 - Item 5.1 / Código de Ética Acadêmica';
         criticalCount++;
@@ -1094,7 +1800,7 @@ export class AntiplagiarismService {
       } else if (customContainment >= similarityAlertThreshold) {
         status = 'atencao_orientador';
         issueType = 'possivel_parafrase_nao_atribuida';
-        description = `Contenção de ${customContainment}% detectada frente ao documento-base "${safeReferenceTitle}".`;
+        description = `Contenção de ${customContainment}% detectada frente ao documento-base "${customMatch?.title || safeReferenceTitle}".`;
         advisorNote = 'Verificar se houve aproveitamento de trechos do documento-base sem citação adequada.';
         suggestedCorrection = `${paragraph} (AUTOR, ano).`;
         abntRule = 'ABNT NBR 10520 - Item 5.2 (Citações indiretas)';
@@ -1136,6 +1842,7 @@ export class AntiplagiarismService {
       paragraphs.push({
         id: item.id,
         paragraphNumber: pNum,
+        pageNumber: item.pageNumber,
         excerpt: paragraph,
         wordCount: words,
         status,
@@ -1144,8 +1851,8 @@ export class AntiplagiarismService {
         advisorNote,
         suggestedCorrection,
         abntRule,
-        similarityPercentage: det.isLegitimateCitation ? 0 : customRefPrepared ? customContainment : null,
-        containmentPercent: det.isLegitimateCitation ? 0 : customRefPrepared ? customContainment : null,
+        similarityPercentage: det.isLegitimateCitation ? 0 : allCustomRefSources.length > 0 ? customContainment : null,
+        containmentPercent: det.isLegitimateCitation ? 0 : allCustomRefSources.length > 0 ? customContainment : null,
         lexicalOverlapPercent: enableParaphraseDetection ? det.lexicalOverlapPercent : 0,
         shingle3Percent: enableParaphraseDetection ? det.shingle3Percent : 0,
         selfDuplicationMatch: selfDup,
@@ -1177,16 +1884,18 @@ export class AntiplagiarismService {
           publishedYear: ms.publishedYear,
           authors: ms.authors,
         })),
+        sentences: det.sentences,
       });
     });
 
+    const rankedSources = buildRankedSourcesFromParagraphs(paragraphs);
     const totalWords = text.split(/\s+/).filter(Boolean).length;
 
     let referenceComparisonSummary: ReferenceComparisonSummary | undefined;
     let overallSimilarityScore: number | null = null;
     let originalityScore: number | null = null;
 
-    if (customRefPrepared) {
+    if (allCustomRefSources.length > 0) {
       const weighted = calculateWeightedOverallSimilarity(customRefAnalysesForScore, excludeReferencesFromScore);
       overallSimilarityScore = weighted.overallSimilarityScore;
       originalityScore = Math.max(0, 100 - overallSimilarityScore);
@@ -1195,9 +1904,12 @@ export class AntiplagiarismService {
         customRefMatchedContainments.length > 0
           ? Math.round(customRefMatchedContainments.reduce((a, b) => a + b, 0) / customRefMatchedContainments.length)
           : 0;
+      const totalCustomWords =
+        (safeReferenceText ? safeReferenceText.split(/\s+/).filter(Boolean).length : 0) +
+        (referenceDocuments || []).reduce((acc, d) => acc + (d?.text ? d.text.split(/\s+/).filter(Boolean).length : 0), 0);
       referenceComparisonSummary = {
-        referenceTitle: safeReferenceTitle,
-        referenceWordCount: safeReferenceText.split(/\s+/).filter(Boolean).length,
+        referenceTitle: allCustomRefSources.length === 1 ? allCustomRefSources[0].title : `${allCustomRefSources.length} documentos-base comparados`,
+        referenceWordCount: totalCustomWords,
         matchedParagraphsCount: customRefMatchedContainments.length,
         maxContainmentPercent: maxC,
         avgContainmentPercent: avgC,
@@ -1241,6 +1953,8 @@ export class AntiplagiarismService {
       course,
       totalWords,
       totalParagraphs: paragraphs.length,
+      pdfPagesCount,
+      removedHeadersFootersCount,
       overallSimilarityScore,
       weightedSimilarityScore: overallSimilarityScore,
       originalityScore,
@@ -1249,27 +1963,24 @@ export class AntiplagiarismService {
       advisorAttentionCount,
       abntIssuesCount,
       paragraphs,
-      executiveSummary: `O TCC "${title}" foi auditado pelo motor heurístico local de conformidade ABNT e estilometria (${paragraphs.length} parágrafos). Foram identificadas ${abntIssuesCount} inconformidades formais (NBR 10520) e ${advisorAttentionCount} trechos que requerem atenção direta do orientador.${selfDupResult.pairs.length > 0 ? ` Detectado(s) ${selfDupResult.pairs.length} par(es) com repetição interna.` : ''}${referenceComparisonSummary ? ` Comparação direta com "${safeReferenceTitle}": ${referenceComparisonSummary.matchedParagraphsCount} parágrafo(s) coincidente(s) (máx. ${referenceComparisonSummary.maxContainmentPercent}%).` : ' A similaridade textual externa web não foi verificada nesta modalidade offline.'}`,
+      rankedSources,
+      executiveSummary: `O TCC "${title}" foi auditado pelo motor heurístico local de conformidade ABNT e estilometria (${paragraphs.length} parágrafos). Foram identificadas ${abntIssuesCount} inconformidades formais (NBR 10520) e ${advisorAttentionCount} trechos que requerem atenção direta do orientador.${selfDupResult.pairs.length > 0 ? ` Detectado(s) ${selfDupResult.pairs.length} par(es) com repetição interna.` : ''}${referenceComparisonSummary ? ` Comparação direta com "${referenceComparisonSummary.referenceTitle}": ${referenceComparisonSummary.matchedParagraphsCount} parágrafo(s) coincidente(s) (máx. ${referenceComparisonSummary.maxContainmentPercent}%).` : ' A similaridade textual externa web não foi verificada nesta modalidade offline.'}`,
       generalRecommendations: recommendations,
       usedEngine: 'heuristic_syntax',
-      engineLabel: customRefPrepared
+      engineLabel: allCustomRefSources.length > 0
         ? 'Análise Heurística Local + Estilometria + Comparação Direta (Offline)'
         : 'Análise Heurística Local ABNT + Estilometria + Autoplágio Interno (Offline)',
       isFallback: true,
       fallbackReason:
-        'Motor de IA e busca externa indisponíveis ou não configurados. A auditoria verificou regras sintáticas ABNT (NBR 10520/6023), estilometria e duplicação interna. A similaridade textual externa web não foi verificada.',
-      webGroundingSourcesCount: customRefPrepared ? 1 : 0,
-      groundingWebSources: customRefPrepared
-        ? [
-            {
-              title: safeReferenceTitle,
-              url: '',
-              snippet: safeReferenceText.slice(0, 180),
-              domain: 'Documento-Base Fornecido',
-              sourceType: 'custom_reference',
-            },
-          ]
-        : [],
+        'Motor de IA e busca externa indisponíveis ou sem retorno de rede. A auditoria verificou regras sintáticas ABNT (NBR 10520/6023), estilometria e duplicação interna.',
+      webGroundingSourcesCount: allCustomRefSources.length,
+      groundingWebSources: allCustomRefSources.map((r) => ({
+        title: r.title,
+        url: '',
+        snippet: r.words.slice(0, 32).join(' ').slice(0, 180),
+        domain: 'Documento-Base Fornecido',
+        sourceType: 'custom_reference',
+      })),
       abntCrossReferenceAudit,
       abntCaseConsistency: stylometryAudit?.abntCaseConsistency,
       stylometry: stylometryAudit?.stylometry,
@@ -1286,7 +1997,7 @@ export class AntiplagiarismService {
         excludeReferencesFromScore,
         checkStylometryAndConsistency,
         ignoredDomains: options.ignoredDomains || [],
-        hasCustomReference: Boolean(customRefPrepared),
+        hasCustomReference: allCustomRefSources.length > 0,
       },
     };
   }

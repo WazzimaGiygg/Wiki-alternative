@@ -21,6 +21,7 @@ export type SourceKind =
   | 'openalex'
   | 'arxiv'
   | 'doaj'
+  | 'semantic_scholar'
   | 'custom_reference'
   | 'web'
   | 'self_duplication';
@@ -43,6 +44,7 @@ export interface SourceStatusReport {
     | 'openalex'
     | 'arxiv'
     | 'doaj'
+    | 'semantic_scholar'
     | 'custom_reference'
     | 'google_grounding';
   displayName: string;
@@ -62,6 +64,38 @@ export interface MatchedWebSource {
   sourceType?: 'academic_paper' | 'web_search' | 'encyclopedia' | 'institutional' | SourceKind;
   publishedYear?: number;
   doi?: string;
+  authors?: string[];
+}
+
+export interface SentenceAnalysisItem {
+  sentenceNumber: number;
+  text: string;
+  wordCount: number;
+  similarityPercent: number;
+  shingle3Percent?: number;
+  lexicalOverlapPercent: number;
+  status: 'clean' | 'moderate' | 'high' | 'abnt_exempt';
+  matchedSourceKey?: string;
+  matchedSourceTitle?: string;
+  matchedSourceUrl?: string;
+  matchedSourceDomain?: string;
+  matchedExcerpt?: string;
+}
+
+export interface RankedPlagiarismSource {
+  sourceKey: string;
+  title: string;
+  url?: string;
+  domain: string;
+  sourceType: SourceKind;
+  matchedParagraphsCount: number;
+  matchedSentencesCount: number;
+  matchedParagraphNumbers: number[];
+  documentSharePercent: number;
+  maxContainmentPercent: number;
+  sampleExcerpts: string[];
+  doi?: string;
+  publishedYear?: number;
   authors?: string[];
 }
 
@@ -129,6 +163,7 @@ export interface ReferenceComparisonSummary {
 export interface ParagraphAnalysisItem {
   id: string;
   paragraphNumber: number;
+  pageNumber?: number;
   excerpt: string;
   wordCount: number;
   status: ParagraphStatus;
@@ -173,6 +208,7 @@ export interface ParagraphAnalysisItem {
   characteristicPhrases?: string[];
   matchedSourceHint?: string;
   matchedSources?: MatchedWebSource[];
+  sentences?: SentenceAnalysisItem[];
 }
 
 export interface AntiplagiarismReport {
@@ -184,6 +220,8 @@ export interface AntiplagiarismReport {
   course?: string;
   totalWords: number;
   totalParagraphs: number;
+  pdfPagesCount?: number;
+  removedHeadersFootersCount?: number;
   overallSimilarityScore?: number | null; // ponderado pelos containments reais
   weightedSimilarityScore?: number | null;
   originalityScore?: number | null;
@@ -192,11 +230,13 @@ export interface AntiplagiarismReport {
   advisorAttentionCount: number;
   abntIssuesCount: number;
   paragraphs: ParagraphAnalysisItem[];
+  rankedSources?: RankedPlagiarismSource[];
   executiveSummary: string;
   generalRecommendations: string[];
   usedEngine: 'gemini_ai' | 'heuristic_syntax' | 'gemini_search_grounding' | 'deterministic_shingles_sources';
   engineLabel?: string;
   isFallback?: boolean;
+  isFreeGuestMode?: boolean;
   fallbackReason?: string;
   webGroundingSourcesCount?: number;
   groundingWebSources?: MatchedWebSource[];

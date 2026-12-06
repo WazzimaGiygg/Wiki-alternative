@@ -409,6 +409,10 @@
         "referenceComparisonSummary": { "type": "object" },
         "ignoredDomains": { "type": "array" },
         "selfDuplicationPairs": { "type": "array" },
+        "rankedSources": { "type": "array" },
+        "pdfPagesCount": { "type": "number" },
+        "removedHeadersFootersCount": { "type": "number" },
+        "isFreeGuestMode": { "type": "boolean" },
         "executiveSummary": { "type": "string" },
         "generalRecommendations": { "type": "array" },
         "paragraphs": { "type": "array" }
