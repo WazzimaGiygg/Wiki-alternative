@@ -108,6 +108,20 @@ export default class PlagiarismCheckerExtension implements WikiExtension {
         defaultValue: true,
         description: 'Verifica se todas as obras citadas no texto constam na seção Referências e aponta entradas bibliográficas não citadas.',
       },
+      {
+        key: 'excludeReferencesFromScore',
+        label: 'Excluir Bibliografia e Pré-Textuais da Taxa de Similaridade',
+        type: 'boolean',
+        defaultValue: true,
+        description: 'Impede que títulos de obras na seção Referências e elementos pré-textuais inflam artificialmente o percentual de plágio.',
+      },
+      {
+        key: 'checkStylometryAndConsistency',
+        label: 'Análise Estilométrica & Consistência ABNT NBR 10520:2023',
+        type: 'boolean',
+        defaultValue: true,
+        description: 'Calcula riqueza lexical (TTR), variação frasal, rupturas de estilo entre parágrafos e mistura de caixa alta/baixa em citações.',
+      },
     ];
   }
 

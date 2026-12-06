@@ -11,6 +11,7 @@ import {
   ParagraphStatus,
   PlagiarismRiskLevel,
   MatchedWebSource,
+  ReferenceComparisonSummary,
 } from '../types/antiplagiarism';
 import { cleanExtractedText } from '../utils/textSanitizer';
 import {
@@ -20,11 +21,22 @@ import {
   auditAbntCitationsAndReferences,
   prepareSourceDocument,
   analyzeParagraphDeterministically,
+  classifyPreTextualOrReferencesParagraph,
+  analyzeStylometryAndConsistency,
+  calculateWeightedOverallSimilarity,
+  normalizeText,
+  tokenizeWords,
 } from './similarityEngine';
-import { getDbSafe, getAuthSafe } from './firebase';
+import {
+  getDbSafe,
+  getAuthSafe,
+  OperationType,
+  handleFirestoreError,
+} from './firebase';
 import {
   doc,
   setDoc,
+  updateDoc,
   getDocs,
   collection,
   query,
@@ -543,6 +555,8 @@ export class AntiplagiarismService {
     advisorEmail?: string;
     advisorUid?: string;
     course?: string;
+    referenceText?: string;
+    referenceTitle?: string;
     options?: {
       similarityAlertThreshold?: number;
       abntStrictMode?: boolean;
@@ -550,6 +564,9 @@ export class AntiplagiarismService {
       enableParaphraseDetection?: boolean;
       checkSelfPlagiarism?: boolean;
       checkReferencesNbr6023?: boolean;
+      excludeReferencesFromScore?: boolean;
+      checkStylometryAndConsistency?: boolean;
+      ignoredDomains?: string[];
     };
   }): Promise<AntiplagiarismReport> {
     const {
@@ -560,6 +577,8 @@ export class AntiplagiarismService {
       advisorEmail,
       advisorUid,
       course,
+      referenceText,
+      referenceTitle,
       options,
     } = params;
 
@@ -592,6 +611,8 @@ export class AntiplagiarismService {
           advisorEmail,
           advisorUid,
           course,
+          referenceText,
+          referenceTitle,
           options,
         }),
       });
@@ -690,6 +711,10 @@ export class AntiplagiarismService {
       parágrafos: report.paragraphs,
       paragraphs: report.paragraphs,
       abntCrossReferenceAudit: report.abntCrossReferenceAudit || null,
+      abntCaseConsistency: report.abntCaseConsistency || null,
+      stylometry: report.stylometry || null,
+      referenceComparisonSummary: report.referenceComparisonSummary || null,
+      ignoredDomains: report.ignoredDomains || [],
       selfDuplicationPairs: report.selfDuplicationPairs || [],
       studentName: report.studentName || '',
       advisorName: report.advisorName || '',
@@ -702,13 +727,58 @@ export class AntiplagiarismService {
       updatedAt: new Date().toISOString(),
     });
 
-    await setDoc(reportRef, docPayload, { merge: true });
+    try {
+      await setDoc(reportRef, docPayload, { merge: true });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `antiplagiarism_reports/${reportId}`);
+    }
     return reportId;
   }
 
   /**
+   * Atualiza o fluxo de revisão interativa do orientador (status e comentário por parágrafo)
+   * em um relatório existente no Firestore, respeitando as regras de segurança para autor,
+   * orientador verificado ou administrador.
+   */
+  static async updateReportParagraphReview(
+    reportId: string,
+    paragraphs: ParagraphAnalysisItem[]
+  ): Promise<void> {
+    const db = getDbSafe();
+    if (!db || !reportId) {
+      throw new Error('Firestore não inicializado ou ID de relatório ausente.');
+    }
+
+    const stripUndefined = (val: any): any => {
+      if (val === undefined) return null;
+      if (val === null || typeof val !== 'object') return val;
+      if (Array.isArray(val)) return val.map(stripUndefined);
+      const out: Record<string, any> = {};
+      for (const [k, v] of Object.entries(val)) {
+        if (v !== undefined) {
+          out[k] = stripUndefined(v);
+        }
+      }
+      return out;
+    };
+
+    const cleanParagraphs = stripUndefined(paragraphs);
+    const reportRef = doc(db, 'antiplagiarism_reports', reportId);
+
+    try {
+      await updateDoc(reportRef, {
+        paragraphs: cleanParagraphs,
+        parágrafos: cleanParagraphs,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `antiplagiarism_reports/${reportId}`);
+    }
+  }
+
+  /**
    * Busca histórico de relatórios no Firestore para o usuário atual,
-   * orientador indicado ou administradores.
+   * orientador indicado (e-mail verificado / advisorUid) ou administradores.
    */
   static async fetchUserReports(
     userUid: string,
@@ -720,51 +790,72 @@ export class AntiplagiarismService {
 
     try {
       const reportsCol = collection(db, 'antiplagiarism_reports');
-      let q;
-      if (isAdmin) {
-        q = query(reportsCol, limit(50));
-      } else {
-        q = query(reportsCol, where('userUid', '==', userUid), limit(50));
-      }
+      const queries = isAdmin
+        ? [query(reportsCol, limit(50))]
+        : [
+            query(reportsCol, where('userUid', '==', userUid), limit(50)),
+            query(reportsCol, where('advisorUid', '==', userUid), limit(50)),
+            ...(userEmail && userEmail.trim()
+              ? [query(reportsCol, where('advisorEmail', '==', userEmail.trim()), limit(50))]
+              : []),
+          ];
 
-      const snapshot = await getDocs(q);
+      const snapshots = await Promise.all(
+        queries.map((q) =>
+          getDocs(q).catch((qErr) => {
+            console.warn('[AntiplagiarismService] Consulta parcial de histórico ignorada:', qErr?.message || qErr);
+            return null;
+          })
+        )
+      );
+
+      const seenIds = new Set<string>();
       const reports: AntiplagiarismReport[] = [];
 
-      snapshot.forEach((d) => {
-        const data = d.data() as any;
-        reports.push({
-          id: d.id,
-          analyzedAt: data.data || data.analyzedAt || new Date().toISOString(),
-          tccTitle: data.título || data.title || 'TCC sem título',
-          studentName: data.studentName,
-          advisorName: data.advisorName,
-          advisorEmail: data.advisorEmail,
-          advisorUid: data.advisorUid,
-          course: data.course,
-          userUid: data.userUid,
-          userEmail: data.userEmail,
-          totalWords: data.totalWords || 0,
-          totalParagraphs: data.totalParagraphs || (Array.isArray(data.parágrafos) ? data.parágrafos.length : 0),
-          overallSimilarityScore: typeof data.score === 'number' ? data.score : (data.overallSimilarityScore ?? null),
-          weightedSimilarityScore: data.weightedSimilarityScore ?? data.score ?? null,
-          originalityScore: data.originalityScore ?? null,
-          averageLexicalOverlapScore: data.averageLexicalOverlapScore ?? null,
-          riskLevel: data.riskLevel || 'baixo',
-          advisorAttentionCount: data.advisorAttentionCount || 0,
-          abntIssuesCount: data.abntIssuesCount || 0,
-          paragraphs: data.parágrafos || data.paragraphs || [],
-          executiveSummary: data.executiveSummary || '',
-          generalRecommendations: data.generalRecommendations || [],
-          usedEngine: data.usedEngine || 'deterministic_shingles_sources',
-          engineLabel: data.motorUsado || data.engineLabel,
-          groundingWebSources: data.fontesConsultadas || data.groundingWebSources || [],
-          webGroundingSourcesCount: data.fontesConsultadasCount || 0,
-          queriedSourcesStatus: data.queriedSourcesStatus || [],
-          abntCrossReferenceAudit: data.abntCrossReferenceAudit || undefined,
-          selfDuplicationPairs: data.selfDuplicationPairs || [],
-          optionsUsed: data.optionsUsed,
+      for (const snap of snapshots) {
+        if (!snap) continue;
+        snap.forEach((d) => {
+          if (seenIds.has(d.id)) return;
+          seenIds.add(d.id);
+          const data = d.data() as any;
+          reports.push({
+            id: d.id,
+            analyzedAt: data.data || data.analyzedAt || new Date().toISOString(),
+            tccTitle: data.título || data.title || 'TCC sem título',
+            studentName: data.studentName,
+            advisorName: data.advisorName,
+            advisorEmail: data.advisorEmail,
+            advisorUid: data.advisorUid,
+            course: data.course,
+            userUid: data.userUid,
+            userEmail: data.userEmail,
+            totalWords: data.totalWords || 0,
+            totalParagraphs: data.totalParagraphs || (Array.isArray(data.parágrafos) ? data.parágrafos.length : 0),
+            overallSimilarityScore: typeof data.score === 'number' ? data.score : (data.overallSimilarityScore ?? null),
+            weightedSimilarityScore: data.weightedSimilarityScore ?? data.score ?? null,
+            originalityScore: data.originalityScore ?? null,
+            averageLexicalOverlapScore: data.averageLexicalOverlapScore ?? null,
+            riskLevel: data.riskLevel || 'baixo',
+            advisorAttentionCount: data.advisorAttentionCount || 0,
+            abntIssuesCount: data.abntIssuesCount || 0,
+            paragraphs: data.parágrafos || data.paragraphs || [],
+            executiveSummary: data.executiveSummary || '',
+            generalRecommendations: data.generalRecommendations || [],
+            usedEngine: data.usedEngine || 'deterministic_shingles_sources',
+            engineLabel: data.motorUsado || data.engineLabel,
+            groundingWebSources: data.fontesConsultadas || data.groundingWebSources || [],
+            webGroundingSourcesCount: data.fontesConsultadasCount || 0,
+            queriedSourcesStatus: data.queriedSourcesStatus || [],
+            abntCrossReferenceAudit: data.abntCrossReferenceAudit || undefined,
+            abntCaseConsistency: data.abntCaseConsistency || undefined,
+            stylometry: data.stylometry || undefined,
+            referenceComparisonSummary: data.referenceComparisonSummary || undefined,
+            ignoredDomains: Array.isArray(data.ignoredDomains) ? data.ignoredDomains : [],
+            selfDuplicationPairs: data.selfDuplicationPairs || [],
+            optionsUsed: data.optionsUsed,
+          });
         });
-      });
+      }
 
       return reports.sort((a, b) => new Date(b.analyzedAt).getTime() - new Date(a.analyzedAt).getTime());
     } catch (err) {
@@ -780,11 +871,16 @@ export class AntiplagiarismService {
     const db = getDbSafe();
     if (!db || !reportId) return;
     const reportRef = doc(db, 'antiplagiarism_reports', reportId);
-    await deleteDoc(reportRef);
+    try {
+      await deleteDoc(reportRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `antiplagiarism_reports/${reportId}`);
+    }
   }
 
   /**
-   * Engine heurística local de conformidade ABNT, autoplágio interno e auditoria NBR 10520 <-> NBR 6023.
+   * Engine heurística local de conformidade ABNT, estilometria, comparação direta com
+   * documento-base (quando fornecido), autoplágio interno e auditoria NBR 10520 <-> NBR 6023.
    */
   static runLocalHeuristicAnalysis(params: {
     text: string;
@@ -792,6 +888,8 @@ export class AntiplagiarismService {
     studentName?: string;
     advisorName?: string;
     course?: string;
+    referenceText?: string;
+    referenceTitle?: string;
     options?: {
       similarityAlertThreshold?: number;
       abntStrictMode?: boolean;
@@ -799,6 +897,9 @@ export class AntiplagiarismService {
       enableParaphraseDetection?: boolean;
       checkSelfPlagiarism?: boolean;
       checkReferencesNbr6023?: boolean;
+      excludeReferencesFromScore?: boolean;
+      checkStylometryAndConsistency?: boolean;
+      ignoredDomains?: string[];
     };
   }): AntiplagiarismReport {
     const {
@@ -807,6 +908,8 @@ export class AntiplagiarismService {
       studentName,
       advisorName,
       course,
+      referenceText,
+      referenceTitle = 'Documento-Base de Comparação',
       options = {},
     } = params;
 
@@ -814,34 +917,104 @@ export class AntiplagiarismService {
     const enableParaphraseDetection = options.enableParaphraseDetection !== false;
     const checkSelfPlagiarism = options.checkSelfPlagiarism !== false;
     const checkReferencesNbr6023 = options.checkReferencesNbr6023 !== false;
+    const excludeReferencesFromScore = options.excludeReferencesFromScore !== false;
+    const checkStylometryAndConsistency = options.checkStylometryAndConsistency !== false;
+    const similarityAlertThreshold = typeof options.similarityAlertThreshold === 'number' ? options.similarityAlertThreshold : 15;
+
+    const safeReferenceText =
+      typeof referenceText === 'string' && referenceText.trim().length >= 25
+        ? referenceText.slice(0, 150000).trim()
+        : '';
+    const safeReferenceTitle =
+      typeof referenceTitle === 'string' && referenceTitle.trim()
+        ? referenceTitle.trim().slice(0, 180)
+        : 'Documento-Base de Comparação';
+
+    const customRefPrepared = safeReferenceText
+      ? prepareSourceDocument(safeReferenceTitle, safeReferenceText, undefined, 'custom_reference', 5, 4)
+      : null;
 
     const rawParagraphs = text
       .split(/\n\s*\n/)
       .map((p) => p.trim())
       .filter((p) => p.length > 25);
 
-    const tagged = rawParagraphs.map((p, idx) => ({
-      id: `p-${idx + 1}-${Date.now().toString(36)}`,
-      paragraphNumber: idx + 1,
-      text: p,
-    }));
+    let searchOffset = 0;
+    const tagged = rawParagraphs.map((p, idx) => {
+      const foundPos = text.indexOf(p, searchOffset);
+      if (foundPos !== -1) searchOffset = foundPos + p.length;
+      const secClass = excludeReferencesFromScore
+        ? classifyPreTextualOrReferencesParagraph(p, text, foundPos)
+        : { excluded: false };
+      return {
+        id: `p-${idx + 1}-${Date.now().toString(36)}`,
+        paragraphNumber: idx + 1,
+        text: p,
+        isExcludedSection: secClass.excluded,
+        excludedSectionReason: secClass.reason,
+      };
+    });
 
+    const bodyForDup = tagged.filter((p) => !p.isExcludedSection);
     const selfDupResult = checkSelfPlagiarism
-      ? detectInternalSelfDuplication(tagged, 45)
+      ? detectInternalSelfDuplication(bodyForDup, 45)
       : { pairs: [], byParagraphNumber: new Map() };
 
     const abntCrossReferenceAudit = checkReferencesNbr6023
       ? auditAbntCitationsAndReferences(text)
       : undefined;
 
+    const stylometryAudit = checkStylometryAndConsistency
+      ? analyzeStylometryAndConsistency(text, tagged)
+      : undefined;
+    const shiftMap = new Map(
+      (stylometryAudit?.stylometry.stylisticShiftParagraphs || []).map((s) => [s.paragraphNumber, s])
+    );
+
     const paragraphs: ParagraphAnalysisItem[] = [];
+    const customRefAnalysesForScore: ReturnType<typeof analyzeParagraphDeterministically>[] = [];
+    const customRefMatchedContainments: number[] = [];
     let advisorAttentionCount = 0;
     let abntIssuesCount = 0;
+    let criticalCount = 0;
 
     tagged.forEach((item, idx) => {
       const paragraph = item.text;
       const pNum = item.paragraphNumber;
       const words = paragraph.split(/\s+/).filter(Boolean).length;
+      const shiftItem = shiftMap.get(pNum);
+
+      if (item.isExcludedSection) {
+        const norm = normalizeText(paragraph);
+        paragraphs.push({
+          id: item.id,
+          paragraphNumber: pNum,
+          excerpt: paragraph,
+          wordCount: tokenizeWords(norm).length || words,
+          status: 'regular',
+          issueType: 'nenhum',
+          description: item.excludedSectionReason || 'Elemento pré-textual ou referência bibliográfica excluída do cálculo.',
+          advisorNote: 'Trecho preservado apenas para auditoria formal NBR 6023 e desconsiderado na taxa de plágio.',
+          suggestedCorrection: paragraph,
+          abntRule: 'ABNT NBR 6023 (Seção de Referências / Pré-textuais)',
+          similarityPercentage: 0,
+          containmentPercent: 0,
+          lexicalOverlapPercent: 0,
+          shingle3Percent: 0,
+          selfDuplicationMatch: null,
+          citationType: 'none',
+          isLegitimateCitation: false,
+          isExcludedSection: true,
+          excludedSectionReason: item.excludedSectionReason,
+          stylometryAnomaly: false,
+          reviewStatus: 'pending',
+          characteristicPhrases: [],
+          matchingExcerpts: [],
+          matchedSources: [],
+        });
+        return;
+      }
+
       let status: ParagraphStatus = 'regular';
       let issueType: ParagraphAnalysisItem['issueType'] = 'nenhum';
       let description = 'Parágrafo com boa estrutura dissertativa e conformidade textual.';
@@ -849,9 +1022,8 @@ export class AntiplagiarismService {
       let suggestedCorrection = paragraph;
       let abntRule = 'ABNT NBR 10520 & NBR 6023';
 
-      // Análise determinística contra os demais parágrafos do próprio texto (para trechos/radicais internos)
       const peerSources = tagged
-        .filter((_, pIdx) => pIdx !== idx)
+        .filter((peer, pIdx) => pIdx !== idx && !peer.isExcludedSection)
         .map((peer) =>
           prepareSourceDocument(
             `Parágrafo interno § ${peer.paragraphNumber}`,
@@ -862,7 +1034,22 @@ export class AntiplagiarismService {
             4
           )
         );
+      if (customRefPrepared) {
+        peerSources.unshift(customRefPrepared);
+      }
+
       const det = analyzeParagraphDeterministically(item.id, pNum, paragraph, peerSources, 5, 4);
+      const customMatch = det.matchedSources.find((m) => m.sourceType === 'custom_reference');
+      if (customRefPrepared) {
+        customRefAnalysesForScore.push({
+          ...det,
+          containmentPercent: customMatch ? customMatch.containmentPercent : 0,
+        });
+        if (customMatch && customMatch.containmentPercent > 0) {
+          customRefMatchedContainments.push(customMatch.containmentPercent);
+        }
+      }
+
       const legitCitation = detectLegitimateAbntCitation(paragraph);
       const characteristicPhrases = extractCharacteristicPhrases(paragraph);
       const selfDup = selfDupResult.byParagraphNumber.get(pNum) || null;
@@ -871,6 +1058,7 @@ export class AntiplagiarismService {
       const hasPage = /p\.\s*\d+|pp\.\s*\d+-\d+/i.test(paragraph);
       const hasCitation = det.citationType !== 'none';
       const isLongQuote = words > 45 && hasQuotes;
+      const customContainment = customMatch ? customMatch.containmentPercent : 0;
 
       if (legitCitation.isLegitimate && det.isLegitimateCitation) {
         status = 'regular';
@@ -879,6 +1067,14 @@ export class AntiplagiarismService {
         advisorNote = 'Citação devidamente referenciada com autor, ano e página conforme NBR 10520.';
         suggestedCorrection = paragraph;
         abntRule = 'ABNT NBR 10520 - Citações diretas com autoria, ano e página';
+      } else if (customContainment >= Math.max(30, similarityAlertThreshold * 1.8)) {
+        status = 'risco_plagio_critico';
+        issueType = 'copia_literal_suspeita';
+        description = `Elevada contenção literal (${customContainment}%) em relação ao documento-base "${safeReferenceTitle}" sem citação direta entre aspas.`;
+        advisorNote = `Exigir atribuição formal ou reescrita integral frente ao documento-base "${safeReferenceTitle}".`;
+        suggestedCorrection = `"${paragraph}" (AUTOR, ano, p. xx).`;
+        abntRule = 'ABNT NBR 10520 - Item 5.1 / Código de Ética Acadêmica';
+        criticalCount++;
       } else if (abntStrictMode && hasQuotes && !hasPage) {
         status = 'inconformidade_abnt';
         issueType = 'citacao_direta_sem_pagina';
@@ -895,6 +1091,14 @@ export class AntiplagiarismService {
         suggestedCorrection = `[Recuo 4cm, fonte 10, espaçamento simples, sem aspas]:\n${paragraph.replace(/["“”]/g, '')}`;
         abntRule = 'ABNT NBR 10520 - Item 5.3 (Citações com mais de 3 linhas destacadas)';
         abntIssuesCount++;
+      } else if (customContainment >= similarityAlertThreshold) {
+        status = 'atencao_orientador';
+        issueType = 'possivel_parafrase_nao_atribuida';
+        description = `Contenção de ${customContainment}% detectada frente ao documento-base "${safeReferenceTitle}".`;
+        advisorNote = 'Verificar se houve aproveitamento de trechos do documento-base sem citação adequada.';
+        suggestedCorrection = `${paragraph} (AUTOR, ano).`;
+        abntRule = 'ABNT NBR 10520 - Item 5.2 (Citações indiretas)';
+        advisorAttentionCount++;
       } else if (checkSelfPlagiarism && selfDup && selfDup.similarityPercent >= 50) {
         status = 'atencao_orientador';
         issueType = 'autoplagio_duplicacao_interna';
@@ -940,19 +1144,25 @@ export class AntiplagiarismService {
         advisorNote,
         suggestedCorrection,
         abntRule,
-        similarityPercentage: det.isLegitimateCitation ? 0 : null,
-        containmentPercent: det.isLegitimateCitation ? 0 : null,
+        similarityPercentage: det.isLegitimateCitation ? 0 : customRefPrepared ? customContainment : null,
+        containmentPercent: det.isLegitimateCitation ? 0 : customRefPrepared ? customContainment : null,
         lexicalOverlapPercent: enableParaphraseDetection ? det.lexicalOverlapPercent : 0,
         shingle3Percent: enableParaphraseDetection ? det.shingle3Percent : 0,
         selfDuplicationMatch: selfDup,
         citationType: det.citationType,
         isLegitimateCitation: det.isLegitimateCitation,
-        citationDetails: det.isLegitimateCitation ? {
-          author: legitCitation.author,
-          year: legitCitation.year,
-          page: legitCitation.page,
-          quotedText: legitCitation.quotedText,
-        } : undefined,
+        isExcludedSection: false,
+        stylometryAnomaly: Boolean(shiftItem),
+        stylometryNote: shiftItem?.reason,
+        reviewStatus: 'pending',
+        citationDetails: det.isLegitimateCitation
+          ? {
+              author: legitCitation.author,
+              year: legitCitation.year,
+              page: legitCitation.page,
+              quotedText: legitCitation.quotedText,
+            }
+          : undefined,
         characteristicPhrases,
         matchingExcerpts: det.matchingExcerpts,
         matchedSourceHint: det.matchedSources.length > 0 ? det.matchedSources[0].title : undefined,
@@ -961,16 +1171,43 @@ export class AntiplagiarismService {
           url: ms.url || '',
           similarityPercent: ms.containmentPercent,
           similarity: ms.containmentPercent,
-          domain: ms.title,
+          domain: ms.sourceType === 'custom_reference' ? 'Documento-Base' : ms.title,
           sourceType: ms.sourceType,
+          doi: ms.doi,
+          publishedYear: ms.publishedYear,
+          authors: ms.authors,
         })),
       });
     });
 
     const totalWords = text.split(/\s+/).filter(Boolean).length;
 
+    let referenceComparisonSummary: ReferenceComparisonSummary | undefined;
+    let overallSimilarityScore: number | null = null;
+    let originalityScore: number | null = null;
+
+    if (customRefPrepared) {
+      const weighted = calculateWeightedOverallSimilarity(customRefAnalysesForScore, excludeReferencesFromScore);
+      overallSimilarityScore = weighted.overallSimilarityScore;
+      originalityScore = Math.max(0, 100 - overallSimilarityScore);
+      const maxC = customRefMatchedContainments.reduce((m, v) => Math.max(m, v), 0);
+      const avgC =
+        customRefMatchedContainments.length > 0
+          ? Math.round(customRefMatchedContainments.reduce((a, b) => a + b, 0) / customRefMatchedContainments.length)
+          : 0;
+      referenceComparisonSummary = {
+        referenceTitle: safeReferenceTitle,
+        referenceWordCount: safeReferenceText.split(/\s+/).filter(Boolean).length,
+        matchedParagraphsCount: customRefMatchedContainments.length,
+        maxContainmentPercent: maxC,
+        avgContainmentPercent: avgC,
+      };
+    }
+
     let riskLevel: PlagiarismRiskLevel = 'baixo';
-    if (abntIssuesCount > 5 || advisorAttentionCount > 4) {
+    if (criticalCount > 0 || (overallSimilarityScore !== null && overallSimilarityScore >= Math.max(30, similarityAlertThreshold * 1.8))) {
+      riskLevel = 'critico';
+    } else if (abntIssuesCount > 5 || advisorAttentionCount > 4 || (overallSimilarityScore !== null && overallSimilarityScore >= similarityAlertThreshold)) {
       riskLevel = 'alto';
     } else if (abntIssuesCount > 2 || advisorAttentionCount > 2 || selfDupResult.pairs.length > 0) {
       riskLevel = 'moderado';
@@ -985,6 +1222,9 @@ export class AntiplagiarismService {
       recommendations.push(
         `Incluir na seção de Referências (NBR 6023) ${abntCrossReferenceAudit.missingInReferences.length} obra(s) citada(s) no texto sem entrada bibliográfica correspondente.`
       );
+    }
+    if (stylometryAudit?.abntCaseConsistency && !stylometryAudit.abntCaseConsistency.isConsistent) {
+      recommendations.push(stylometryAudit.abntCaseConsistency.note);
     }
     if (selfDupResult.pairs.length > 0) {
       recommendations.push(
@@ -1001,31 +1241,52 @@ export class AntiplagiarismService {
       course,
       totalWords,
       totalParagraphs: paragraphs.length,
-      overallSimilarityScore: null, // Não verificado externamente: sem invenção de números
-      originalityScore: null,
+      overallSimilarityScore,
+      weightedSimilarityScore: overallSimilarityScore,
+      originalityScore,
       averageLexicalOverlapScore: null,
       riskLevel,
       advisorAttentionCount,
       abntIssuesCount,
       paragraphs,
-      executiveSummary: `O TCC "${title}" foi auditado pelo motor heurístico local de conformidade ABNT (${paragraphs.length} parágrafos). Foram identificadas ${abntIssuesCount} inconformidades formais (NBR 10520) e ${advisorAttentionCount} trechos que requerem atenção direta do orientador.${selfDupResult.pairs.length > 0 ? ` Detectado(s) ${selfDupResult.pairs.length} par(es) com repetição interna.` : ''} A similaridade textual externa não foi verificada nesta modalidade offline.`,
+      executiveSummary: `O TCC "${title}" foi auditado pelo motor heurístico local de conformidade ABNT e estilometria (${paragraphs.length} parágrafos). Foram identificadas ${abntIssuesCount} inconformidades formais (NBR 10520) e ${advisorAttentionCount} trechos que requerem atenção direta do orientador.${selfDupResult.pairs.length > 0 ? ` Detectado(s) ${selfDupResult.pairs.length} par(es) com repetição interna.` : ''}${referenceComparisonSummary ? ` Comparação direta com "${safeReferenceTitle}": ${referenceComparisonSummary.matchedParagraphsCount} parágrafo(s) coincidente(s) (máx. ${referenceComparisonSummary.maxContainmentPercent}%).` : ' A similaridade textual externa web não foi verificada nesta modalidade offline.'}`,
       generalRecommendations: recommendations,
       usedEngine: 'heuristic_syntax',
-      engineLabel: 'Análise Heurística Local ABNT + Autoplágio Interno (Offline)',
+      engineLabel: customRefPrepared
+        ? 'Análise Heurística Local + Estilometria + Comparação Direta (Offline)'
+        : 'Análise Heurística Local ABNT + Estilometria + Autoplágio Interno (Offline)',
       isFallback: true,
       fallbackReason:
-        'Motor de IA e busca externa indisponíveis ou não configurados. A auditoria verificou regras sintáticas ABNT (NBR 10520/6023) e duplicação interna. A similaridade textual externa não foi verificada.',
-      webGroundingSourcesCount: 0,
-      groundingWebSources: [],
+        'Motor de IA e busca externa indisponíveis ou não configurados. A auditoria verificou regras sintáticas ABNT (NBR 10520/6023), estilometria e duplicação interna. A similaridade textual externa web não foi verificada.',
+      webGroundingSourcesCount: customRefPrepared ? 1 : 0,
+      groundingWebSources: customRefPrepared
+        ? [
+            {
+              title: safeReferenceTitle,
+              url: '',
+              snippet: safeReferenceText.slice(0, 180),
+              domain: 'Documento-Base Fornecido',
+              sourceType: 'custom_reference',
+            },
+          ]
+        : [],
       abntCrossReferenceAudit,
+      abntCaseConsistency: stylometryAudit?.abntCaseConsistency,
+      stylometry: stylometryAudit?.stylometry,
+      referenceComparisonSummary,
+      ignoredDomains: options.ignoredDomains || [],
       selfDuplicationPairs: selfDupResult.pairs,
       optionsUsed: {
-        similarityAlertThreshold: options.similarityAlertThreshold ?? 15,
+        similarityAlertThreshold,
         abntStrictMode,
         geminiDeepSemantic: options.geminiDeepSemantic !== false,
         enableParaphraseDetection,
         checkSelfPlagiarism,
         checkReferencesNbr6023,
+        excludeReferencesFromScore,
+        checkStylometryAndConsistency,
+        ignoredDomains: options.ignoredDomains || [],
+        hasCustomReference: Boolean(customRefPrepared),
       },
     };
   }

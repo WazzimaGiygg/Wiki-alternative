@@ -403,6 +403,12 @@
         "wordCount": { "type": "number" },
         "groundingWebSources": { "type": "array" },
         "queriedSourcesStatus": { "type": "array" },
+        "abntCrossReferenceAudit": { "type": "object" },
+        "abntCaseConsistency": { "type": "object" },
+        "stylometry": { "type": "object" },
+        "referenceComparisonSummary": { "type": "object" },
+        "ignoredDomains": { "type": "array" },
+        "selfDuplicationPairs": { "type": "array" },
         "executiveSummary": { "type": "string" },
         "generalRecommendations": { "type": "array" },
         "paragraphs": { "type": "array" }

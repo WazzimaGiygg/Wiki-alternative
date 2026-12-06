@@ -28,11 +28,15 @@ import {
   detectLegitimateAbntCitation,
   detectInternalSelfDuplication,
   auditAbntCitationsAndReferences,
+  classifyPreTextualOrReferencesParagraph,
+  filterSourcesByIgnoredDomains,
+  analyzeStylometryAndConsistency,
   fetchWikipediaPtSources,
   fetchWikipediaEnSources,
   fetchCrossrefSources,
   fetchOpenAlexSources,
   fetchArxivSources,
+  fetchDoajSources,
   SourceQueryResult,
   SourceStatusReport,
   PreparedSourceDocument,
@@ -1895,6 +1899,8 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       advisorEmail = '',
       advisorUid = '',
       course = 'Graduação / Pós-Graduação',
+      referenceText = '',
+      referenceTitle = 'Documento-Base de Comparação',
       options = {},
     } = req.body;
 
@@ -1912,6 +1918,15 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'O texto do TCC deve conter ao menos 15 caracteres para permitir uma análise minimamente significativa.' });
     }
 
+    const safeReferenceText =
+      typeof referenceText === 'string' && referenceText.trim().length >= 25
+        ? referenceText.slice(0, 150000).trim()
+        : '';
+    const safeReferenceTitle =
+      typeof referenceTitle === 'string' && referenceTitle.trim()
+        ? referenceTitle.trim().slice(0, 180)
+        : 'Documento-Base de Comparação';
+
     // 0.3 Configurações Ativas da Extensão plagiarism-checker (4.1.1.RW.5)
     const similarityAlertThreshold = typeof options.similarityAlertThreshold === 'number' ? options.similarityAlertThreshold : 15;
     const abntStrictMode = options.abntStrictMode !== false;
@@ -1919,8 +1934,17 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
     const enableParaphraseDetection = options.enableParaphraseDetection !== false;
     const checkSelfPlagiarism = options.checkSelfPlagiarism !== false;
     const checkReferencesNbr6023 = options.checkReferencesNbr6023 !== false;
+    const excludeReferencesFromScore = options.excludeReferencesFromScore !== false;
+    const checkStylometryAndConsistency = options.checkStylometryAndConsistency !== false;
+    const sanitizedIgnoredDomains: string[] = Array.isArray(options.ignoredDomains)
+      ? options.ignoredDomains
+          .filter((d: unknown): d is string => typeof d === 'string')
+          .map((d: string) => d.trim())
+          .filter((d: string) => d.length >= 3 && d.length <= 120)
+          .slice(0, 20)
+      : [];
 
-    // 1. Divisão estruturada do documento em parágrafos com ID explícito
+    // 1. Divisão estruturada do documento em parágrafos com ID explícito e detecção de seções bibliográficas/pré-textuais
     const rawParagraphs = text
       .split(/\n\s*\n/)
       .map((p) => p.trim())
@@ -1930,11 +1954,21 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'O documento não contém parágrafos legíveis para análise.' });
     }
 
-    const taggedParagraphs = rawParagraphs.map((pText, idx) => ({
-      id: `p-${idx + 1}`,
-      paragraphNumber: idx + 1,
-      text: pText,
-    }));
+    let searchOffset = 0;
+    const taggedParagraphs = rawParagraphs.map((pText, idx) => {
+      const foundPos = text.indexOf(pText, searchOffset);
+      if (foundPos !== -1) searchOffset = foundPos + pText.length;
+      const secClass = excludeReferencesFromScore
+        ? classifyPreTextualOrReferencesParagraph(pText, text, foundPos)
+        : { excluded: false };
+      return {
+        id: `p-${idx + 1}`,
+        paragraphNumber: idx + 1,
+        text: pText,
+        isExcludedSection: secClass.excluded,
+        excludedSectionReason: secClass.reason,
+      };
+    });
 
     // 2. Consulta Multi-Tópico a Fontes Reais Externas e Internas (Wikipédia PT/EN, Firestore, Crossref, OpenAlex, arXiv)
     const sourceStatusList: SourceStatusReport[] = [];
@@ -2085,14 +2119,15 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       }
     }
 
-    // Executa consultas concorrentes às fontes reais
-    const [wikiPtRes, wikiEnRes, firestoreRes, crossrefRes, openalexRes, arxivRes] = await Promise.all([
+    // Executa consultas concorrentes às 7 bases reais (incl. DOAJ)
+    const [wikiPtRes, wikiEnRes, firestoreRes, crossrefRes, openalexRes, arxivRes, doajRes] = await Promise.all([
       runMultiQuery((q) => fetchWikipediaPtSources(q, 3)),
       runMultiQuery((q) => fetchWikipediaEnSources(q, 3)),
       fetchFirestoreWikiArticles(topicKeywords),
       runMultiQuery((q) => fetchCrossrefSources(q, 3)),
       runMultiQuery((q) => fetchOpenAlexSources(q, 3)),
       runMultiQuery((q) => fetchArxivSources(q, 3)),
+      runMultiQuery((q) => fetchDoajSources(q, 3)),
     ]);
 
     sourceStatusList.push({
@@ -2154,6 +2189,32 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       latencyMs: arxivRes.latencyMs,
     });
     allSourceDocuments.push(...arxivRes.sources);
+
+    sourceStatusList.push({
+      source: 'doaj',
+      displayName: 'DOAJ (Periódicos Científicos de Acesso Aberto)',
+      status: doajRes.error ? 'failed' : doajRes.sources.length > 0 ? 'success' : 'no_matches',
+      itemsCount: doajRes.sources.length,
+      error: doajRes.error,
+      latencyMs: doajRes.latencyMs,
+    });
+    allSourceDocuments.push(...doajRes.sources);
+
+    if (safeReferenceText) {
+      allSourceDocuments.unshift({
+        sourceName: 'Documento-Base de Referência Fornecido',
+        sourceType: 'custom_reference',
+        title: safeReferenceTitle,
+        content: safeReferenceText,
+      });
+      sourceStatusList.push({
+        source: 'custom_reference',
+        displayName: `Comparação Direta (${safeReferenceTitle.slice(0, 40)})`,
+        status: 'success',
+        itemsCount: 1,
+        latencyMs: 1,
+      });
+    }
 
     // 3. Extração de frases características de cada parágrafo para busca literal via Google Search Grounding
     const groundingStart = Date.now();
@@ -2237,22 +2298,52 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       latencyMs: Date.now() - groundingStart,
     });
 
-    // Deduplica fontes agregadas antes de gerar shingles
-    const uniqueAllSources = deduplicateSources(allSourceDocuments);
+    // Deduplica fontes agregadas e aplica filtro de domínios ignorados antes de gerar shingles
+    const uniqueAllSources = filterSourcesByIgnoredDomains(
+      deduplicateSources(allSourceDocuments),
+      sanitizedIgnoredDomains
+    );
 
     // 4. Preparação determinística dos documentos de fonte com Winnowing (k=5, k=3 e radicais)
     const preparedSources: PreparedSourceDocument[] = uniqueAllSources.map((src) =>
-      prepareSourceDocument(src.title, src.content, src.url, src.sourceType, 5, 4)
+      prepareSourceDocument(src.title, src.content, src.url, src.sourceType, 5, 4, {
+        doi: src.doi,
+        publishedYear: src.publishedYear,
+        authors: src.authors,
+      })
     );
 
-    // 5. Comparação determinística por parágrafo (k=5, k=3, radicais, trechos e isenção ABNT)
-    const deterministicAnalyses: ParagraphSimilarityAnalysis[] = taggedParagraphs.map((p) =>
-      analyzeParagraphDeterministically(p.id, p.paragraphNumber, p.text, preparedSources, 5, 4)
-    );
+    // 5. Comparação determinística por parágrafo (k=5, k=3, radicais, trechos, isenção ABNT e exclusão bibliográfica)
+    const deterministicAnalyses: ParagraphSimilarityAnalysis[] = taggedParagraphs.map((p) => {
+      if (p.isExcludedSection) {
+        const words = tokenizeWords(normalizeText(p.text));
+        return {
+          paragraphId: p.id,
+          paragraphNumber: p.paragraphNumber,
+          originalText: p.text,
+          normalizedText: normalizeText(p.text),
+          wordCount: words.length,
+          shingleCount: 0,
+          containmentPercent: 0,
+          jaccardPercent: 0,
+          lexicalOverlapPercent: 0,
+          shingle3Percent: 0,
+          isLegitimateCitation: false,
+          isExcludedSection: true,
+          excludedSectionReason: p.excludedSectionReason,
+          citationType: 'none',
+          matchingExcerpts: [],
+          matchedSources: [],
+          characteristicPhrases: [],
+        };
+      }
+      return analyzeParagraphDeterministically(p.id, p.paragraphNumber, p.text, preparedSources, 5, 4);
+    });
 
-    // 5.1 Detecção de autoplágio / duplicação interna entre parágrafos do próprio TCC
+    // 5.1 Detecção de autoplágio / duplicação interna entre parágrafos do corpo do TCC
+    const bodyParagraphsForInternalDup = taggedParagraphs.filter((p) => !p.isExcludedSection);
     const selfDuplicationResult = checkSelfPlagiarism
-      ? detectInternalSelfDuplication(taggedParagraphs, 45)
+      ? detectInternalSelfDuplication(bodyParagraphsForInternalDup, 45)
       : { pairs: [], byParagraphNumber: new Map() };
 
     // 5.2 Auditoria cruzada NBR 10520 <-> NBR 6023
@@ -2260,14 +2351,53 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       ? auditAbntCitationsAndReferences(text)
       : undefined;
 
-    // 6. Score Geral Ponderado pelo número de palavras dos parágrafos + Média Lexical
-    const { overallSimilarityScore, totalWords } = calculateWeightedOverallSimilarity(deterministicAnalyses);
+    // 5.3 Estilometria determinística & Consistência NBR 10520:2023
+    const stylometryAudit = checkStylometryAndConsistency
+      ? analyzeStylometryAndConsistency(text, taggedParagraphs)
+      : undefined;
+    const shiftParagraphMap = new Map(
+      (stylometryAudit?.stylometry.stylisticShiftParagraphs || []).map((s) => [s.paragraphNumber, s])
+    );
+
+    // 5.4 Sumário da comparação direta contra Documento-Base (se fornecido)
+    let referenceComparisonSummary:
+      | {
+          referenceTitle: string;
+          referenceWordCount: number;
+          matchedParagraphsCount: number;
+          maxContainmentPercent: number;
+          avgContainmentPercent: number;
+        }
+      | undefined;
+    if (safeReferenceText) {
+      const refMatches = deterministicAnalyses
+        .map((d) => d.matchedSources.find((m) => m.sourceType === 'custom_reference'))
+        .filter((m): m is NonNullable<typeof m> => Boolean(m));
+      const maxC = refMatches.reduce((mx, m) => Math.max(mx, m.containmentPercent), 0);
+      const avgC =
+        refMatches.length > 0
+          ? Math.round(refMatches.reduce((sum, m) => sum + m.containmentPercent, 0) / refMatches.length)
+          : 0;
+      referenceComparisonSummary = {
+        referenceTitle: safeReferenceTitle,
+        referenceWordCount: safeReferenceText.split(/\s+/).filter(Boolean).length,
+        matchedParagraphsCount: refMatches.length,
+        maxContainmentPercent: maxC,
+        avgContainmentPercent: avgC,
+      };
+    }
+
+    // 6. Score Geral Ponderado pelo número de palavras dos parágrafos auditados + Média Lexical
+    const { overallSimilarityScore, totalWords } = calculateWeightedOverallSimilarity(
+      deterministicAnalyses,
+      excludeReferencesFromScore
+    );
     const originalityScore = Math.max(0, 100 - overallSimilarityScore);
 
     let lexicalWeightSum = 0;
     let lexicalWordsSum = 0;
     for (const d of deterministicAnalyses) {
-      if (!d.isLegitimateCitation) {
+      if (!d.isLegitimateCitation && !d.isExcludedSection) {
         lexicalWeightSum += (d.lexicalOverlapPercent || 0) * d.wordCount;
         lexicalWordsSum += d.wordCount;
       }
@@ -2279,7 +2409,9 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
     if (geminiDeepSemantic) {
       try {
         const ai = getGemini();
-        const explainPayload = deterministicAnalyses.map((d) => {
+        const explainPayload = deterministicAnalyses
+          .filter((d) => !d.isExcludedSection)
+          .map((d) => {
           const selfMatch = selfDuplicationResult.byParagraphNumber.get(d.paragraphNumber);
           return {
             id: d.paragraphId,
@@ -2395,7 +2527,16 @@ Retorne APENAS um JSON no seguinte formato:
       let suggestedCorrection = exp?.suggestedCorrection;
       let abntRule = exp?.abntRule;
 
-      if (d.isLegitimateCitation) {
+      const shiftItem = shiftParagraphMap.get(d.paragraphNumber);
+
+      if (d.isExcludedSection) {
+        status = 'regular';
+        issueType = 'nenhum';
+        description = d.excludedSectionReason || 'Elemento pré-textual ou referência bibliográfica excluída do cálculo de similaridade.';
+        advisorNote = 'Trecho mantido para auditoria formal NBR 6023 e excluído do percentual de plágio.';
+        suggestedCorrection = d.originalText;
+        abntRule = 'ABNT NBR 6023 (Seção de Referências / Elementos Pré-Textuais)';
+      } else if (d.isLegitimateCitation) {
         status = 'regular';
         issueType = 'nenhum';
         description = `Citação textual direta devidamente atribuída (${d.citationDetails?.author}, ${d.citationDetails?.year}, p. ${d.citationDetails?.page}). Isenta de plágio segundo a ABNT NBR 10520.`;
@@ -2485,6 +2626,11 @@ Retorne APENAS um JSON no seguinte formato:
         selfDuplicationMatch: selfDup,
         citationType: d.citationType,
         isLegitimateCitation: d.isLegitimateCitation,
+        isExcludedSection: d.isExcludedSection || false,
+        excludedSectionReason: d.excludedSectionReason,
+        stylometryAnomaly: Boolean(shiftItem),
+        stylometryNote: shiftItem?.reason,
+        reviewStatus: 'pending' as const,
         citationDetails: d.citationDetails,
         matchingExcerpts: d.matchingExcerpts,
         characteristicPhrases: d.characteristicPhrases,
@@ -2496,6 +2642,9 @@ Retorne APENAS um JSON no seguinte formato:
           similarity: ms.containmentPercent,
           domain: ms.url ? (() => { try { return new URL(ms.url).hostname; } catch { return ms.title; } })() : ms.title,
           sourceType: ms.sourceType,
+          doi: ms.doi,
+          publishedYear: ms.publishedYear,
+          authors: ms.authors,
         })),
       };
     });
@@ -2523,6 +2672,9 @@ Retorne APENAS um JSON no seguinte formato:
         similarity: undefined,
         domain: (() => { try { return new URL(s.url!).hostname; } catch { return s.sourceName; } })(),
         sourceType: s.sourceType,
+        publishedYear: s.publishedYear,
+        doi: s.doi,
+        authors: s.authors,
       }));
 
     const dynamicRecommendations: string[] = [
@@ -2537,6 +2689,14 @@ Retorne APENAS um JSON no seguinte formato:
     if (abntCrossReferenceAudit && abntCrossReferenceAudit.uncitedReferences.length > 0) {
       dynamicRecommendations.push(
         `Revisar ${abntCrossReferenceAudit.uncitedReferences.length} entrada(s) listada(s) em Referências que não foram explicitamente citadas no corpo do trabalho.`
+      );
+    }
+    if (stylometryAudit?.abntCaseConsistency && !stylometryAudit.abntCaseConsistency.isConsistent) {
+      dynamicRecommendations.push(stylometryAudit.abntCaseConsistency.note);
+    }
+    if (stylometryAudit && stylometryAudit.stylometry.stylisticShiftParagraphs.length > 0) {
+      dynamicRecommendations.push(
+        `Revisar mudança abrupta de registro estilístico nos parágrafos: ${stylometryAudit.stylometry.stylisticShiftParagraphs.map((s) => `§ ${s.paragraphNumber}`).join(', ')}.`
       );
     }
     if (selfDuplicationResult.pairs.length > 0) {
@@ -2569,17 +2729,21 @@ Retorne APENAS um JSON no seguinte formato:
       advisorAttentionCount,
       abntIssuesCount,
       paragraphs: finalParagraphs,
-      executiveSummary: `Auditoria determinística de integridade acadêmica concluída (${finalParagraphs.length} parágrafos, ${totalWords} palavras). Contenção literal global ponderada (shingles k=5): ${overallSimilarityScore}%, índice de originalidade autoral de ${originalityScore}%${enableParaphraseDetection ? ` e sobreposição média por radicais (paráfrase) de ${averageLexicalOverlapScore}%` : ''}. Identificados ${criticalCount} trecho(s) crítico(s), ${advisorAttentionCount} apontamento(s) para o orientador e ${abntIssuesCount} inconformidade(s) ABNT.${selfDuplicationResult.pairs.length > 0 ? ` Detectado(s) ${selfDuplicationResult.pairs.length} par(es) com repetição interna.` : ''} Fontes consultadas: Wikipédia PT/EN, Acervo Wiki Firestore, Crossref, OpenAlex, arXiv e Google Search Grounding.`,
+      executiveSummary: `Auditoria determinística de integridade acadêmica concluída (${finalParagraphs.length} parágrafos, ${totalWords} palavras). Contenção literal global ponderada (shingles k=5): ${overallSimilarityScore}%, índice de originalidade autoral de ${originalityScore}%${enableParaphraseDetection ? ` e sobreposição média por radicais (paráfrase) de ${averageLexicalOverlapScore}%` : ''}. Identificados ${criticalCount} trecho(s) crítico(s), ${advisorAttentionCount} apontamento(s) para o orientador e ${abntIssuesCount} inconformidade(s) ABNT.${selfDuplicationResult.pairs.length > 0 ? ` Detectado(s) ${selfDuplicationResult.pairs.length} par(es) com repetição interna.` : ''}${referenceComparisonSummary ? ` Comparação direta com "${safeReferenceTitle}": ${referenceComparisonSummary.matchedParagraphsCount} parágrafo(s) coincidente(s) (máx. ${referenceComparisonSummary.maxContainmentPercent}%).` : ''} Fontes consultadas: Wikipédia PT/EN, Acervo Wiki Firestore, Crossref, OpenAlex, arXiv, DOAJ e Google Search Grounding.`,
       generalRecommendations: dynamicRecommendations,
       usedEngine: 'deterministic_shingles_sources' as const,
       engineLabel: geminiDeepSemantic
-        ? 'Motor Determinístico (Shingles k=5/k=3 + Radicais) + 7 Fontes Reais + Parecer Gemini 4'
-        : 'Motor Determinístico (Shingles k=5/k=3 + Radicais) + 7 Fontes Reais',
+        ? 'Motor Determinístico (Shingles k=5/k=3 + Estilometria) + 8 Fontes Reais + Gemini 4'
+        : 'Motor Determinístico (Shingles k=5/k=3 + Estilometria) + 8 Fontes Reais',
       isFallback: false,
       webGroundingSourcesCount: groundingSourcesUnified.length,
       groundingWebSources: groundingSourcesUnified,
       queriedSourcesStatus: sourceStatusList,
       abntCrossReferenceAudit,
+      abntCaseConsistency: stylometryAudit?.abntCaseConsistency,
+      stylometry: stylometryAudit?.stylometry,
+      referenceComparisonSummary,
+      ignoredDomains: sanitizedIgnoredDomains,
       selfDuplicationPairs: selfDuplicationResult.pairs,
       optionsUsed: {
         similarityAlertThreshold,
@@ -2588,6 +2752,10 @@ Retorne APENAS um JSON no seguinte formato:
         enableParaphraseDetection,
         checkSelfPlagiarism,
         checkReferencesNbr6023,
+        excludeReferencesFromScore,
+        checkStylometryAndConsistency,
+        ignoredDomains: sanitizedIgnoredDomains,
+        hasCustomReference: Boolean(safeReferenceText),
       },
     };
 

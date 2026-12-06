@@ -9,9 +9,12 @@
 
 import type {
   AbntCrossReferenceAudit,
+  AbntCaseConsistencyReport,
   AbntCitedWorkItem,
   SelfDuplicationPair,
   SourceKind,
+  StylometryReport,
+  StylometryShiftItem,
 } from '../types/antiplagiarism';
 
 export interface ShingleMatch {
@@ -40,6 +43,8 @@ export interface ParagraphSimilarityAnalysis {
   lexicalOverlapPercent: number; // 0 a 100 (radicais sem stopwords)
   shingle3Percent: number;       // 0 a 100 (shingles k=3 sobre texto não citado)
   isLegitimateCitation: boolean; // se todo trecho relevante citado segue ABNT NBR 10520
+  isExcludedSection?: boolean;
+  excludedSectionReason?: string;
   citationType: 'direct_short' | 'direct_long' | 'indirect' | 'apud' | 'none';
   citationDetails?: {
     author?: string;
@@ -56,6 +61,9 @@ export interface ParagraphSimilarityAnalysis {
     lexicalOverlapPercent?: number;
     shingle3Percent?: number;
     matchedShinglesCount: number;
+    doi?: string;
+    publishedYear?: number;
+    authors?: string[];
   }[];
   characteristicPhrases: string[]; // 2 a 3 frases características extraídas
 }
@@ -68,10 +76,20 @@ export interface SourceQueryResult {
   content: string;
   doi?: string;
   publishedYear?: number;
+  authors?: string[];
 }
 
 export interface SourceStatusReport {
-  source: 'wikipedia' | 'wikipedia_en' | 'firestore' | 'crossref' | 'openalex' | 'arxiv' | 'google_grounding';
+  source:
+    | 'wikipedia'
+    | 'wikipedia_en'
+    | 'firestore'
+    | 'crossref'
+    | 'openalex'
+    | 'arxiv'
+    | 'doaj'
+    | 'custom_reference'
+    | 'google_grounding';
   displayName: string;
   status: 'success' | 'failed' | 'timeout' | 'no_matches';
   itemsCount: number;
@@ -590,6 +608,9 @@ export interface PreparedSourceDocument {
   shingle3Set: Set<string>;
   contentStems: Set<string>;
   winnowFingerprints: Set<number>;
+  doi?: string;
+  publishedYear?: number;
+  authors?: string[];
 }
 
 export function prepareSourceDocument(
@@ -598,7 +619,8 @@ export function prepareSourceDocument(
   url?: string,
   sourceType: SourceKind = 'web',
   k = 5,
-  windowSize = 4
+  windowSize = 4,
+  meta?: { doi?: string; publishedYear?: number; authors?: string[] }
 ): PreparedSourceDocument {
   const norm = normalizeText(content);
   const words = tokenizeWords(norm);
@@ -619,6 +641,9 @@ export function prepareSourceDocument(
     shingle3Set,
     contentStems,
     winnowFingerprints,
+    doi: meta?.doi,
+    publishedYear: meta?.publishedYear,
+    authors: meta?.authors,
   };
 }
 
@@ -755,6 +780,9 @@ export function analyzeParagraphDeterministically(
           lexicalOverlapPercent: lexicalPct,
           shingle3Percent: shingle3Pct,
           matchedShinglesCount,
+          doi: src.doi,
+          publishedYear: src.publishedYear,
+          authors: src.authors,
         });
       }
     }
@@ -979,34 +1007,369 @@ export function auditAbntCitationsAndReferences(fullText: string): AbntCrossRefe
 }
 
 // ============================================================================
-// 10. CÁLCULO DO SCORE GERAL PONDERADO PELO NÚMERO DE PALAVRAS
+// 10. EXCLUSÃO DE REFERÊNCIAS / PRÉ-TEXTUAIS, DOMÍNIOS & SCORE PONDERADO
 // ============================================================================
 
+/**
+ * Identifica parágrafos pertencentes à seção de Referências (NBR 6023) ou elementos pré-textuais
+ * (capa, folha de rosto, sumário) para que não inflem o percentual de plágio.
+ */
+export function classifyPreTextualOrReferencesParagraph(
+  paragraphText: string,
+  fullText: string,
+  paragraphStartHint = -1
+): { excluded: boolean; reason?: string } {
+  const trimmed = (paragraphText || '').trim();
+  if (!trimmed) return { excluded: false };
+
+  const refHeaderMatch = fullText.match(
+    /\n\s*(?:REFER[ÊE]NCIAS(?:\s+BIBLIOGR[ÁA]FICAS)?|BIBLIOGRAFIA)\s*(?:\n|$)/i
+  );
+  if (refHeaderMatch && typeof refHeaderMatch.index === 'number') {
+    const pos = paragraphStartHint >= 0 ? paragraphStartHint : fullText.indexOf(trimmed);
+    if (pos >= refHeaderMatch.index) {
+      return {
+        excluded: true,
+        reason: 'Entrada da seção Referências Bibliográficas (NBR 6023)',
+      };
+    }
+  }
+
+  // Entrada bibliográfica explícita mesmo isolada: "SILVA, João. Título..." ou "ASSOCIAÇÃO BRASILEIRA..."
+  const looksLikeBibEntry =
+    /^[A-ZÀ-Ú]{3,}(?:\s+[A-ZÀ-Ú]{2,})*,\s+[A-ZÀ-Ú][a-zà-ú.]/.test(trimmed) &&
+    /(?:19|20)\d{2}/.test(trimmed) &&
+    /(?:\.\s+(?:São Paulo|Rio de Janeiro|Brasília|Belo Horizonte|Porto Alegre|Curitiba|Campinas|London|New York|Cham|Berlin)|Disponível em:|Acesso em:|DOI:|https?:\/\/)/i.test(trimmed);
+  if (looksLikeBibEntry) {
+    return {
+      excluded: true,
+      reason: 'Entrada bibliográfica formatada (NBR 6023)',
+    };
+  }
+
+  // Elementos pré-textuais curtos (títulos institucionais, sumário, folha de aprovação)
+  const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+  if (
+    wordCount <= 40 &&
+    /^(?:SUM[ÁA]RIO|DEDICAT[ÓO]RIA|AGRADECIMENTOS|EP[ÍI]GRAFE|LISTA DE (?:FIGURAS|TABELAS|SIGLAS|ABREVIATURAS)|FOLHA DE APROVA[ÇC][ÃA]O|UNIVERSIDADE\s+|FACULDADE\s+|INSTITUTO\s+)/i.test(trimmed)
+  ) {
+    return {
+      excluded: true,
+      reason: 'Elemento pré-textual ou estrutural do TCC',
+    };
+  }
+
+  return { excluded: false };
+}
+
+/**
+ * Filtra fontes cujo host corresponda à lista de domínios ignorados configurada pelo usuário/orientador.
+ */
+export function filterSourcesByIgnoredDomains(
+  sources: SourceQueryResult[],
+  ignoredDomains: string[] = []
+): SourceQueryResult[] {
+  const cleanIgnored = ignoredDomains
+    .map((d) =>
+      String(d || '')
+        .trim()
+        .toLowerCase()
+        .replace(/^https?:\/\//, '')
+        .replace(/^www\./, '')
+        .split('/')[0]
+        .split(':')[0]
+    )
+    .filter((d) => d.length >= 3);
+
+  if (cleanIgnored.length === 0) return sources;
+
+  return sources.filter((src) => {
+    if (!src.url) return true;
+    try {
+      const host = new URL(src.url).hostname.toLowerCase().replace(/^www\./, '');
+      return !cleanIgnored.some((ignored) => host === ignored || host.endsWith('.' + ignored));
+    } catch {
+      const lowerUrl = src.url.toLowerCase();
+      return !cleanIgnored.some((ignored) => lowerUrl.includes(ignored));
+    }
+  });
+}
+
 export function calculateWeightedOverallSimilarity(
-  analyses: ParagraphSimilarityAnalysis[]
+  analyses: ParagraphSimilarityAnalysis[],
+  excludeExcludedSections = true
 ): {
   overallSimilarityScore: number;
   totalWords: number;
+  auditedWords: number;
 } {
   let totalWords = 0;
+  let auditedWords = 0;
   let weightedContainmentSum = 0;
 
   for (const p of analyses) {
     const words = p.wordCount;
     totalWords += words;
 
+    if (excludeExcludedSections && p.isExcludedSection) {
+      continue;
+    }
+
+    auditedWords += words;
     const effectiveContainment = p.isLegitimateCitation ? 0 : p.containmentPercent;
     weightedContainmentSum += effectiveContainment * words;
   }
 
-  const overallSimilarityScore = totalWords > 0
-    ? Math.round(weightedContainmentSum / totalWords)
+  const overallSimilarityScore = auditedWords > 0
+    ? Math.round(weightedContainmentSum / auditedWords)
     : 0;
 
   return {
     overallSimilarityScore,
     totalWords,
+    auditedWords,
   };
+}
+
+// ============================================================================
+// 10.5 ESTILOMETRIA DETERMINÍSTICA, CONSISTÊNCIA NBR 10520:2023 & FORMATADOR ABNT/BIBTEX
+// ============================================================================
+
+/**
+ * Analisa riqueza vocabular (TTR), hápax legómena, dispersão de comprimento de sentenças,
+ * rupturas estilísticas abruptas entre parágrafos e uniformidade de caixa em citações (NBR 10520:2023).
+ */
+export function analyzeStylometryAndConsistency(
+  fullText: string,
+  paragraphs: Array<{ paragraphNumber: number; text: string; isExcludedSection?: boolean }>
+): {
+  stylometry: StylometryReport;
+  abntCaseConsistency: AbntCaseConsistencyReport;
+} {
+  const refMatch = fullText.match(
+    /\n\s*(?:REFER[ÊE]NCIAS(?:\s+BIBLIOGR[ÁA]FICAS)?|BIBLIOGRAFIA)\s*(?:\n|$)/i
+  );
+  const bodyText = refMatch ? fullText.slice(0, refMatch.index) : fullText;
+
+  // 1. Consistência de caixa em citações parentéticas (ABNT NBR 10520:2023)
+  const upperMatches = Array.from(
+    bodyText.matchAll(/\(([A-ZÀ-Ú]{2,}(?:[\s;.&\-]+(?:[A-ZÀ-Ú]{2,}|et\s+al\.?|de|da|do|das|dos|e))*),\s*(?:19|20)\d{2}[a-z]?(?:,\s*(?:p\.|pp\.)\s*\d+(?:[-–]\d+)?)?\)/g)
+  ).map((m) => m[0]);
+
+  const titleMatches = Array.from(
+    bodyText.matchAll(/\(([A-ZÀ-Ú][a-zà-ú'\\-]+(?:\s+(?:e|&|de|da|do|das|dos|et\s+al\.?|[A-ZÀ-Ú][a-zà-ú'\\-]+))*),\s*(?:19|20)\d{2}[a-z]?(?:,\s*(?:p\.|pp\.)\s*\d+(?:[-–]\d+)?)?\)/g)
+  ).map((m) => m[0]);
+
+  const uppercaseParenCount = upperMatches.length;
+  const titleCaseParenCount = titleMatches.length;
+  const isConsistent = !(uppercaseParenCount > 0 && titleCaseParenCount > 0);
+  const dominantStyle: AbntCaseConsistencyReport['dominantStyle'] =
+    uppercaseParenCount === 0 && titleCaseParenCount === 0
+      ? 'none'
+      : uppercaseParenCount >= titleCaseParenCount
+      ? 'uppercase'
+      : 'title_case';
+
+  const inconsistentExamples = isConsistent
+    ? []
+    : (dominantStyle === 'uppercase' ? titleMatches : upperMatches).slice(0, 4);
+
+  const caseNote = isConsistent
+    ? dominantStyle === 'none'
+      ? 'Nenhuma citação parentética autor-data identificada para checagem de caixa.'
+      : `Padronização uniforme conforme ABNT NBR 10520:2023 (${
+          dominantStyle === 'uppercase' ? 'CAIXA ALTA' : 'Caixa Alta e Baixa'
+        }).`
+    : `Inconsistência detectada (ABNT NBR 10520:2023): o documento mistura ${uppercaseParenCount} citação(ões) em CAIXA ALTA e ${titleCaseParenCount} em Caixa Alta e Baixa entre parênteses. Padronize todo o trabalho em um único estilo.`;
+
+  // 2. Métricas estilométricas do corpo textual
+  const bodyParagraphs = paragraphs.filter((p) => !p.isExcludedSection);
+  const allWords: string[] = [];
+  const sentenceWordCounts: number[] = [];
+  const paragraphMetrics: Array<{ paragraphNumber: number; wordCount: number; avgSentenceWords: number; ttrPercent: number }> = [];
+
+  for (const p of bodyParagraphs) {
+    const pWords = tokenizeWords(normalizeText(p.text)).filter((w) => w.length >= 2 && !/^\d+$/.test(w));
+    if (pWords.length < 8) continue;
+    allWords.push(...pWords);
+
+    const rawSentences = p.text
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 6);
+    const pSentenceLens = (rawSentences.length > 0 ? rawSentences : [p.text]).map((s) =>
+      tokenizeWords(normalizeText(s)).length
+    ).filter((n) => n > 0);
+
+    sentenceWordCounts.push(...pSentenceLens);
+    const pAvgSentence =
+      pSentenceLens.length > 0
+        ? Math.round((pSentenceLens.reduce((a, b) => a + b, 0) / pSentenceLens.length) * 10) / 10
+        : pWords.length;
+    const pUnique = new Set(pWords);
+    const pTtr = Math.round((pUnique.size / pWords.length) * 100);
+
+    paragraphMetrics.push({
+      paragraphNumber: p.paragraphNumber,
+      wordCount: pWords.length,
+      avgSentenceWords: pAvgSentence,
+      ttrPercent: pTtr,
+    });
+  }
+
+  // MSTTR em janelas de 80 palavras para evitar viés por comprimento do TCC
+  let vocabularyRichnessTtrPercent = 0;
+  if (allWords.length >= 80) {
+    const chunkSize = 80;
+    let sumTtr = 0;
+    let chunks = 0;
+    for (let i = 0; i + chunkSize <= allWords.length; i += chunkSize) {
+      const slice = allWords.slice(i, i + chunkSize);
+      sumTtr += (new Set(slice).size / slice.length) * 100;
+      chunks++;
+    }
+    vocabularyRichnessTtrPercent = chunks > 0 ? Math.round(sumTtr / chunks) : 0;
+  } else if (allWords.length > 0) {
+    vocabularyRichnessTtrPercent = Math.round((new Set(allWords).size / allWords.length) * 100);
+  }
+
+  const freqMap = new Map<string, number>();
+  for (const w of allWords) {
+    freqMap.set(w, (freqMap.get(w) || 0) + 1);
+  }
+  let hapaxCount = 0;
+  for (const count of freqMap.values()) {
+    if (count === 1) hapaxCount++;
+  }
+  const hapaxLegomenaPercent =
+    freqMap.size > 0 ? Math.round((hapaxCount / freqMap.size) * 100) : 0;
+
+  const avgSentenceWords =
+    sentenceWordCounts.length > 0
+      ? Math.round((sentenceWordCounts.reduce((a, b) => a + b, 0) / sentenceWordCounts.length) * 10) / 10
+      : 0;
+
+  let sentenceBurstinessStdDev = 0;
+  if (sentenceWordCounts.length >= 2) {
+    const variance =
+      sentenceWordCounts.reduce((acc, len) => acc + Math.pow(len - avgSentenceWords, 2), 0) /
+      sentenceWordCounts.length;
+    sentenceBurstinessStdDev = Math.round(Math.sqrt(variance) * 10) / 10;
+  }
+
+  // Detecta rupturas estilísticas abruptas entre parágrafos substantivos (>= 25 palavras)
+  const stylisticShiftParagraphs: StylometryShiftItem[] = [];
+  if (paragraphMetrics.length >= 3 && avgSentenceWords > 0) {
+    const avgParaTtr =
+      paragraphMetrics.reduce((acc, m) => acc + m.ttrPercent, 0) / paragraphMetrics.length;
+    const sentThreshold = Math.max(10, sentenceBurstinessStdDev * 1.7);
+
+    for (const pm of paragraphMetrics) {
+      if (pm.wordCount < 25) continue;
+      const sentDiff = Math.abs(pm.avgSentenceWords - avgSentenceWords);
+      const ttrDiff = Math.abs(pm.ttrPercent - avgParaTtr);
+      if (sentDiff >= sentThreshold || (pm.wordCount >= 35 && ttrDiff >= 24)) {
+        const reason =
+          sentDiff >= sentThreshold
+            ? `Média frasal destoante (${pm.avgSentenceWords} palavras/frase vs média geral de ${avgSentenceWords})`
+            : `Variação brusca de densidade vocabular (TTR ${pm.ttrPercent}% vs média de ${Math.round(avgParaTtr)}%)`;
+        stylisticShiftParagraphs.push({
+          paragraphNumber: pm.paragraphNumber,
+          reason,
+          avgSentenceWords: pm.avgSentenceWords,
+          ttrPercent: pm.ttrPercent,
+        });
+      }
+    }
+  }
+
+  return {
+    stylometry: {
+      vocabularyRichnessTtrPercent,
+      hapaxLegomenaPercent,
+      avgSentenceWords,
+      sentenceBurstinessStdDev,
+      totalSentences: sentenceWordCounts.length,
+      stylisticShiftParagraphs,
+    },
+    abntCaseConsistency: {
+      uppercaseParenCount,
+      titleCaseParenCount,
+      isConsistent,
+      dominantStyle,
+      inconsistentExamples,
+      note: caseNote,
+    },
+  };
+}
+
+/**
+ * Formata uma fonte acadêmica ou Web no padrão ABNT NBR 6023 para inserção imediata nas Referências.
+ */
+export function formatSourceAsAbntNbr6023(src: {
+  title: string;
+  url?: string;
+  authors?: string[];
+  publishedYear?: number;
+  doi?: string;
+  domain?: string;
+}): string {
+  const formatAuthor = (raw?: string): string => {
+    if (!raw) return 'AUTOR DESCONHECIDO';
+    const parts = raw.trim().split(/\s+/).filter(Boolean);
+    if (parts.length <= 1) return parts[0]?.toUpperCase() || 'AUTOR DESCONHECIDO';
+    const surname = parts[parts.length - 1].toUpperCase();
+    const given = parts.slice(0, -1).join(' ');
+    return `${surname}, ${given}`;
+  };
+
+  const authorsStr =
+    src.authors && src.authors.length > 0
+      ? src.authors.slice(0, 3).map(formatAuthor).join('; ') +
+        (src.authors.length > 3 ? ' et al.' : '')
+      : (src.domain || 'FONTE DIGITAL').toUpperCase();
+
+  const yearStr = src.publishedYear ? `${src.publishedYear}.` : '[s.d.].';
+  const doiStr = src.doi ? ` DOI: https://doi.org/${src.doi}.` : '';
+  const today = new Date().toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const urlStr = src.url ? ` Disponível em: ${src.url}. Acesso em: ${today}.` : '';
+
+  return `${authorsStr}. ${src.title.trim()}. ${yearStr}${doiStr}${urlStr}`.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Formata uma fonte acadêmica ou Web como entrada BibTeX (@article / @misc).
+ */
+export function formatSourceAsBibtex(src: {
+  title: string;
+  url?: string;
+  authors?: string[];
+  publishedYear?: number;
+  doi?: string;
+  domain?: string;
+}): string {
+  const firstAuthor = src.authors?.[0] || src.domain || 'fonte';
+  const surnameSlug = normalizeText(firstAuthor.split(/\s+/).pop() || 'ref').replace(/\s+/g, '');
+  const year = src.publishedYear || new Date().getFullYear();
+  const citeKey = `${surnameSlug || 'ref'}${year}`;
+  const entryType = src.doi || (src.authors && src.authors.length > 0) ? 'article' : 'misc';
+  const authorField =
+    src.authors && src.authors.length > 0 ? src.authors.join(' and ') : src.domain || 'Autor Institucional';
+
+  const lines = [
+    `@${entryType}{${citeKey},`,
+    `  author = {${authorField}},`,
+    `  title = {${src.title.trim()}},`,
+    `  year = {${year}},`,
+  ];
+  if (src.doi) lines.push(`  doi = {${src.doi}},`);
+  if (src.url) lines.push(`  url = {${src.url}},`);
+  lines.push('}');
+  return lines.join('\n');
 }
 
 // ============================================================================
@@ -1146,6 +1509,13 @@ export async function fetchCrossrefSources(
 
       const rawAbstract = item.abstract ? item.abstract.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
       const fullText = [rawTitle, rawAbstract].filter(Boolean).join('. ');
+      const authors: string[] = Array.isArray(item.author)
+        ? item.author
+            .map((a: any) => [a?.given, a?.family].filter(Boolean).join(' ').trim())
+            .filter(Boolean)
+        : [];
+      const createdDate = item?.created?.['date-parts']?.[0]?.[0];
+      const publishedYear = typeof createdDate === 'number' ? createdDate : undefined;
 
       results.push({
         sourceName: 'Crossref Metadata Repository',
@@ -1154,6 +1524,8 @@ export async function fetchCrossrefSources(
         url: item.URL || (item.DOI ? `https://doi.org/${item.DOI}` : undefined),
         content: fullText,
         doi: item.DOI,
+        publishedYear,
+        authors: authors.length > 0 ? authors : undefined,
       });
     }
 
@@ -1232,6 +1604,12 @@ export async function fetchOpenAlexSources(
       const abstractText = reconstructOpenAlexAbstract(w.abstract_inverted_index);
       const content = [w.title, abstractText].filter(Boolean).join('. ');
 
+      const authors: string[] = Array.isArray(w.authorships)
+        ? w.authorships
+            .map((a: any) => a?.author?.display_name)
+            .filter(Boolean)
+        : [];
+
       results.push({
         sourceName: 'OpenAlex Global Scholarly Dataset',
         sourceType: 'openalex',
@@ -1240,6 +1618,7 @@ export async function fetchOpenAlexSources(
         content,
         doi: w.doi ? w.doi.replace('https://doi.org/', '') : undefined,
         publishedYear: w.publication_year,
+        authors: authors.length > 0 ? authors : undefined,
       });
     }
 
@@ -1330,8 +1709,99 @@ export async function fetchArxivSources(
   }
 }
 
+/**
+ * Consulta o Directory of Open Access Journals (DOAJ API pública sem chave),
+ * com forte cobertura de periódicos brasileiros/lusófonos e SciELO.
+ */
+export async function fetchDoajSources(
+  query: string,
+  pageSize = 3,
+  timeoutMs = 8000
+): Promise<{ sources: SourceQueryResult[]; error?: string; latencyMs: number }> {
+  const start = Date.now();
+  if (!query || query.trim().length < 3) {
+    return { sources: [], latencyMs: 0 };
+  }
+
+  const cleanQuery = query.trim().slice(0, 120);
+  const url = `https://doaj.org/api/search/articles/${encodeURIComponent(cleanQuery)}?pageSize=${pageSize}`;
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'WikiWorldWeb-AntiplagiarismEngine/4.3 (Academic integrity audit)',
+        Accept: 'application/json',
+      },
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) {
+      return {
+        sources: [],
+        error: `HTTP ${res.status}: ${res.statusText}`,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    const data = await res.json();
+    const items = data?.results;
+    if (!Array.isArray(items)) {
+      return { sources: [], latencyMs: Date.now() - start };
+    }
+
+    const results: SourceQueryResult[] = [];
+    for (const entry of items) {
+      const bib = entry?.bibjson;
+      if (!bib || !bib.title) continue;
+
+      const authors: string[] = Array.isArray(bib.author)
+        ? bib.author.map((a: any) => a?.name).filter(Boolean)
+        : [];
+      const doiObj = Array.isArray(bib.identifier)
+        ? bib.identifier.find((id: any) => String(id?.type || '').toLowerCase() === 'doi')
+        : undefined;
+      const doi = doiObj?.id ? String(doiObj.id) : undefined;
+      const fulltextLink = Array.isArray(bib.link)
+        ? bib.link.find((l: any) => l?.type === 'fulltext')?.url || bib.link[0]?.url
+        : undefined;
+      const articleUrl = fulltextLink || (doi ? `https://doi.org/${doi}` : undefined);
+      const parsedYear = bib.year ? parseInt(String(bib.year), 10) : undefined;
+
+      const abstractText = typeof bib.abstract === 'string'
+        ? bib.abstract.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+        : '';
+
+      results.push({
+        sourceName: 'DOAJ Open Access Journals (Periódicos Científicos)',
+        sourceType: 'doaj',
+        title: String(bib.title).trim(),
+        url: articleUrl,
+        content: [String(bib.title).trim(), abstractText].filter(Boolean).join('. '),
+        doi,
+        publishedYear: parsedYear && !isNaN(parsedYear) ? parsedYear : undefined,
+        authors,
+      });
+    }
+
+    return {
+      sources: results,
+      latencyMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      sources: [],
+      error: err?.name === 'AbortError' ? 'Tempo limite esgotado (timeout)' : err?.message || String(err),
+      latencyMs: Date.now() - start,
+    };
+  }
+}
+
 // ============================================================================
-// 12. SUÍTE DE TESTES UNITÁRIOS DETERMINÍSTICOS (15 TESTES)
+// 12. SUÍTE DE TESTES UNITÁRIOS DETERMINÍSTICOS (20 TESTES)
 // ============================================================================
 
 export function runSimilarityTestSuite(): SimilaritySuiteReport {
@@ -1712,6 +2182,197 @@ export function runSimilarityTestSuite(): SimilaritySuiteReport {
         missingInReferences: audit.missingInReferences,
         uncitedReferencesCount: audit.uncitedReferences.length,
       },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 16: Comparação Direta contra Documento-Base de Referência (custom_reference)
+  {
+    const start = Date.now();
+    const refDoc = prepareSourceDocument(
+      'Dissertação Comparada (Documento-Base)',
+      'a arquitetura distribuida baseada em grafos semanticos acelera consultas complexas em colecoes cientificas digitais com baixa latencia operacional',
+      undefined,
+      'custom_reference'
+    );
+    const para =
+      'Conforme observado no experimento, a arquitetura distribuida baseada em grafos semanticos acelera consultas complexas em colecoes cientificas digitais com baixa latencia operacional.';
+    const analysis = analyzeParagraphDeterministically('p-ref', 1, para, [refDoc]);
+    const passed =
+      analysis.containmentPercent >= 70 &&
+      analysis.matchedSources.some((s) => s.sourceType === 'custom_reference');
+    tests.push({
+      id: 'sim-test-16',
+      name: 'Comparação Direta com Documento-Base de Referência',
+      category: 'custom_reference',
+      description: 'Detecta correspondência direta entre o TCC submetido e um documento-fonte fornecido pelo orientador/aluno.',
+      passed,
+      expectedExplanation: 'Deve apontar contenção >= 70% contra a fonte custom_reference.',
+      input: { referenceTitle: refDoc.title },
+      output: {
+        containmentPercent: analysis.containmentPercent,
+        matchedTypes: analysis.matchedSources.map((s) => s.sourceType),
+      },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 17: Filtro de Domínios Ignorados (Whitelist / Domínio Próprio)
+  {
+    const start = Date.now();
+    const rawSources: SourceQueryResult[] = [
+      {
+        sourceName: 'Repositório Próprio',
+        sourceType: 'web',
+        title: 'Artigo pré-publicado do autor',
+        url: 'https://repositorio.minhauniv.edu.br/handle/12345',
+        content: 'Conteúdo do próprio aluno',
+      },
+      {
+        sourceName: 'DOAJ',
+        sourceType: 'doaj',
+        title: 'Artigo Externo DOAJ',
+        url: 'https://doaj.org/article/abc',
+        content: 'Conteúdo externo relevante',
+      },
+    ];
+    const filtered = filterSourcesByIgnoredDomains(rawSources, ['https://www.minhauniv.edu.br/']);
+    const passed = filtered.length === 1 && filtered[0].sourceType === 'doaj';
+    tests.push({
+      id: 'sim-test-17',
+      name: 'Filtro de Domínios Ignorados (Subdomínios e Whitelist)',
+      category: 'domain_exclusion',
+      description: 'Remove fontes pertencentes a domínios ou subdomínios autorizados antes da indexação de shingles.',
+      passed,
+      expectedExplanation: 'Deve excluir repositorio.minhauniv.edu.br e preservar doaj.org.',
+      input: { ignored: ['https://www.minhauniv.edu.br/'] },
+      output: { remainingCount: filtered.length, remainingUrl: filtered[0]?.url },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 18: Exclusão de Seção Referências no Score Global Ponderado
+  {
+    const start = Date.now();
+    const docFull = `Este paragrafo autoral analisa algoritmos e redes neurais em bibliotecas universitarias digitais.\n\nREFERÊNCIAS\n\nSILVA, Joao. Redes neurais e bibliotecas digitais universitarias modernas. Sao Paulo: Editora Ciencia, 2023. Disponível em: https://example.org.`;
+    const refPara =
+      'SILVA, Joao. Redes neurais e bibliotecas digitais universitarias modernas. Sao Paulo: Editora Ciencia, 2023. Disponível em: https://example.org.';
+    const secClass = classifyPreTextualOrReferencesParagraph(refPara, docFull);
+    const mockAnalyses: ParagraphSimilarityAnalysis[] = [
+      {
+        paragraphId: 'p-1',
+        paragraphNumber: 1,
+        originalText: 'Paragrafo autoral limpo.',
+        normalizedText: 'paragrafo autoral limpo',
+        wordCount: 50,
+        shingleCount: 40,
+        containmentPercent: 0,
+        jaccardPercent: 0,
+        lexicalOverlapPercent: 0,
+        shingle3Percent: 0,
+        isLegitimateCitation: false,
+        isExcludedSection: false,
+        citationType: 'none',
+        matchingExcerpts: [],
+        matchedSources: [],
+        characteristicPhrases: [],
+      },
+      {
+        paragraphId: 'p-2',
+        paragraphNumber: 2,
+        originalText: refPara,
+        normalizedText: normalizeText(refPara),
+        wordCount: 50,
+        shingleCount: 40,
+        containmentPercent: 100,
+        jaccardPercent: 90,
+        lexicalOverlapPercent: 100,
+        shingle3Percent: 100,
+        isLegitimateCitation: false,
+        isExcludedSection: secClass.excluded,
+        excludedSectionReason: secClass.reason,
+        citationType: 'none',
+        matchingExcerpts: [],
+        matchedSources: [],
+        characteristicPhrases: [],
+      },
+    ];
+    const weighted = calculateWeightedOverallSimilarity(mockAnalyses, true);
+    const passed = secClass.excluded === true && weighted.overallSimilarityScore === 0;
+    tests.push({
+      id: 'sim-test-18',
+      name: 'Exclusão de Seção Referências no Cálculo de Similaridade',
+      category: 'section_exclusion',
+      description: 'Garante que entradas listadas após REFERÊNCIAS não distorçam o índice global de plágio.',
+      passed,
+      expectedExplanation: 'Parágrafo em REFERÊNCIAS deve ser classificado como excluído e o score global deve permanecer 0%.',
+      input: { refParaDetectedAsExcluded: secClass.excluded },
+      output: weighted,
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 19: Estilometria Determinística & Detecção de Ruptura Estilística Abrupta
+  {
+    const start = Date.now();
+    const p1 = {
+      paragraphNumber: 1,
+      text: 'O sistema coleta dados simples. A interface mostra resultados claros. O usuario valida os registros.',
+    };
+    const p2 = {
+      paragraphNumber: 2,
+      text: 'A metodologia aplica testes locais. Os graficos indicam boa leitura. Cada etapa segue regras basicas.',
+    };
+    const p3 = {
+      paragraphNumber: 3,
+      text: 'Consequentemente, considerando a interseccao multifatorial das arquiteturas epistemologicas contemporaneas associadas aos paradigmas heuristicos de otimizacao combinatoria estocastica em espacos vetoriais multidimensionais, depreende-se que a convergencia algoritmica interdisciplinar potencializa exponencialmente a acuracia inferencial dos modelos preditivos distribuidos em ambientes corporativos heterogeneos e altamente resilientes.',
+    };
+    const { stylometry } = analyzeStylometryAndConsistency(
+      [p1.text, p2.text, p3.text].join('\n\n'),
+      [p1, p2, p3]
+    );
+    const passed =
+      stylometry.vocabularyRichnessTtrPercent > 0 &&
+      stylometry.totalSentences >= 7 &&
+      stylometry.stylisticShiftParagraphs.some((s) => s.paragraphNumber === 3);
+    tests.push({
+      id: 'sim-test-19',
+      name: 'Estilometria Determinística & Detecção de Ruptura de Estilo',
+      category: 'stylometry',
+      description: 'Calcula TTR vocabular, comprimento médio de frases e detecta parágrafo com salto estilístico abrupto (§ 3).',
+      passed,
+      expectedExplanation: 'Deve apontar § 3 em stylisticShiftParagraphs pela extensão frasal destoante.',
+      input: { paragraphs: 3 },
+      output: {
+        ttrPercent: stylometry.vocabularyRichnessTtrPercent,
+        avgSentenceWords: stylometry.avgSentenceWords,
+        shifts: stylometry.stylisticShiftParagraphs.map((s) => s.paragraphNumber),
+      },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 20: Consistência de Caixa em Citações ABNT NBR 10520:2023
+  {
+    const start = Date.now();
+    const mixedCaseText = `A automacao bibliografica melhora a precisao documental (SILVA, 2020).\n\nOutros autores corroboram essa arquitetura aberta (Oliveira, 2022, p. 18).`;
+    const { abntCaseConsistency } = analyzeStylometryAndConsistency(mixedCaseText, [
+      { paragraphNumber: 1, text: 'A automacao bibliografica melhora a precisao documental (SILVA, 2020).' },
+      { paragraphNumber: 2, text: 'Outros autores corroboram essa arquitetura aberta (Oliveira, 2022, p. 18).' },
+    ]);
+    const passed =
+      !abntCaseConsistency.isConsistent &&
+      abntCaseConsistency.uppercaseParenCount >= 1 &&
+      abntCaseConsistency.titleCaseParenCount >= 1;
+    tests.push({
+      id: 'sim-test-20',
+      name: 'Consistência de Caixa em Citações (ABNT NBR 10520:2023)',
+      category: 'abnt_2023_consistency',
+      description: 'Detecta mistura inconsistente entre citações parentéticas em CAIXA ALTA e Caixa Alta e Baixa no mesmo TCC.',
+      passed,
+      expectedExplanation: 'Deve sinalizar isConsistent=false quando há (SILVA, 2020) e (Oliveira, 2022) juntos.',
+      input: mixedCaseText,
+      output: abntCaseConsistency,
       durationMs: Date.now() - start,
     });
   }

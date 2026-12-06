@@ -11,6 +11,8 @@ export type ParagraphStatus =
   | 'inconformidade_abnt'
   | 'risco_plagio_critico';
 
+export type ParagraphReviewStatus = 'pending' | 'resolved' | 'dismissed';
+
 export type SourceKind =
   | 'wikipedia'
   | 'wikipedia_en'
@@ -18,6 +20,8 @@ export type SourceKind =
   | 'crossref'
   | 'openalex'
   | 'arxiv'
+  | 'doaj'
+  | 'custom_reference'
   | 'web'
   | 'self_duplication';
 
@@ -31,7 +35,16 @@ export interface MatchingExcerpt {
 }
 
 export interface SourceStatusReport {
-  source: 'wikipedia' | 'wikipedia_en' | 'firestore' | 'crossref' | 'openalex' | 'arxiv' | 'google_grounding';
+  source:
+    | 'wikipedia'
+    | 'wikipedia_en'
+    | 'firestore'
+    | 'crossref'
+    | 'openalex'
+    | 'arxiv'
+    | 'doaj'
+    | 'custom_reference'
+    | 'google_grounding';
   displayName: string;
   status: 'success' | 'failed' | 'timeout' | 'no_matches';
   itemsCount: number;
@@ -47,6 +60,9 @@ export interface MatchedWebSource {
   similarity?: number;
   domain?: string;
   sourceType?: 'academic_paper' | 'web_search' | 'encyclopedia' | 'institutional' | SourceKind;
+  publishedYear?: number;
+  doi?: string;
+  authors?: string[];
 }
 
 export interface AbntCitedWorkItem {
@@ -54,6 +70,15 @@ export interface AbntCitedWorkItem {
   year: string;
   key: string;
   foundInReferences: boolean;
+}
+
+export interface AbntCaseConsistencyReport {
+  uppercaseParenCount: number;
+  titleCaseParenCount: number;
+  isConsistent: boolean;
+  dominantStyle: 'uppercase' | 'title_case' | 'none';
+  inconsistentExamples: string[];
+  note: string;
 }
 
 export interface AbntCrossReferenceAudit {
@@ -75,6 +100,30 @@ export interface SelfDuplicationPair {
   paragraphA: number;
   paragraphB: number;
   similarityPercent: number;
+}
+
+export interface StylometryShiftItem {
+  paragraphNumber: number;
+  reason: string;
+  avgSentenceWords: number;
+  ttrPercent: number;
+}
+
+export interface StylometryReport {
+  vocabularyRichnessTtrPercent: number;
+  hapaxLegomenaPercent: number;
+  avgSentenceWords: number;
+  sentenceBurstinessStdDev: number;
+  totalSentences: number;
+  stylisticShiftParagraphs: StylometryShiftItem[];
+}
+
+export interface ReferenceComparisonSummary {
+  referenceTitle: string;
+  referenceWordCount: number;
+  matchedParagraphsCount: number;
+  maxContainmentPercent: number;
+  avgContainmentPercent: number;
 }
 
 export interface ParagraphAnalysisItem {
@@ -107,6 +156,13 @@ export interface ParagraphAnalysisItem {
   } | null;
   citationType?: 'direct_short' | 'direct_long' | 'indirect' | 'apud' | 'none';
   isLegitimateCitation?: boolean;
+  isExcludedSection?: boolean;
+  excludedSectionReason?: string;
+  stylometryAnomaly?: boolean;
+  stylometryNote?: string;
+  reviewStatus?: ParagraphReviewStatus;
+  advisorComment?: string;
+  reviewUpdatedAt?: string;
   citationDetails?: {
     author?: string;
     year?: string;
@@ -146,6 +202,10 @@ export interface AntiplagiarismReport {
   groundingWebSources?: MatchedWebSource[];
   queriedSourcesStatus?: SourceStatusReport[];
   abntCrossReferenceAudit?: AbntCrossReferenceAudit;
+  abntCaseConsistency?: AbntCaseConsistencyReport;
+  stylometry?: StylometryReport;
+  referenceComparisonSummary?: ReferenceComparisonSummary;
+  ignoredDomains?: string[];
   selfDuplicationPairs?: SelfDuplicationPair[];
   ocrProcessedPages?: number;
   formatNotice?: string;
@@ -160,5 +220,9 @@ export interface AntiplagiarismReport {
     enableParaphraseDetection?: boolean;
     checkSelfPlagiarism?: boolean;
     checkReferencesNbr6023?: boolean;
+    excludeReferencesFromScore?: boolean;
+    checkStylometryAndConsistency?: boolean;
+    ignoredDomains?: string[];
+    hasCustomReference?: boolean;
   };
 }
