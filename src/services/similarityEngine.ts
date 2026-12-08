@@ -12,6 +12,8 @@ import type {
   AbntCaseConsistencyReport,
   AbntCitedWorkItem,
   AntiplagiarismReport,
+  CohortComparisonResult,
+  CohortPairMatch,
   ForensicAffectedParagraph,
   ForensicIntegrityReport,
   ParagraphAnalysisItem,
@@ -54,6 +56,7 @@ export interface ParagraphSimilarityAnalysis {
   shingle3Percent: number;       // 0 a 100 (shingles k=3 sobre texto não citado)
   skipGramPercent?: number;      // 0 a 100 (skip-grams k=2 skip-1/skip-2 sobre radicais)
   crossLingualPercent?: number;  // 0 a 100 (alinhamento conceitual multilíngue EN<->PT)
+  synonymParaphrasePercent?: number; // 0 a 100 (shingles k=4 sobre sinonímia canônica anti-QuillBot)
   isLegitimateCitation: boolean; // se todo trecho relevante citado segue ABNT NBR 10520
   isExcludedSection?: boolean;
   excludedSectionReason?: string;
@@ -74,6 +77,7 @@ export interface ParagraphSimilarityAnalysis {
     shingle3Percent?: number;
     skipGramPercent?: number;
     crossLingualPercent?: number;
+    synonymParaphrasePercent?: number;
     matchedShinglesCount: number;
     doi?: string;
     publishedYear?: number;
@@ -507,6 +511,117 @@ export function extractCrossLingualConcepts(words: string[]): Set<string> {
 }
 
 // ============================================================================
+// 1B. CANONICALIZAÇÃO DE SINONÍMIA ACADÊMICA (ANTI-QUILLBOT / SPINNING)
+// ============================================================================
+
+const CANONICAL_SYNONYM_MAP: Record<string, string> = {
+  // Verbos de demonstração/análise
+  demonstra: 'syn_show', demonstram: 'syn_show', demonstrar: 'syn_show', demonstrou: 'syn_show',
+  evidencia: 'syn_show', evidenciam: 'syn_show', evidenciar: 'syn_show', evidenciou: 'syn_show',
+  indica: 'syn_show', indicam: 'syn_show', indicar: 'syn_show', apontou: 'syn_show', aponta: 'syn_show', apontam: 'syn_show',
+  revela: 'syn_show', revelam: 'syn_show', revelar: 'syn_show', comprova: 'syn_show', comprovam: 'syn_show',
+  mostra: 'syn_show', mostram: 'syn_show', demonstrates: 'syn_show', demonstrate: 'syn_show', reveals: 'syn_show', indicates: 'syn_show', shows: 'syn_show',
+  analisa: 'syn_anal', analisam: 'syn_anal', analisar: 'syn_anal', examina: 'syn_anal', examinam: 'syn_anal', examinar: 'syn_anal',
+  investiga: 'syn_anal', investigam: 'syn_anal', investigar: 'syn_anal', avalia: 'syn_anal', avaliam: 'syn_anal', avaliar: 'syn_anal',
+  analyzes: 'syn_anal', examine: 'syn_anal', examines: 'syn_anal', investigates: 'syn_anal', evaluates: 'syn_anal',
+  // Importância / relevância
+  importante: 'syn_imp', importantes: 'syn_imp', fundamental: 'syn_imp', fundamentais: 'syn_imp',
+  essencial: 'syn_imp', essenciais: 'syn_imp', relevante: 'syn_imp', relevantes: 'syn_imp',
+  crucial: 'syn_imp', cruciais: 'syn_imp', primordial: 'syn_imp', primordiais: 'syn_imp', significativo: 'syn_imp', significativa: 'syn_imp',
+  important: 'syn_imp', essential: 'syn_imp', relevant: 'syn_imp', significant: 'syn_imp', key: 'syn_imp',
+  // Aumento / crescimento
+  aumenta: 'syn_inc', aumentam: 'syn_inc', aumentar: 'syn_inc', eleva: 'syn_inc', elevam: 'syn_inc', elevar: 'syn_inc',
+  amplia: 'syn_inc', ampliam: 'syn_inc', ampliar: 'syn_inc', expande: 'syn_inc', expandem: 'syn_inc', expandir: 'syn_inc',
+  cresce: 'syn_inc', crescem: 'syn_inc', crescer: 'syn_inc', incrementa: 'syn_inc', incrementam: 'syn_inc',
+  increases: 'syn_inc', grows: 'syn_inc', expands: 'syn_inc', raises: 'syn_inc', boosts: 'syn_inc',
+  // Redução / mitigação
+  reduz: 'syn_dec', reduzem: 'syn_dec', reduzir: 'syn_dec', diminui: 'syn_dec', diminuem: 'syn_dec', diminuir: 'syn_dec',
+  mitiga: 'syn_dec', mitigam: 'syn_dec', mitigar: 'syn_dec', atenua: 'syn_dec', atenuam: 'syn_dec', minimizar: 'syn_dec', minimiza: 'syn_dec',
+  reduces: 'syn_dec', decreases: 'syn_dec', mitigates: 'syn_dec', lowers: 'syn_dec', diminishes: 'syn_dec',
+  // Uso / emprego
+  utiliza: 'syn_use', utilizam: 'syn_use', utilizar: 'syn_use', emprega: 'syn_use', empregam: 'syn_use', empregar: 'syn_use',
+  aplica: 'syn_use', aplicam: 'syn_use', aplicar: 'syn_use', adota: 'syn_use', adotam: 'syn_use', adotar: 'syn_use',
+  usa: 'syn_use', usam: 'syn_use', uses: 'syn_use', utilizes: 'syn_use', employs: 'syn_use', applies: 'syn_use', adopts: 'syn_use',
+  // Criação / desenvolvimento
+  desenvolve: 'syn_dev', desenvolvem: 'syn_dev', desenvolver: 'syn_dev', elabora: 'syn_dev', elaboram: 'syn_dev', elaborar: 'syn_dev',
+  constroi: 'syn_dev', constroem: 'syn_dev', construir: 'syn_dev', cria: 'syn_dev', criam: 'syn_dev', criar: 'syn_dev',
+  produz: 'syn_dev', produzem: 'syn_dev', produzir: 'syn_dev', develops: 'syn_dev', builds: 'syn_dev', creates: 'syn_dev', produces: 'syn_dev',
+  // Problemas / desafios
+  problema: 'syn_prob', problemas: 'syn_prob', desafio: 'syn_prob', desafios: 'syn_prob',
+  obstaculo: 'syn_prob', obstaculos: 'syn_prob', dificuldade: 'syn_prob', dificuldades: 'syn_prob',
+  problem: 'syn_prob', problems: 'syn_prob', challenge: 'syn_prob', challenges: 'syn_prob', issue: 'syn_prob', issues: 'syn_prob',
+  // Impacto / efeito / consequência
+  impacto: 'syn_eff', impactos: 'syn_eff', efeito: 'syn_eff', efeitos: 'syn_eff',
+  consequencia: 'syn_eff', consequencias: 'syn_eff', repercussao: 'syn_eff',
+  impact: 'syn_eff', impacts: 'syn_eff', effect: 'syn_eff', effects: 'syn_eff', consequence: 'syn_eff',
+  // Metodologia / técnica / abordagem
+  metodo: 'syn_meth', metodos: 'syn_meth', metodologia: 'syn_meth', metodologias: 'syn_meth',
+  tecnica: 'syn_meth', tecnicas: 'syn_meth', abordagem: 'syn_meth', abordagens: 'syn_meth', procedimento: 'syn_meth', procedimentos: 'syn_meth',
+  method: 'syn_meth', methods: 'syn_meth', methodology: 'syn_meth', technique: 'syn_meth', approach: 'syn_meth',
+  // Resultados / achados
+  resultado: 'syn_res', resultados: 'syn_res', achado: 'syn_res', achados: 'syn_res', desfecho: 'syn_res', desfechos: 'syn_res',
+  result: 'syn_res', results: 'syn_res', finding: 'syn_res', findings: 'syn_res', outcome: 'syn_res',
+  // Pesquisa / estudo / trabalho / artigo
+  pesquisa: 'syn_study', pesquisas: 'syn_study', estudo: 'syn_study', estudos: 'syn_study',
+  investigacao: 'syn_study', investigacoes: 'syn_study', trabalho: 'syn_study', artigo: 'syn_study',
+  research: 'syn_study', study: 'syn_study', studies: 'syn_study', investigation: 'syn_study', paper: 'syn_study',
+  // Atualidade / contemporâneo
+  atualmente: 'syn_now', contemporaneo: 'syn_now', contemporanea: 'syn_now', hodiernamente: 'syn_now', recentemente: 'syn_now',
+  currently: 'syn_now', nowadays: 'syn_now', recently: 'syn_now', today: 'syn_now', contemporary: 'syn_now',
+  // Eficiência / eficácia / desempenho
+  eficiencia: 'syn_effc', eficaz: 'syn_effc', eficacia: 'syn_effc', eficiente: 'syn_effc',
+  desempenho: 'syn_effc', performance: 'syn_effc', rendimento: 'syn_effc', productivity: 'syn_effc', produtividade: 'syn_effc',
+  efficiency: 'syn_effc', efficient: 'syn_effc', effective: 'syn_effc', effectiveness: 'syn_effc',
+  // Melhoria / aprimoramento
+  melhora: 'syn_impr', melhoram: 'syn_impr', melhorar: 'syn_impr', aprimora: 'syn_impr', aprimoram: 'syn_impr', aprimorar: 'syn_impr',
+  otimiza: 'syn_impr', otimizam: 'syn_impr', otimizar: 'syn_impr', aperfeicoa: 'syn_impr',
+  improves: 'syn_impr', improve: 'syn_impr', enhances: 'syn_impr', enhance: 'syn_impr', optimizes: 'syn_impr',
+  // Mudança / transformação
+  mudanca: 'syn_chg', mudancas: 'syn_chg', transformacao: 'syn_chg', transformacoes: 'syn_chg',
+  alteracao: 'syn_chg', alteracoes: 'syn_chg', modificacao: 'syn_chg', modificacoes: 'syn_chg',
+  change: 'syn_chg', changes: 'syn_chg', transformation: 'syn_chg', shift: 'syn_chg',
+  // Ferramenta / instrumento / recurso
+  ferramenta: 'syn_tool', ferramentas: 'syn_tool', instrumento: 'syn_tool', instrumentos: 'syn_tool',
+  recurso: 'syn_tool', recursos: 'syn_tool', mecanismo: 'syn_tool', mecanismos: 'syn_tool', dispositivo: 'syn_tool',
+  tool: 'syn_tool', tools: 'syn_tool', instrument: 'syn_tool', mechanism: 'syn_tool', resource: 'syn_tool',
+  // Necessidade / exigência
+  necessario: 'syn_need', necessaria: 'syn_need', indispensavel: 'syn_need', imprescindivel: 'syn_need',
+  essencialmente: 'syn_need', obrigatorio: 'syn_need', necessary: 'syn_need', required: 'syn_need', indispensable: 'syn_need',
+  // Contexto / cenário / ambiente
+  contexto: 'syn_ctx', cenario: 'syn_ctx', ambiente: 'syn_ctx', esfera: 'syn_ctx', ambito: 'syn_ctx',
+  context: 'syn_ctx', scenario: 'syn_ctx', environment: 'syn_ctx', setting: 'syn_ctx',
+  // Identificação / detecção
+  identifica: 'syn_ident', identificam: 'syn_ident', identificar: 'syn_ident',
+  detecta: 'syn_ident', detectam: 'syn_ident', detectar: 'syn_ident', encontra: 'syn_ident', encontram: 'syn_ident',
+  identifies: 'syn_ident', identify: 'syn_ident', detects: 'syn_ident', detect: 'syn_ident', finds: 'syn_ident',
+};
+
+export function canonicalizeSynonymWord(word: string): string {
+  if (!word || word.length < 3 || STOPWORDS_PT_EN.has(word) || /^\d+$/.test(word)) return '';
+  const mapped = CANONICAL_SYNONYM_MAP[word];
+  if (mapped) return mapped;
+  return stemWordPtEn(word);
+}
+
+/**
+ * Gera shingles k=4 sobre sequências de conceitos sinonímicos canônicos + radicais
+ * para capturar paráfrases por troca automática de sinônimos (estilo QuillBot/LLMs).
+ */
+export function generateCanonicalSynonymShingles(words: string[], k = 4): string[] {
+  const canonicalTokens: string[] = [];
+  for (const w of words) {
+    const token = canonicalizeSynonymWord(w);
+    if (token) canonicalTokens.push(token);
+  }
+  if (canonicalTokens.length < k) return [];
+  const shingles: string[] = [];
+  for (let i = 0; i <= canonicalTokens.length - k; i++) {
+    shingles.push(canonicalTokens.slice(i, i + k).join('|'));
+  }
+  return shingles;
+}
+
+// ============================================================================
 // 2. DETECÇÃO DE CITAÇÕES LEGÍTIMAS ABNT (NBR 10520)
 // Suporta autores simples, múltiplos (; / & / e), et al., apud e institucionais.
 // ============================================================================
@@ -916,6 +1031,7 @@ export interface PreparedSourceDocument {
   words: string[];
   shingleSet: Set<string>;
   shingle3Set: Set<string>;
+  synonymShingleSet: Set<string>;
   contentStems: Set<string>;
   skipGramSet: Set<string>;
   conceptSet: Set<string>;
@@ -939,6 +1055,7 @@ export function prepareSourceDocument(
   const shingles = generateShingles(words, k);
   const shingleSet = new Set<string>(shingles);
   const shingle3Set = new Set<string>(generateShingles(words, 3));
+  const synonymShingleSet = new Set<string>(generateCanonicalSynonymShingles(words, 4));
   const contentStems = extractContentStems(words);
   const skipGramSet = generateSkipGrams(extractOrderedContentStems(words));
   const conceptSet = extractCrossLingualConcepts(words);
@@ -953,6 +1070,7 @@ export function prepareSourceDocument(
     words,
     shingleSet,
     shingle3Set,
+    synonymShingleSet,
     contentStems,
     skipGramSet,
     conceptSet,
@@ -1011,6 +1129,7 @@ export function analyzeParagraphDeterministically(
       shingle3Percent: 0,
       skipGramPercent: 0,
       crossLingualPercent: 0,
+      synonymParaphrasePercent: 0,
       isLegitimateCitation: true,
       citationType,
       citationDetails: {
@@ -1032,6 +1151,7 @@ export function analyzeParagraphDeterministically(
   const shingles = generateShingles(words, k);
   const queryShingleSet = new Set<string>(shingles);
   const queryShingle3Set = new Set<string>(generateShingles(words, 3));
+  const querySynonymSet = new Set<string>(generateCanonicalSynonymShingles(words, 4));
   const queryContentStems = extractContentStems(words);
   const queryOrderedStems = extractOrderedContentStems(words);
   const querySkipGramSet = generateSkipGrams(queryOrderedStems);
@@ -1046,11 +1166,19 @@ export function analyzeParagraphDeterministically(
   let maxShingle3 = 0;
   let maxSkipGram = 0;
   let maxCrossLingual = 0;
+  let maxSynonymParaphrase = 0;
   const allMatchingExcerpts: MatchingExcerpt[] = [];
   const matchedSourcesList: ParagraphSimilarityAnalysis['matchedSources'] = [];
 
   for (const src of sources) {
-    if (src.shingleSet.size === 0 && src.contentStems.size === 0 && src.conceptSet.size === 0) continue;
+    if (
+      src.shingleSet.size === 0 &&
+      src.contentStems.size === 0 &&
+      src.conceptSet.size === 0 &&
+      src.synonymShingleSet.size === 0
+    ) {
+      continue;
+    }
 
     let winnowOverlap = 0;
     for (const fp of queryWinnow) {
@@ -1071,6 +1199,11 @@ export function analyzeParagraphDeterministically(
       queryOrderedStems.length
     );
 
+    const synonymPct =
+      querySynonymSet.size >= 2 && src.synonymShingleSet.size >= 2
+        ? Math.round(calculateContainment(querySynonymSet, src.synonymShingleSet) * 100)
+        : 0;
+
     let conceptHits = 0;
     if (queryConceptSet.size >= 5 && src.conceptSet.size >= 5) {
       for (const c of queryConceptSet) {
@@ -1082,12 +1215,13 @@ export function analyzeParagraphDeterministically(
         ? Math.round((conceptHits / queryConceptSet.size) * 100)
         : 0;
 
-    // Avalia exatamente se houver overlap Winnowing, parágrafo curto, sobreposição lexical, skip-grams ou conceitual multilíngue
+    // Avalia exatamente se houver overlap Winnowing, parágrafo curto, sobreposição lexical, skip-grams, sinonímia ou conceitual multilíngue
     if (
       winnowOverlap > 0 ||
       queryShingleSet.size <= 10 ||
       lexicalPct >= 30 ||
       skipGramPct >= 28 ||
+      synonymPct >= 30 ||
       crossLingualPct >= 50
     ) {
       const containment = calculateContainment(queryShingleSet, src.shingleSet);
@@ -1107,12 +1241,14 @@ export function analyzeParagraphDeterministically(
       if (shingle3Pct > maxShingle3) maxShingle3 = shingle3Pct;
       if (skipGramPct > maxSkipGram) maxSkipGram = skipGramPct;
       if (crossLingualPct > maxCrossLingual) maxCrossLingual = crossLingualPct;
+      if (synonymPct > maxSynonymParaphrase) maxSynonymParaphrase = synonymPct;
 
       if (
         containmentPct > 0 ||
         shingle3Pct >= 20 ||
         lexicalPct >= 40 ||
         skipGramPct >= 32 ||
+        synonymPct >= 35 ||
         crossLingualPct >= 52
       ) {
         const excerpts =
@@ -1137,6 +1273,7 @@ export function analyzeParagraphDeterministically(
           shingle3Percent: shingle3Pct,
           skipGramPercent: skipGramPct,
           crossLingualPercent: crossLingualPct,
+          synonymParaphrasePercent: synonymPct,
           matchedShinglesCount,
           doi: src.doi,
           publishedYear: src.publishedYear,
@@ -1149,6 +1286,7 @@ export function analyzeParagraphDeterministically(
   matchedSourcesList.sort(
     (a, b) =>
       b.containmentPercent - a.containmentPercent ||
+      (b.synonymParaphrasePercent || 0) - (a.synonymParaphrasePercent || 0) ||
       (b.skipGramPercent || 0) - (a.skipGramPercent || 0) ||
       (b.shingle3Percent || 0) - (a.shingle3Percent || 0) ||
       (b.crossLingualPercent || 0) - (a.crossLingualPercent || 0) ||
@@ -1170,6 +1308,7 @@ export function analyzeParagraphDeterministically(
     shingle3Percent: maxShingle3,
     skipGramPercent: maxSkipGram,
     crossLingualPercent: maxCrossLingual,
+    synonymParaphrasePercent: maxSynonymParaphrase,
     isLegitimateCitation: false,
     citationType,
     citationDetails: legitCheck.isLegitimate
@@ -1293,6 +1432,7 @@ export function analyzeSentencesDeterministically(
     const kPrimary = wordCount >= 8 ? 5 : 3;
     const sentShinglePrimary = new Set(generateShingles(sentWords, kPrimary));
     const sentShingle3 = new Set(generateShingles(sentWords, 3));
+    const sentSynonymSet = new Set(generateCanonicalSynonymShingles(sentWords, 4));
     const sentStems = extractContentStems(sentWords);
     const sentOrderedStems = extractOrderedContentStems(sentWords);
     const sentSkipGrams = generateSkipGrams(sentOrderedStems);
@@ -1303,11 +1443,19 @@ export function analyzeSentencesDeterministically(
     let bestLex = 0;
     let bestSkip = 0;
     let bestCross = 0;
+    let bestSynonym = 0;
     let bestSource: PreparedSourceDocument | null = null;
     let bestExcerpt = '';
 
     for (const src of sources) {
-      if (src.shingleSet.size === 0 && src.contentStems.size === 0 && src.conceptSet.size === 0) continue;
+      if (
+        src.shingleSet.size === 0 &&
+        src.contentStems.size === 0 &&
+        src.conceptSet.size === 0 &&
+        src.synonymShingleSet.size === 0
+      ) {
+        continue;
+      }
 
       const targetShingleSet = kPrimary === 5 ? src.shingleSet : src.shingle3Set;
       const primaryContainment =
@@ -1327,6 +1475,10 @@ export function analyzeSentencesDeterministically(
         src.skipGramSet,
         sentOrderedStems.length
       );
+      const synonymPct =
+        sentSynonymSet.size >= 2 && src.synonymShingleSet.size >= 2
+          ? Math.round(calculateContainment(sentSynonymSet, src.synonymShingleSet) * 100)
+          : 0;
 
       let crossHits = 0;
       if (sentConcepts.size >= 4 && src.conceptSet.size >= 4) {
@@ -1341,12 +1493,14 @@ export function analyzeSentencesDeterministically(
 
       const scoreRank =
         primaryContainment * 2 +
+        synonymPct * 1.1 +
         shingle3Pct +
         skipPct * 0.9 +
         crossPct * 0.65 +
         lexPct * 0.5;
       const bestRank =
         bestSim * 2 +
+        bestSynonym * 1.1 +
         bestShingle3 +
         bestSkip * 0.9 +
         bestCross * 0.65 +
@@ -1354,13 +1508,19 @@ export function analyzeSentencesDeterministically(
 
       if (
         scoreRank > bestRank &&
-        (primaryContainment > 0 || shingle3Pct >= 25 || skipPct >= 35 || lexPct >= 50 || crossPct >= 55)
+        (primaryContainment > 0 ||
+          shingle3Pct >= 25 ||
+          skipPct >= 35 ||
+          synonymPct >= 35 ||
+          lexPct >= 50 ||
+          crossPct >= 55)
       ) {
         bestSim = primaryContainment;
         bestShingle3 = shingle3Pct;
         bestLex = lexPct;
         bestSkip = skipPct;
         bestCross = crossPct;
+        bestSynonym = synonymPct;
         bestSource = src;
         const excerpts =
           primaryContainment > 0
@@ -1371,9 +1531,21 @@ export function analyzeSentencesDeterministically(
     }
 
     let status: SentenceAnalysisItem['status'] = 'clean';
-    if (bestSim >= 45 || (wordCount >= 6 && bestShingle3 >= 55) || (wordCount >= 7 && bestSkip >= 65)) {
+    if (
+      bestSim >= 45 ||
+      (wordCount >= 6 && bestShingle3 >= 55) ||
+      (wordCount >= 7 && bestSkip >= 65) ||
+      (wordCount >= 7 && bestSynonym >= 55)
+    ) {
       status = 'high';
-    } else if (bestSim >= 15 || bestShingle3 >= 28 || bestSkip >= 35 || bestLex >= 55 || bestCross >= 58) {
+    } else if (
+      bestSim >= 15 ||
+      bestShingle3 >= 28 ||
+      bestSkip >= 35 ||
+      bestSynonym >= 35 ||
+      bestLex >= 55 ||
+      bestCross >= 58
+    ) {
       status = 'moderate';
     }
 
@@ -1386,6 +1558,7 @@ export function analyzeSentencesDeterministically(
       lexicalOverlapPercent: bestLex,
       skipGramPercent: bestSkip,
       crossLingualPercent: bestCross,
+      synonymParaphrasePercent: bestSynonym,
       status,
       matchedSourceKey: bestSource ? makePlagiarismSourceKey(bestSource.url, bestSource.title) : undefined,
       matchedSourceTitle: bestSource ? bestSource.title : undefined,
@@ -2834,31 +3007,58 @@ export function parsePubmedXmlArticles(xml: string): SourceQueryResult[] {
 }
 
 /**
- * Consulta a base biomédica e científica PubMed / NCBI (gratuita, CORS-compatível, sem chave).
+ * Consulta a base biomédica e científica PubMed / NCBI com espaçamento e retry contra HTTP 429.
  */
 export async function fetchPubmedSources(
   query: string,
   retmax = 4,
-  timeoutMs = 8000
+  timeoutMs = 9500
 ): Promise<{ sources: SourceQueryResult[]; error?: string; latencyMs: number }> {
   const start = Date.now();
   if (!query || query.trim().length < 3) {
     return { sources: [], latencyMs: 0 };
   }
 
-  const cleanQuery = query.trim().slice(0, 120);
+  const cleanQuery = normalizeText(query).trim().slice(0, 110);
+  if (!cleanQuery || cleanQuery.length < 3) {
+    return { sources: [], latencyMs: 0 };
+  }
   const searchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi?db=pubmed&term=${encodeURIComponent(cleanQuery)}&retmax=${retmax}&retmode=json`;
+
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const fetchWith429Retry = async (url: string, signal: AbortSignal): Promise<Response> => {
+    let res = await fetch(url, {
+      signal,
+      headers: {
+        'User-Agent': 'WikiWorldWeb-AntiplagiarismEngine/5.0 (mailto:support@wikiworldweb.org)',
+      },
+    });
+    if (res.status === 429) {
+      await sleep(460);
+      res = await fetch(url, {
+        signal,
+        headers: {
+          'User-Agent': 'WikiWorldWeb-AntiplagiarismEngine/5.0 (mailto:support@wikiworldweb.org)',
+        },
+      });
+    }
+    return res;
+  };
 
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-    const searchRes = await fetch(searchUrl, { signal: controller.signal });
+    const searchRes = await fetchWith429Retry(searchUrl, controller.signal);
     if (!searchRes.ok) {
       clearTimeout(timeout);
       return {
         sources: [],
-        error: `HTTP ${searchRes.status}: ${searchRes.statusText}`,
+        error:
+          searchRes.status === 429
+            ? 'HTTP 429: Limite momentâneo do PubMed NCBI (3 req/s)'
+            : `HTTP ${searchRes.status}: ${searchRes.statusText}`,
         latencyMs: Date.now() - start,
       };
     }
@@ -2872,14 +3072,20 @@ export async function fetchPubmedSources(
       return { sources: [], latencyMs: Date.now() - start };
     }
 
+    // Respeita janela mínima de 360ms entre esearch e efetch para não acionar HTTP 429 no NCBI
+    await sleep(360);
+
     const efetchUrl = `https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=pubmed&id=${idList.join(',')}&retmode=xml`;
-    const efetchRes = await fetch(efetchUrl, { signal: controller.signal });
+    const efetchRes = await fetchWith429Retry(efetchUrl, controller.signal);
     clearTimeout(timeout);
 
     if (!efetchRes.ok) {
       return {
         sources: [],
-        error: `HTTP ${efetchRes.status}: ${efetchRes.statusText}`,
+        error:
+          efetchRes.status === 429
+            ? 'HTTP 429: Limite momentâneo do PubMed efetch'
+            : `HTTP ${efetchRes.status}: ${efetchRes.statusText}`,
         latencyMs: Date.now() - start,
       };
     }
@@ -2896,6 +3102,284 @@ export async function fetchPubmedSources(
       latencyMs: Date.now() - start,
     };
   }
+}
+
+/**
+ * Analisador puro do JSON retornado pela Europe PMC REST API.
+ */
+export function parseEuropePmcResults(data: any): SourceQueryResult[] {
+  const rows = data?.resultList?.result;
+  if (!Array.isArray(rows)) return [];
+  const results: SourceQueryResult[] = [];
+  for (const r of rows) {
+    if (!r || !r.title) continue;
+    const cleanTitle = String(r.title).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const cleanAbstract = String(r.abstractText || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const content = [cleanTitle, cleanAbstract].filter(Boolean).join('. ');
+    const doi = r.doi ? String(r.doi).trim() : undefined;
+    const pmcid = r.pmcid ? String(r.pmcid).trim() : undefined;
+    const pmid = r.pmid ? String(r.pmid).trim() : undefined;
+    const url = pmcid
+      ? `https://europepmc.org/article/PMC/${pmcid}`
+      : pmid
+      ? `https://europepmc.org/article/MED/${pmid}`
+      : doi
+      ? `https://doi.org/${doi}`
+      : undefined;
+    const yearNum = r.pubYear ? parseInt(String(r.pubYear), 10) : undefined;
+    const authors =
+      typeof r.authorString === 'string' && r.authorString.trim()
+        ? r.authorString
+            .split(',')
+            .map((s: string) => s.trim())
+            .filter(Boolean)
+            .slice(0, 8)
+        : undefined;
+
+    results.push({
+      sourceName: 'Europe PMC (EMBL-EBI Open Science)',
+      sourceType: 'europe_pmc',
+      title: cleanTitle,
+      url,
+      content,
+      doi,
+      publishedYear: yearNum && !isNaN(yearNum) ? yearNum : undefined,
+      authors,
+    });
+  }
+  return results;
+}
+
+/**
+ * Consulta a base Europe PMC (EMBL-EBI): gratuita, JSON nativo, resumos completos e CORS aberto.
+ */
+export async function fetchEuropePmcSources(
+  query: string,
+  pageSize = 4,
+  timeoutMs = 8000
+): Promise<{ sources: SourceQueryResult[]; error?: string; latencyMs: number }> {
+  const start = Date.now();
+  if (!query || query.trim().length < 3) {
+    return { sources: [], latencyMs: 0 };
+  }
+
+  const cleanQuery = query.trim().slice(0, 120);
+  const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(
+    cleanQuery
+  )}&format=json&resultType=core&pageSize=${pageSize}`;
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'WikiWorldWeb-AntiplagiarismEngine/5.0 (mailto:support@wikiworldweb.org)',
+      },
+    });
+    clearTimeout(timeout);
+
+    if (!res.ok) {
+      return {
+        sources: [],
+        error: `HTTP ${res.status}: ${res.statusText}`,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    const data = await res.json();
+    return {
+      sources: parseEuropePmcResults(data),
+      latencyMs: Date.now() - start,
+    };
+  } catch (err: any) {
+    return {
+      sources: [],
+      error: err?.name === 'AbortError' ? 'Tempo limite esgotado (timeout)' : err?.message || String(err),
+      latencyMs: Date.now() - start,
+    };
+  }
+}
+
+// ============================================================================
+// 11B. VALIDAÇÃO SSRF DE URL PÚBLICA & MATRIZ DE COLUSÃO N x N (LOTE)
+// ============================================================================
+
+/**
+ * Garante que apenas URLs públicas HTTP/HTTPS sejam consultadas pelo extrator web (anti-SSRF).
+ */
+export function isSafePublicHttpUrl(rawUrl: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost')
+  ) {
+    return false;
+  }
+
+  // Bloqueia endereços IPv4 privados / loopback / link-local / CGNAT
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const o1 = Number(ipv4Match[1]);
+    const o2 = Number(ipv4Match[2]);
+    if (o1 === 127 || o1 === 10 || o1 === 0) return false;
+    if (o1 === 169 && o2 === 254) return false;
+    if (o1 === 172 && o2 >= 16 && o2 <= 31) return false;
+    if (o1 === 192 && o2 === 168) return false;
+    if (o1 === 100 && o2 >= 64 && o2 <= 127) return false;
+  }
+
+  // Bloqueia prefixos IPv6 loopback/link-local/unique-local
+  if (host.includes(':') && (host.startsWith('fe80') || host.startsWith('fc') || host.startsWith('fd'))) {
+    return false;
+  }
+
+  return true;
+}
+
+export interface CohortDocumentInput {
+  id: string;
+  title: string;
+  text: string;
+}
+
+/**
+ * Executa comparação cruzada par-a-par (N x N) entre múltiplos trabalhos acadêmicos
+ * para detectar colusão entre alunos, cópia entre turmas ou duplicação parcial/sinonímica.
+ */
+export function compareDocumentCohort(docs: CohortDocumentInput[]): CohortComparisonResult {
+  const validDocs = (docs || [])
+    .filter((d) => d && d.text && d.text.trim().length > 0)
+    .slice(0, 12);
+
+  const prepared = validDocs.map((doc) => {
+    const paragraphs = doc.text
+      .split(/\n{2,}/)
+      .map((p) => p.trim())
+      .filter((p) => p.length >= 20);
+    const words = tokenizeWords(normalizeText(doc.text));
+    const preparedDoc = prepareSourceDocument(doc.title, doc.text, undefined, 'custom_reference');
+    const shingle5Set = preparedDoc.shingleSet;
+    const synonymSet = preparedDoc.synonymShingleSet;
+    const stems = preparedDoc.contentStems;
+    const orderedStems = extractOrderedContentStems(words);
+    const skipGramSet = preparedDoc.skipGramSet;
+    return {
+      id: doc.id,
+      title: doc.title,
+      words,
+      paragraphs,
+      wordCount: words.length,
+      shingle5Set,
+      synonymSet,
+      stems,
+      orderedStems,
+      skipGramSet,
+    };
+  });
+
+  const pairs: CohortPairMatch[] = [];
+  let maxPairScore = 0;
+  let flaggedPairsCount = 0;
+
+  for (let i = 0; i < prepared.length; i++) {
+    for (let j = i + 1; j < prepared.length; j++) {
+      const a = prepared[i];
+      const b = prepared[j];
+
+      const k5A = calculateContainment(a.shingle5Set, b.shingle5Set);
+      const k5B = calculateContainment(b.shingle5Set, a.shingle5Set);
+      const k5ContainmentPercent = Math.round(Math.max(k5A, k5B) * 100);
+
+      const synA =
+        a.synonymSet.size > 0 ? calculateContainment(a.synonymSet, b.synonymSet) : 0;
+      const synB =
+        b.synonymSet.size > 0 ? calculateContainment(b.synonymSet, a.synonymSet) : 0;
+      const synonymParaphrasePercent = Math.round(Math.max(synA, synB) * 100);
+
+      const skipA = calculateSkipGramContainment(
+        a.skipGramSet,
+        b.skipGramSet,
+        a.orderedStems.length
+      );
+      const skipB = calculateSkipGramContainment(
+        b.skipGramSet,
+        a.skipGramSet,
+        b.orderedStems.length
+      );
+      const skipGramPercent = Math.max(skipA, skipB);
+
+      const lexA = a.stems.size > 0 ? calculateContainment(a.stems, b.stems) : 0;
+      const lexB = b.stems.size > 0 ? calculateContainment(b.stems, a.stems) : 0;
+      const lexicalOverlapPercent = Math.round(Math.max(lexA, lexB) * 100);
+
+      const overallPairScore = Math.min(
+        100,
+        Math.round(
+          Math.max(
+            k5ContainmentPercent,
+            synonymParaphrasePercent * 0.85,
+            skipGramPercent * 0.8,
+            lexicalOverlapPercent * 0.6
+          )
+        )
+      );
+
+      if (overallPairScore > maxPairScore) maxPairScore = overallPairScore;
+      if (overallPairScore >= 20 || k5ContainmentPercent >= 12) flaggedPairsCount++;
+
+      const excerpts =
+        k5ContainmentPercent > 0
+          ? extractMatchingExcerpts(a.words, b.words, b.title, undefined, 'custom_reference', 5)
+          : synonymParaphrasePercent >= 25
+          ? extractMatchingExcerpts(a.words, b.words, b.title, undefined, 'custom_reference', 3)
+          : [];
+
+      pairs.push({
+        docAId: a.id,
+        docATitle: a.title,
+        docBId: b.id,
+        docBTitle: b.title,
+        k5ContainmentPercent,
+        skipGramPercent,
+        synonymParaphrasePercent,
+        lexicalOverlapPercent,
+        overallPairScore,
+        sharedExcerpts: excerpts.map((e) => e.matchedText).slice(0, 4),
+      });
+    }
+  }
+
+  pairs.sort((p1, p2) => p2.overallPairScore - p1.overallPairScore);
+
+  return {
+    documents: prepared.map((p) => ({
+      id: p.id,
+      title: p.title,
+      wordCount: p.wordCount,
+      paragraphCount: p.paragraphs.length,
+    })),
+    pairs,
+    maxPairScore,
+    flaggedPairsCount,
+    analyzedAt: new Date().toISOString(),
+  };
 }
 
 // ============================================================================
@@ -3747,6 +4231,141 @@ export function runSimilarityTestSuite(): SimilaritySuiteReport {
       expectedExplanation: 'Deve parsear 1 artigo PubMed completo e gerar >= 4 consultas de busca.',
       input: { xmlBytes: sampleXml.length, paragraphsCount: 4 },
       output: { pubmedParsed: parsedPubmed[0], queriesCount: multiQueries.length },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 28: Paráfrase por Sinônimos Acadêmicos (Anti-QuillBot)
+  {
+    const start = Date.now();
+    const originalSrc = prepareSourceDocument(
+      'Artigo Original Sinonímia',
+      'Atualmente a pesquisa demonstra que o metodo analisa resultados relevantes e reduz problemas no contexto educacional.',
+      'https://europepmc.org/article/MED/123456',
+      'europe_pmc'
+    );
+    const synonymSpun =
+      'Recentemente o estudo evidencia que a abordagem examina achados fundamentais e atenua desafios no cenario educacional.';
+    const analysis = analyzeParagraphDeterministically('p-syn', 1, synonymSpun, [originalSrc]);
+    const passed =
+      analysis.containmentPercent === 0 &&
+      (analysis.synonymParaphrasePercent || 0) >= 60 &&
+      analysis.matchedSources.some((s) => s.sourceType === 'europe_pmc');
+    tests.push({
+      id: 'sim-test-28',
+      name: 'Motor de Sinonímia Canônica (Detecção Anti-QuillBot)',
+      category: 'synonym_paraphrase',
+      description: 'Detecta substituição sistemática de verbos, substantivos e adjetivos por sinônimos quando k=5 é 0%.',
+      passed,
+      expectedExplanation: 'containmentPercent deve ser 0% e synonymParaphrasePercent >= 60%.',
+      input: synonymSpun,
+      output: {
+        containmentPercent: analysis.containmentPercent,
+        synonymParaphrasePercent: analysis.synonymParaphrasePercent,
+      },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 29: Matriz de Colusão N x N em Lote (Comparação entre Alunos)
+  {
+    const start = Date.now();
+    const cohort = compareDocumentCohort([
+      {
+        id: 'doc-1',
+        title: 'Aluno A',
+        text: 'A metodologia quantitativa aplicada em bibliotecas universitarias digitais avalia a integridade cientifica dos trabalhos publicados anualmente.',
+      },
+      {
+        id: 'doc-2',
+        title: 'Aluno B',
+        text: 'A abordagem quantitativa empregada em bibliotecas universitarias digitais examina a integridade cientifica dos estudos publicados anualmente.',
+      },
+      {
+        id: 'doc-3',
+        title: 'Aluno C',
+        text: 'A sintese organica de compostos aromaticos demanda catalisadores metalicos sob atmosfera inerte em reatores pressurizados.',
+      },
+    ]);
+    const abPair = cohort.pairs.find(
+      (p) => (p.docAId === 'doc-1' && p.docBId === 'doc-2') || (p.docAId === 'doc-2' && p.docBId === 'doc-1')
+    );
+    const acPair = cohort.pairs.find(
+      (p) => (p.docAId === 'doc-1' && p.docBId === 'doc-3') || (p.docAId === 'doc-3' && p.docBId === 'doc-1')
+    );
+    const passed =
+      cohort.documents.length === 3 &&
+      cohort.pairs.length === 3 &&
+      Boolean(abPair && abPair.overallPairScore >= 40) &&
+      Boolean(acPair && acPair.overallPairScore < 15);
+    tests.push({
+      id: 'sim-test-29',
+      name: 'Matriz de Colusão em Lote (Comparação Par-a-Par N×N)',
+      category: 'cohort_collusion',
+      description: 'Identifica colusão sinonímica/estrutural entre trabalhos de alunos diferentes mantendo trabalhos independentes zerados.',
+      passed,
+      expectedExplanation: 'Par Aluno A × Aluno B >= 40% e Aluno A × Aluno C < 15%.',
+      input: { docsCount: 3 },
+      output: { abScore: abPair?.overallPairScore, acScore: acPair?.overallPairScore },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 30: Validador SSRF de URLs Públicas HTTP/HTTPS
+  {
+    const start = Date.now();
+    const safePublic = isSafePublicHttpUrl('https://pt.wikipedia.org/wiki/Plagio');
+    const blockedLocalhost = isSafePublicHttpUrl('http://127.0.0.1:3000/api/health');
+    const blockedPrivate = isSafePublicHttpUrl('http://192.168.1.1/admin');
+    const blockedMetadata = isSafePublicHttpUrl('http://169.254.169.254/latest/meta-data/');
+    const blockedFile = isSafePublicHttpUrl('file:///etc/passwd');
+    const passed = safePublic && !blockedLocalhost && !blockedPrivate && !blockedMetadata && !blockedFile;
+    tests.push({
+      id: 'sim-test-30',
+      name: 'Validador Anti-SSRF para Extração Direta de URLs',
+      category: 'security_ssrf',
+      description: 'Permite URLs acadêmicas públicas HTTPS e bloqueia localhost, redes privadas RFC1918, metadata cloud e file://.',
+      passed,
+      expectedExplanation: 'Somente https://pt.wikipedia.org deve ser permitida.',
+      input: ['wikipedia', '127.0.0.1', '192.168.1.1', '169.254.169.254', 'file://'],
+      output: { safePublic, blockedLocalhost, blockedPrivate, blockedMetadata, blockedFile },
+      durationMs: Date.now() - start,
+    });
+  }
+
+  // Teste 31: Parser Europe PMC REST API JSON
+  {
+    const start = Date.now();
+    const mockEpmc = {
+      resultList: {
+        result: [
+          {
+            title: '<b>Academic</b> Integrity Auditing with Semantic Shingles',
+            abstractText: 'Open science corpora allow <i>scalable</i> verification.',
+            doi: '10.1234/epmc.test',
+            pmcid: 'PMC9988776',
+            pubYear: '2024',
+            authorString: 'Pereira A, Costa B',
+          },
+        ],
+      },
+    };
+    const parsedEpmc = parseEuropePmcResults(mockEpmc);
+    const passed =
+      parsedEpmc.length === 1 &&
+      parsedEpmc[0].sourceType === 'europe_pmc' &&
+      parsedEpmc[0].url === 'https://europepmc.org/article/PMC/PMC9988776' &&
+      parsedEpmc[0].doi === '10.1234/epmc.test' &&
+      parsedEpmc[0].authors?.length === 2;
+    tests.push({
+      id: 'sim-test-31',
+      name: 'Parser Europe PMC JSON & Extração de Metadados',
+      category: 'sources_europe_pmc',
+      description: 'Normaliza títulos/resumos com HTML, DOI, PMCID e lista de autores da API Europe PMC.',
+      passed,
+      expectedExplanation: 'Deve extrair 1 fonte europe_pmc limpa com URL PMCID, DOI e autores.',
+      input: mockEpmc,
+      output: parsedEpmc[0],
       durationMs: Date.now() - start,
     });
   }

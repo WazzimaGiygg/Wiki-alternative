@@ -51,6 +51,9 @@ import {
   formatToBibtex,
   formatToApa,
   formatToIeee,
+  generateAllReferenceFormats,
+  REFERENCE_FORMAT_LABELS,
+  ReferenceFormatKey,
 } from '../utils/citationFormatter';
 
 interface AcademicCatalogViewProps {
@@ -58,6 +61,7 @@ interface AcademicCatalogViewProps {
   onNavigateToArticle?: (title: string) => void;
   onNavigateBack?: () => void;
   onNavigateToAntiplagio?: () => void;
+  onNavigateToWz507Importer?: () => void;
 }
 
 const PUBLICATION_TYPE_LABELS: Record<AcademicPublicationType, { label: string; icon: string; badgeColor: string }> = {
@@ -92,6 +96,7 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
   onNavigateToArticle,
   onNavigateBack,
   onNavigateToAntiplagio,
+  onNavigateToWz507Importer,
 }) => {
   // Estado Principal
   const [publications, setPublications] = useState<AcademicPublication[]>([]);
@@ -427,30 +432,32 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
     }
   };
 
-  // Cópia de Formatos de Citação
-  const handleCopyCitation = (format: 'abnt' | 'bibtex' | 'apa' | 'ieee') => {
+  // Cópia de Formatos de Citação (WZ5.07.MH.00 — Todos os Formatos)
+  const handleCopyCitation = (format: ReferenceFormatKey) => {
     if (!citationModalPub) return;
-    let text = '';
-    if (format === 'abnt') text = formatToAbnt(citationModalPub);
-    else if (format === 'bibtex') text = formatToBibtex(citationModalPub);
-    else if (format === 'apa') text = formatToApa(citationModalPub);
-    else if (format === 'ieee') text = formatToIeee(citationModalPub);
-
+    const allFormats = generateAllReferenceFormats(citationModalPub);
+    const text = allFormats[format] || '';
     navigator.clipboard.writeText(text);
     setCopiedFormat(format);
     setTimeout(() => setCopiedFormat(null), 2500);
   };
 
-  const handleDownloadBibtex = (pub: AcademicPublication) => {
-    const bib = formatToBibtex(pub);
-    const blob = new Blob([bib], { type: 'text/plain;charset=utf-8' });
+  const handleDownloadCitationAsset = (pub: AcademicPublication, kind: 'bibtex' | 'ris') => {
+    const allFormats = generateAllReferenceFormats(pub);
+    const content = kind === 'bibtex' ? allFormats.bibtex : allFormats.ris;
+    const ext = kind === 'bibtex' ? 'bib' : 'ris';
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `citacao_${pub.id}.bib`;
+    a.download = `${pub.id || 'referencia'}.${ext}`;
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
+
+  const handleDownloadBibtex = (pub: AcademicPublication) => handleDownloadCitationAsset(pub, 'bibtex');
 
   // Adicionar Citação Recebida
   const handleSaveNewCitation = async (e: React.FormEvent) => {
@@ -556,6 +563,17 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
             >
               <Sparkles className="w-3.5 h-3.5 text-purple-600" />
               <span>Antiplágio & TCC (ABNT)</span>
+            </button>
+          )}
+
+          {onNavigateToWz507Importer && (
+            <button
+              onClick={onNavigateToWz507Importer}
+              className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors shadow-xs"
+              title="Importar artigos em tempo real (SciELO, OpenAlex, Wikis) e adaptar via Gemini (WZ5.07)"
+            >
+              <Globe className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Importar SciELO & Wikis (WZ5.07)</span>
             </button>
           )}
 
@@ -1741,112 +1759,116 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
       )}
 
       {/* ========================================================================= */}
-      {/* MODAL DE CITAÇÃO CIENTÍFICA (ABNT, BibTeX, APA, IEEE) */}
+      {/* MODAL DE CITAÇÃO CIENTÍFICA — TODOS OS FORMATOS (WZ5.07.MH.00)            */}
       {/* ========================================================================= */}
-      {citationModalPub && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full p-6 shadow-2xl animate-in zoom-in-95">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-lg bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
-                  <QuoteIcon className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-base font-serif font-bold text-slate-900 dark:text-slate-100">
-                    Citar Trabalho Científico
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Copie a referência formatada ou baixe o arquivo BibTeX para Overleaf/LaTeX.
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setCitationModalPub(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="mt-4 space-y-4 text-xs">
-              {/* Formato ABNT */}
-              <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-bold text-blue-700 dark:text-blue-400 uppercase tracking-wide">
-                    ABNT NBR 6023 (Brasil)
-                  </span>
-                  <button
-                    onClick={() => handleCopyCitation('abnt')}
-                    className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-blue-600"
-                  >
-                    {copiedFormat === 'abnt' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedFormat === 'abnt' ? 'Copiado!' : 'Copiar ABNT'}</span>
-                  </button>
-                </div>
-                <div className="font-serif text-slate-800 dark:text-slate-200 leading-relaxed select-all">
-                  {formatToAbnt(citationModalPub)}
-                </div>
-              </div>
-
-              {/* Formato APA 7th */}
-              <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-bold text-blue-700 dark:text-blue-400 uppercase tracking-wide">
-                    APA 7ª Edição (American Psychological Association)
-                  </span>
-                  <button
-                    onClick={() => handleCopyCitation('apa')}
-                    className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-blue-600"
-                  >
-                    {copiedFormat === 'apa' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedFormat === 'apa' ? 'Copiado!' : 'Copiar APA'}</span>
-                  </button>
-                </div>
-                <div className="font-serif text-slate-800 dark:text-slate-200 leading-relaxed select-all">
-                  {formatToApa(citationModalPub)}
-                </div>
-              </div>
-
-              {/* Formato BibTeX */}
-              <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60">
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="font-bold text-blue-700 dark:text-blue-400 uppercase tracking-wide">
-                    BibTeX (LaTeX / Overleaf / Zotero)
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleDownloadBibtex(citationModalPub)}
-                      className="flex items-center gap-1 text-[11px] font-semibold text-emerald-600 hover:underline"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Baixar .bib</span>
-                    </button>
-                    <button
-                      onClick={() => handleCopyCitation('bibtex')}
-                      className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-blue-600"
-                    >
-                      {copiedFormat === 'bibtex' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedFormat === 'bibtex' ? 'Copiado!' : 'Copiar BibTeX'}</span>
-                    </button>
+      {citationModalPub && (() => {
+        const allFormats = generateAllReferenceFormats(citationModalPub);
+        const formatKeys: ReferenceFormatKey[] = [
+          'abnt',
+          'apa',
+          'vancouver',
+          'ieee',
+          'mla',
+          'chicago',
+          'harvard',
+          'bibtex',
+          'ris',
+          'wikiMarkup',
+        ];
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl max-w-3xl w-full max-h-[88vh] flex flex-col p-6 shadow-2xl animate-in zoom-in-95">
+              <div className="flex items-center justify-between pb-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                <div className="flex items-center gap-2">
+                  <div className="p-2 rounded-lg bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300">
+                    <QuoteIcon className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-serif font-bold text-slate-900 dark:text-slate-100">
+                      Citar Trabalho Científico (Todos os Formatos)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      ABNT, APA, Vancouver, IEEE, MLA, Chicago, Harvard, BibTeX, RIS e Wiki Markup.
+                    </p>
                   </div>
                 </div>
-                <pre className="font-mono text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 p-2.5 rounded border border-slate-200 dark:border-slate-800 overflow-x-auto select-all">
-                  {formatToBibtex(citationModalPub)}
-                </pre>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => handleDownloadBibtex(citationModalPub)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>.bib</span>
+                  </button>
+                  <button
+                    onClick={() => handleDownloadCitationAsset(citationModalPub, 'ris')}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-blue-700 dark:text-blue-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>.ris</span>
+                  </button>
+                  <button
+                    onClick={() => setCitationModalPub(null)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-3 text-xs overflow-y-auto pr-1">
+                {formatKeys.map((fmtKey) => {
+                  const meta = REFERENCE_FORMAT_LABELS[fmtKey];
+                  const val = allFormats[fmtKey];
+                  const isMono = fmtKey === 'bibtex' || fmtKey === 'ris' || fmtKey === 'wikiMarkup';
+                  return (
+                    <div
+                      key={fmtKey}
+                      className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60"
+                    >
+                      <div className="flex items-center justify-between mb-1.5 gap-2">
+                        <span className="font-bold text-blue-700 dark:text-blue-400 uppercase tracking-wide">
+                          {meta.label}{' '}
+                          <span className="font-normal lowercase text-[10px] text-slate-500">({meta.hint})</span>
+                        </span>
+                        <button
+                          onClick={() => handleCopyCitation(fmtKey)}
+                          className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-blue-600 shrink-0"
+                        >
+                          {copiedFormat === fmtKey ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedFormat === fmtKey ? 'Copiado!' : `Copiar ${meta.label}`}</span>
+                        </button>
+                      </div>
+                      {isMono ? (
+                        <pre className="font-mono text-[11px] text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-900 p-2.5 rounded border border-slate-200 dark:border-slate-800 overflow-x-auto whitespace-pre-wrap select-all">
+                          {val}
+                        </pre>
+                      ) : (
+                        <div className="font-serif text-slate-800 dark:text-slate-200 leading-relaxed select-all">
+                          {val}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-4 pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end shrink-0">
+                <button
+                  onClick={() => setCitationModalPub(null)}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                >
+                  Fechar
+                </button>
               </div>
             </div>
-
-            <div className="mt-5 pt-3 border-t border-slate-200 dark:border-slate-800 flex justify-end">
-              <button
-                onClick={() => setCitationModalPub(null)}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
-              >
-                Fechar
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ========================================================================= */}
       {/* MODAL PARA REGISTRAR CITAÇÃO RECEBIDA (Google Acadêmico) */}

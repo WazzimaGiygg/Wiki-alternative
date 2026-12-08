@@ -98,6 +98,11 @@ const AntiplagiarismTccView = React.lazy(() =>
     default: m.AntiplagiarismTccView,
   }))
 );
+const Wz507ArticleImporterView = React.lazy(() =>
+  import('./components/Wz507ArticleImporterView').then((m) => ({
+    default: m.Wz507ArticleImporterView,
+  }))
+);
 const FirstVisitNewsPopupModal = React.lazy(() => import('./components/FirstVisitNewsPopupModal').then((m) => ({ default: m.FirstVisitNewsPopupModal })));
 const UserChatModal = React.lazy(() => import('./components/UserChatModal').then((m) => ({ default: m.UserChatModal })));
 const WikiGeneralHelpModal = React.lazy(() => import('./components/WikiGeneralHelpModal').then((m) => ({ default: m.WikiGeneralHelpModal })));
@@ -2325,6 +2330,7 @@ export default function App() {
             currentView === 'admin-templates') && (
             <UnifiedAdminDashboard
               currentUser={user}
+              pages={pages}
               initialTab={
                 currentView === 'admin-council'
                   ? 'council'
@@ -2345,6 +2351,28 @@ export default function App() {
               onNavigateToContactAdmin={() => handleNavigate('contact-admin')}
               onNavigateToUCoC={() => handleNavigate('ucoc')}
               onNavigateToFirebaseAdmin={() => handleNavigate('admin-firebase')}
+              onNavigateToAcademic={() => handleNavigate('academic')}
+              onLoginClick={handleLoginClick}
+              onPublishArticle={async (articlePayload, editSummary) => {
+                await handleSaveArticle(articlePayload, editSummary, false);
+              }}
+              onOpenInEditor={(draft) => {
+                setSelectedArticleId(null);
+                setEditingArticle({
+                  id: '',
+                  pageUid: draft.pageUid,
+                  titulo: draft.titulo,
+                  descricao: draft.descricao,
+                  resumo: draft.resumo || '',
+                  categoria: draft.categoria || 'Ciência & Academia',
+                  idioma: draft.idioma || 'Português',
+                  tags: draft.tags || [],
+                  dataCriacao: new Date().toISOString(),
+                });
+                setSelectedPageUid(draft.pageUid);
+                setCurrentView('editor');
+              }}
+              onSelectArticle={handleSelectArticle}
               onBack={() => handleNavigate('hub')}
             />
           )}
@@ -2764,6 +2792,7 @@ export default function App() {
               }}
               onNavigateBack={() => handleNavigate('hub')}
               onNavigateToAntiplagio={() => handleNavigate('antiplagio')}
+              onNavigateToWz507Importer={() => handleNavigate('wz507-importer')}
             />
           )}
 
@@ -2810,6 +2839,47 @@ export default function App() {
                 onNavigateToAcademic={() => handleNavigate('academic')}
                 onNavigateToTools={() => handleNavigate('tools')}
                 onOpenEditor={() => handleOpenNewEditor()}
+              />
+            </React.Suspense>
+          )}
+
+          {currentView === 'wz507-importer' && (
+            <React.Suspense
+              fallback={
+                <div className="flex flex-col items-center justify-center min-h-[400px] space-y-3">
+                  <div className="w-8 h-8 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+                  <p className="text-xs text-slate-500 font-mono">
+                    Carregando Biblioteca Científica & Importador WZ5.07...
+                  </p>
+                </div>
+              }
+            >
+              <Wz507ArticleImporterView
+                currentUser={user}
+                pages={pages}
+                onNavigateBack={() => handleNavigate('hub')}
+                onNavigateToAcademic={() => handleNavigate('academic')}
+                onLoginClick={handleLoginClick}
+                onPublishArticle={async (articlePayload, editSummary) => {
+                  await handleSaveArticle(articlePayload, editSummary, false);
+                }}
+                onOpenInEditor={(draft) => {
+                  setSelectedArticleId(null);
+                  setEditingArticle({
+                    id: '',
+                    pageUid: draft.pageUid,
+                    titulo: draft.titulo,
+                    descricao: draft.descricao,
+                    resumo: draft.resumo || '',
+                    categoria: draft.categoria || 'Ciência & Academia',
+                    idioma: draft.idioma || 'Português',
+                    tags: draft.tags || [],
+                    dataCriacao: new Date().toISOString(),
+                  });
+                  setSelectedPageUid(draft.pageUid);
+                  setCurrentView('editor');
+                }}
+                onSelectArticle={handleSelectArticle}
               />
             </React.Suspense>
           )}

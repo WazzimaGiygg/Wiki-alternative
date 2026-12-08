@@ -37,6 +37,7 @@ import {
   fetchDoajSources,
   fetchScieloPtSources,
   fetchPubmedSources,
+  fetchEuropePmcSources,
   analyzeForensicIntegrity,
   extractSourceDomainLabel,
   SourceQueryResult,
@@ -262,6 +263,7 @@ export class AntiplagiarismService {
     pagesEstimate: number;
     isOcr?: boolean;
     removedHeadersFootersCount?: number;
+    pdfHiddenLayersCount?: number;
     paragraphPages?: number[];
   }> {
     try {
@@ -282,6 +284,7 @@ export class AntiplagiarismService {
       const pdfDoc = await loadingTask.promise;
       const numPages = pdfDoc.numPages;
       const rawPageEntries: Array<{ pageNum: number; rawStr: string }> = [];
+      let pdfHiddenLayersCount = 0;
 
       onProgress?.({
         message: `Lendo ${numPages} página(s) de texto digital...`,
@@ -300,8 +303,25 @@ export class AntiplagiarismService {
         for (const item of textContent.items as any[]) {
           if (!item || typeof item.str !== 'string') continue;
           const str = item.str;
+          const t = Array.isArray(item.transform) ? item.transform : null;
+          const fontScale = t ? Math.hypot(Number(t[0]) || 0, Number(t[1]) || 0) : 0;
+          const itemHeight = typeof item.height === 'number' && item.height > 0 ? item.height : fontScale;
+          const posX = t ? Number(t[4]) : 0;
+          const posY = t ? Number(t[5]) : 0;
 
-          const currentY = item.transform ? item.transform[5] : undefined;
+          // Escudo anti-evasão PDF: filtra microfontes (< 2.8pt) e coordenadas fora da página (texto oculto / branco)
+          if (
+            str.trim().length > 0 &&
+            ((itemHeight > 0 && itemHeight < 2.8) ||
+              (fontScale > 0 && fontScale < 2.8) ||
+              posX < -20 ||
+              posY < -20)
+          ) {
+            pdfHiddenLayersCount++;
+            continue;
+          }
+
+          const currentY = t ? t[5] : undefined;
           if (lastY !== undefined && currentY !== undefined && Math.abs(currentY - lastY) > 5) {
             if (Math.abs(currentY - lastY) > 14) {
               pageStr += '\n\n';
@@ -399,6 +419,7 @@ export class AntiplagiarismService {
               pagesEstimate: ocrResult.pagesProcessed,
               isOcr: true,
               removedHeadersFootersCount: 0,
+              pdfHiddenLayersCount: pdfHiddenLayersCount > 0 ? pdfHiddenLayersCount : undefined,
               paragraphPages: ocrResult.paragraphPages,
             };
           }
@@ -411,6 +432,7 @@ export class AntiplagiarismService {
           pagesEstimate: numPages,
           isOcr: false,
           removedHeadersFootersCount: 0,
+          pdfHiddenLayersCount: pdfHiddenLayersCount > 0 ? pdfHiddenLayersCount : undefined,
           paragraphPages: [],
         };
       }
@@ -428,6 +450,7 @@ export class AntiplagiarismService {
         pagesEstimate: numPages,
         isOcr: false,
         removedHeadersFootersCount,
+        pdfHiddenLayersCount: pdfHiddenLayersCount > 0 ? pdfHiddenLayersCount : undefined,
         paragraphPages,
       };
     } catch (err: any) {
@@ -620,6 +643,7 @@ export class AntiplagiarismService {
     isOcr?: boolean;
     formatNotice?: string;
     removedHeadersFootersCount?: number;
+    pdfHiddenLayersCount?: number;
     paragraphPages?: number[];
   }> {
     const name = file.name.toLowerCase();
@@ -690,6 +714,66 @@ export class AntiplagiarismService {
   }
 
   /**
+   * Extrai texto limpo diretamente de uma URL pública (via proxy anti-SSRF no backend)
+   * ou de um identificador DOI (com fallback direto Crossref/OpenAlex).
+   */
+  static async extractTextFromUrl(
+    rawUrlOrDoi: string
+  ): Promise<{ title: string; url: string; text: string; wordCount: number }> {
+    const cleanInput = (rawUrlOrDoi || '').trim();
+    if (!cleanInput) {
+      throw new Error('Informe uma URL válida (https://...) ou DOI (10.xxxx/...).');
+    }
+
+    const auth = getAuthSafe();
+    let idToken: string | null = null;
+    if (auth?.currentUser) {
+      try {
+        idToken = await auth.currentUser.getIdToken();
+      } catch {
+        idToken = null;
+      }
+    }
+
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (idToken) headers['Authorization'] = `Bearer ${idToken}`;
+      const response = await fetch('/api/antiplagiarism/fetch-url', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ url: cleanInput }),
+      });
+      if (response.ok) {
+        return (await response.json()) as { title: string; url: string; text: string; wordCount: number };
+      }
+      const errJson = await response.json().catch(() => null);
+      if (errJson?.error) {
+        throw new Error(errJson.error);
+      }
+    } catch (err: any) {
+      const doiMatch = cleanInput.match(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)?(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)$/i);
+      if (doiMatch) {
+        const cleanDoi = doiMatch[1];
+        const crRes = await fetch(`https://api.crossref.org/works/${encodeURIComponent(cleanDoi)}`).catch(() => null);
+        if (crRes && crRes.ok) {
+          const crJson: any = await crRes.json().catch(() => null);
+          const msg = crJson?.message;
+          const title = (msg?.title?.[0] ? String(msg.title[0]) : `DOI ${cleanDoi}`).replace(/<[^>]+>/g, ' ').trim();
+          const abstractText = msg?.abstract ? String(msg.abstract).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+          const text = [title, abstractText].filter(Boolean).join('\n\n');
+          const wordCount = text.split(/\s+/).filter(Boolean).length;
+          if (wordCount >= 5) {
+            return { title, url: `https://doi.org/${cleanDoi}`, text, wordCount };
+          }
+        }
+      }
+      throw new Error(err?.message || 'Não foi possível extrair conteúdo da URL informada.');
+    }
+
+    throw new Error('Falha inesperada ao consultar URL/DOI.');
+  }
+
+  /**
    * Executa a análise do TCC chamando o backend Node.js (/api/antiplagiarism/analyze)
    * de forma gratuita (autenticação Firebase Auth opcional), com fallback inteligente
    * para consulta pública direta no cliente e engine heurística local.
@@ -705,9 +789,11 @@ export class AntiplagiarismService {
     referenceText?: string;
     referenceTitle?: string;
     referenceDocuments?: Array<{ title: string; text: string }>;
+    referenceUrls?: string[];
     paragraphPages?: number[];
     pdfPagesCount?: number;
     removedHeadersFootersCount?: number;
+    pdfHiddenLayersCount?: number;
     options?: {
       similarityAlertThreshold?: number;
       abntStrictMode?: boolean;
@@ -731,9 +817,11 @@ export class AntiplagiarismService {
       referenceText,
       referenceTitle,
       referenceDocuments,
+      referenceUrls,
       paragraphPages,
       pdfPagesCount,
       removedHeadersFootersCount,
+      pdfHiddenLayersCount,
       options,
     } = params;
 
@@ -769,9 +857,11 @@ export class AntiplagiarismService {
           referenceText,
           referenceTitle,
           referenceDocuments,
+          referenceUrls,
           paragraphPages,
           pdfPagesCount,
           removedHeadersFootersCount,
+          pdfHiddenLayersCount,
           options,
         }),
       });
@@ -882,6 +972,7 @@ export class AntiplagiarismService {
               lexicalOverlapPercent: s.lexicalOverlapPercent,
               skipGramPercent: s.skipGramPercent || undefined,
               crossLingualPercent: s.crossLingualPercent || undefined,
+              synonymParaphrasePercent: s.synonymParaphrasePercent || undefined,
               status: s.status,
               matchedSourceKey: s.matchedSourceKey,
               matchedSourceTitle: this.truncateStr(s.matchedSourceTitle, 140),
@@ -961,6 +1052,7 @@ export class AntiplagiarismService {
       shingle3Percent: p.shingle3Percent ?? undefined,
       skipGramPercent: p.skipGramPercent ?? undefined,
       crossLingualPercent: p.crossLingualPercent ?? undefined,
+      synonymParaphrasePercent: p.synonymParaphrasePercent ?? undefined,
       selfDuplicationMatch: p.selfDuplicationMatch || undefined,
       citationType: p.citationType,
       isLegitimateCitation: p.isLegitimateCitation || undefined,
@@ -1156,6 +1248,7 @@ export class AntiplagiarismService {
       weightedSimilarityScore: report.weightedSimilarityScore ?? null,
       originalityScore: report.originalityScore ?? null,
       averageLexicalOverlapScore: report.averageLexicalOverlapScore ?? null,
+      averageSynonymParaphraseScore: report.averageSynonymParaphraseScore ?? null,
       riskLevel: report.riskLevel,
       advisorAttentionCount: report.advisorAttentionCount,
       abntIssuesCount: report.abntIssuesCount,
@@ -1181,6 +1274,7 @@ export class AntiplagiarismService {
       totalParagraphs: report.totalParagraphs ?? report.paragraphs?.length ?? 0,
       pdfPagesCount: report.pdfPagesCount ?? null,
       removedHeadersFootersCount: report.removedHeadersFootersCount ?? null,
+      pdfHiddenLayersCount: report.pdfHiddenLayersCount ?? null,
       rankedSources: compactRankedSources,
       isFreeGuestMode: Boolean(report.isFreeGuestMode),
       executiveSummary: this.truncateStr(report.executiveSummary, 1800) || '',
@@ -1518,6 +1612,7 @@ export class AntiplagiarismService {
             totalParagraphs: data.totalParagraphs || hydratedParagraphs.length,
             pdfPagesCount: data.pdfPagesCount ?? undefined,
             removedHeadersFootersCount: data.removedHeadersFootersCount ?? undefined,
+            pdfHiddenLayersCount: data.pdfHiddenLayersCount ?? undefined,
             rankedSources: Array.isArray(data.rankedSources) ? data.rankedSources : undefined,
             isFreeGuestMode: Boolean(data.isFreeGuestMode),
             overallSimilarityScore:
@@ -1529,6 +1624,7 @@ export class AntiplagiarismService {
             weightedSimilarityScore: data.weightedSimilarityScore ?? data.score ?? data.overallSimilarityScore ?? null,
             originalityScore: data.originalityScore ?? null,
             averageLexicalOverlapScore: data.averageLexicalOverlapScore ?? null,
+            averageSynonymParaphraseScore: data.averageSynonymParaphraseScore ?? null,
             riskLevel: data.riskLevel || 'baixo',
             advisorAttentionCount: data.advisorAttentionCount || 0,
             abntIssuesCount: data.abntIssuesCount || 0,
@@ -1597,6 +1693,7 @@ export class AntiplagiarismService {
       paragraphPages?: number[];
       pdfPagesCount?: number;
       removedHeadersFootersCount?: number;
+      pdfHiddenLayersCount?: number;
       options?: {
         similarityAlertThreshold?: number;
         abntStrictMode?: boolean;
@@ -1623,6 +1720,7 @@ export class AntiplagiarismService {
       paragraphPages = [],
       pdfPagesCount,
       removedHeadersFootersCount,
+      pdfHiddenLayersCount,
       options = {},
     } = params;
 
@@ -1697,14 +1795,34 @@ export class AntiplagiarismService {
       };
     };
 
-    const [wikiPtRes, wikiEnRes, crossrefRes, openalexRes, scieloPtRes, doajRes, pubmedRes] = await Promise.all([
+    const runThrottledPubmed = async () => {
+      const s = Date.now();
+      const top2 = activeQueries.slice(0, 2);
+      const collected: SourceQueryResult[] = [];
+      const errs: string[] = [];
+      for (let i = 0; i < top2.length; i++) {
+        if (i > 0) await new Promise((resolve) => setTimeout(resolve, 420));
+        const res = await fetchPubmedSources(top2[i], 2, 9500);
+        collected.push(...res.sources);
+        if (res.error) errs.push(res.error);
+      }
+      const combined = dedup(collected);
+      return {
+        sources: combined,
+        error: combined.length === 0 && errs.length > 0 ? errs[0] : undefined,
+        latencyMs: Date.now() - s,
+      };
+    };
+
+    const [wikiPtRes, wikiEnRes, crossrefRes, openalexRes, scieloPtRes, doajRes, pubmedRes, europePmcRes] = await Promise.all([
       runMulti((q) => fetchWikipediaPtSources(q, 3)),
       runMulti((q) => fetchWikipediaEnSources(q, 3)),
       runMulti((q) => fetchCrossrefSources(q, 3)),
       runMulti((q) => fetchOpenAlexSources(q, 3)),
       runMulti((q) => fetchScieloPtSources(q, 3)),
       runMulti((q) => fetchDoajSources(q, 3)),
-      runMulti((q) => fetchPubmedSources(q, 2)),
+      runThrottledPubmed(),
+      runMulti((q) => fetchEuropePmcSources(q, 3)),
     ]);
 
     const sourceStatusList: SourceStatusReport[] = [
@@ -1764,6 +1882,14 @@ export class AntiplagiarismService {
         error: pubmedRes.error,
         latencyMs: pubmedRes.latencyMs,
       },
+      {
+        source: 'europe_pmc',
+        displayName: 'Europe PMC (EMBL-EBI Open Science & PMC)',
+        status: europePmcRes.error ? 'failed' : europePmcRes.sources.length > 0 ? 'success' : 'no_matches',
+        itemsCount: europePmcRes.sources.length,
+        error: europePmcRes.error,
+        latencyMs: europePmcRes.latencyMs,
+      },
     ];
 
     const customRefs: Array<{ title: string; text: string }> = [
@@ -1787,6 +1913,7 @@ export class AntiplagiarismService {
       ...scieloPtRes.sources,
       ...doajRes.sources,
       ...pubmedRes.sources,
+      ...europePmcRes.sources,
     ];
 
     if (customRefs.length > 0) {
@@ -1813,6 +1940,22 @@ export class AntiplagiarismService {
     }
 
     const forensicIntegrity = analyzeForensicIntegrity(text, taggedParagraphs);
+    const safeHiddenPdfLayersCount =
+      typeof pdfHiddenLayersCount === 'number' && pdfHiddenLayersCount > 0
+        ? Math.round(pdfHiddenLayersCount)
+        : 0;
+    if (safeHiddenPdfLayersCount > 0) {
+      forensicIntegrity.pdfHiddenLayersCount = safeHiddenPdfLayersCount;
+      forensicIntegrity.integrityScore = Math.max(
+        0,
+        forensicIntegrity.integrityScore - Math.min(40, safeHiddenPdfLayersCount * 2)
+      );
+      if (forensicIntegrity.status === 'limpo') {
+        forensicIntegrity.status =
+          safeHiddenPdfLayersCount >= 8 ? 'manipulacao_detectada' : 'suspeita_evasao';
+      }
+      forensicIntegrity.summary = `${forensicIntegrity.summary} Escudo PDF expurgou ${safeHiddenPdfLayersCount} fragmento(s) oculto(s) (<2.8pt/off-page).`;
+    }
 
     const preparedSources: PreparedSourceDocument[] = filteredSources.map((src) =>
       prepareSourceDocument(src.title, src.content, src.url, src.sourceType, 5, 4, {
@@ -1838,6 +1981,7 @@ export class AntiplagiarismService {
           shingle3Percent: 0,
           skipGramPercent: 0,
           crossLingualPercent: 0,
+          synonymParaphrasePercent: 0,
           isLegitimateCitation: false,
           isExcludedSection: true,
           excludedSectionReason: p.excludedSectionReason,
@@ -1934,14 +2078,17 @@ export class AntiplagiarismService {
     const originalityScore = Math.max(0, 100 - overallSimilarityScore);
 
     let lexSum = 0;
+    let synSum = 0;
     let lexWords = 0;
     for (const d of deterministicAnalyses) {
       if (!d.isLegitimateCitation && !d.isExcludedSection) {
         lexSum += (d.lexicalOverlapPercent || 0) * d.wordCount;
+        synSum += (d.synonymParaphrasePercent || 0) * d.wordCount;
         lexWords += d.wordCount;
       }
     }
     const averageLexicalOverlapScore = lexWords > 0 ? Math.round(lexSum / lexWords) : 0;
+    const averageSynonymParaphraseScore = lexWords > 0 ? Math.round(synSum / lexWords) : 0;
 
     let advisorAttentionCount = 0;
     let abntIssuesCount = 0;
@@ -1958,6 +2105,7 @@ export class AntiplagiarismService {
       const effectiveShingle3 = enableParaphraseDetection ? d.shingle3Percent : 0;
       const effectiveSkipGram = enableParaphraseDetection ? (d.skipGramPercent || 0) : 0;
       const effectiveCrossLingual = enableParaphraseDetection ? (d.crossLingualPercent || 0) : 0;
+      const effectiveSynonym = enableParaphraseDetection ? (d.synonymParaphrasePercent || 0) : 0;
       const shiftItem = shiftMap.get(d.paragraphNumber);
 
       let status: ParagraphStatus = 'regular';
@@ -2010,17 +2158,22 @@ export class AntiplagiarismService {
       } else if (
         enableParaphraseDetection &&
         !hasAnyCitation &&
-        (effectiveLex >= 48 || effectiveShingle3 >= 25 || effectiveSkipGram >= 42 || effectiveCrossLingual >= 55)
+        (effectiveLex >= 48 ||
+          effectiveShingle3 >= 25 ||
+          effectiveSkipGram >= 42 ||
+          effectiveSynonym >= 45 ||
+          effectiveCrossLingual >= 55)
       ) {
         status = 'atencao_orientador';
         issueType = 'possivel_parafrase_nao_atribuida';
         const signalList = [
+          ...(effectiveSynonym >= 45 ? [`sinonímia: ${effectiveSynonym}%`] : []),
           `radicais: ${effectiveLex}%`,
           `k=3: ${effectiveShingle3}%`,
           ...(effectiveSkipGram >= 42 ? [`skip-gram: ${effectiveSkipGram}%`] : []),
           ...(effectiveCrossLingual >= 55 ? [`tradução EN↔PT: ${effectiveCrossLingual}%`] : []),
         ].join(', ');
-        description = `Indício de paráfrase em mosaico ou tradução sem atribuição de fonte (${signalList}).`;
+        description = `Indício de paráfrase em mosaico, troca de sinônimos ou tradução sem atribuição de fonte (${signalList}).`;
         advisorNote = 'Avaliar se o trecho reescreve ou traduz ideias de fonte consultada sem citar o autor.';
         suggestedCorrection = `Segundo Autor (ano), ${d.originalText.charAt(0).toLowerCase() + d.originalText.slice(1)}`;
         abntRule = 'ABNT NBR 10520 - Item 5.2';
@@ -2053,6 +2206,7 @@ export class AntiplagiarismService {
         shingle3Percent: effectiveShingle3,
         skipGramPercent: effectiveSkipGram,
         crossLingualPercent: effectiveCrossLingual,
+        synonymParaphrasePercent: effectiveSynonym,
         selfDuplicationMatch: selfDup,
         citationType: d.citationType,
         isLegitimateCitation: d.isLegitimateCitation,
@@ -2141,16 +2295,18 @@ export class AntiplagiarismService {
       totalParagraphs: finalParagraphs.length,
       pdfPagesCount,
       removedHeadersFootersCount,
+      pdfHiddenLayersCount: safeHiddenPdfLayersCount > 0 ? safeHiddenPdfLayersCount : undefined,
       overallSimilarityScore,
       weightedSimilarityScore: overallSimilarityScore,
       originalityScore,
       averageLexicalOverlapScore,
+      averageSynonymParaphraseScore,
       riskLevel,
       advisorAttentionCount,
       abntIssuesCount,
       paragraphs: finalParagraphs,
       rankedSources,
-      executiveSummary: `Verificação gratuita estilo Plagius concluída diretamente no navegador (${finalParagraphs.length} parágrafos${pdfPagesCount ? `, ${pdfPagesCount} páginas PDF` : ''}, ${totalWords} palavras). Similaridade global ponderada (k=5): ${overallSimilarityScore}%, originalidade autoral de ${originalityScore}% e sobreposição por radicais de ${averageLexicalOverlapScore}%. Fontes públicas consultadas: Wikipédia PT/EN, Crossref, OpenAlex, SciELO PT, DOAJ e PubMed.${forensicIntegrity.status !== 'limpo' ? ` Alerta forense: ${forensicIntegrity.summary}` : ''}`,
+      executiveSummary: `Auditoria gratuita estilo Plagius concluída diretamente no navegador (${finalParagraphs.length} parágrafos${pdfPagesCount ? `, ${pdfPagesCount} páginas PDF` : ''}, ${totalWords} palavras). Similaridade global ponderada (k=5): ${overallSimilarityScore}%, originalidade autoral de ${originalityScore}%, radicais ${averageLexicalOverlapScore}% e sinonímia ${averageSynonymParaphraseScore}%. Fontes públicas consultadas: Wikipédia PT/EN, Crossref, OpenAlex, SciELO PT, DOAJ, PubMed e Europe PMC.${forensicIntegrity.status !== 'limpo' ? ` Alerta forense: ${forensicIntegrity.summary}` : ''}`,
       generalRecommendations: [
         'Conferir paginação em todas as citações diretas curtas (ABNT NBR 10520).',
         'Formatar citações diretas longas (> 3 linhas) com recuo de 4 cm e sem aspas.',
@@ -2160,7 +2316,7 @@ export class AntiplagiarismService {
           : []),
       ],
       usedEngine: 'deterministic_shingles_sources',
-      engineLabel: 'Verificação Gratuita Plagius-Style (Cliente Web + 7 Bases Abertas + Forense)',
+      engineLabel: 'Verificação Gratuita Plagius-Style (Cliente Web + 8 Bases Abertas + Sinonímia + Forense)',
       isFallback: false,
       webGroundingSourcesCount: groundingWebSources.length,
       groundingWebSources,
@@ -2203,6 +2359,7 @@ export class AntiplagiarismService {
     paragraphPages?: number[];
     pdfPagesCount?: number;
     removedHeadersFootersCount?: number;
+    pdfHiddenLayersCount?: number;
     options?: {
       similarityAlertThreshold?: number;
       abntStrictMode?: boolean;
@@ -2227,6 +2384,7 @@ export class AntiplagiarismService {
       paragraphPages = [],
       pdfPagesCount,
       removedHeadersFootersCount,
+      pdfHiddenLayersCount,
       options = {},
     } = params;
 
@@ -2314,6 +2472,22 @@ export class AntiplagiarismService {
       (stylometryAudit?.stylometry.stylisticShiftParagraphs || []).map((s) => [s.paragraphNumber, s])
     );
     const forensicIntegrity = analyzeForensicIntegrity(text, tagged);
+    const safeHiddenPdfLayersCount =
+      typeof pdfHiddenLayersCount === 'number' && pdfHiddenLayersCount > 0
+        ? Math.round(pdfHiddenLayersCount)
+        : 0;
+    if (safeHiddenPdfLayersCount > 0) {
+      forensicIntegrity.pdfHiddenLayersCount = safeHiddenPdfLayersCount;
+      forensicIntegrity.integrityScore = Math.max(
+        0,
+        forensicIntegrity.integrityScore - Math.min(40, safeHiddenPdfLayersCount * 2)
+      );
+      if (forensicIntegrity.status === 'limpo') {
+        forensicIntegrity.status =
+          safeHiddenPdfLayersCount >= 8 ? 'manipulacao_detectada' : 'suspeita_evasao';
+      }
+      forensicIntegrity.summary = `${forensicIntegrity.summary} Escudo PDF expurgou ${safeHiddenPdfLayersCount} fragmento(s) oculto(s) (<2.8pt/off-page).`;
+    }
 
     const paragraphs: ParagraphAnalysisItem[] = [];
     const customRefAnalysesForScore: ReturnType<typeof analyzeParagraphDeterministically>[] = [];
@@ -2497,6 +2671,7 @@ export class AntiplagiarismService {
         shingle3Percent: enableParaphraseDetection ? det.shingle3Percent : 0,
         skipGramPercent: enableParaphraseDetection ? (det.skipGramPercent || 0) : 0,
         crossLingualPercent: enableParaphraseDetection ? (det.crossLingualPercent || 0) : 0,
+        synonymParaphrasePercent: enableParaphraseDetection ? (det.synonymParaphrasePercent || 0) : 0,
         selfDuplicationMatch: selfDup,
         citationType: det.citationType,
         isLegitimateCitation: det.isLegitimateCitation,
@@ -2600,10 +2775,12 @@ export class AntiplagiarismService {
       totalParagraphs: paragraphs.length,
       pdfPagesCount,
       removedHeadersFootersCount,
+      pdfHiddenLayersCount: safeHiddenPdfLayersCount > 0 ? safeHiddenPdfLayersCount : undefined,
       overallSimilarityScore,
       weightedSimilarityScore: overallSimilarityScore,
       originalityScore,
       averageLexicalOverlapScore: null,
+      averageSynonymParaphraseScore: null,
       riskLevel,
       advisorAttentionCount,
       abntIssuesCount,

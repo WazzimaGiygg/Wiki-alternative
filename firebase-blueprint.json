@@ -414,6 +414,8 @@
         "rankedSources": { "type": "array" },
         "pdfPagesCount": { "type": "number" },
         "removedHeadersFootersCount": { "type": "number" },
+        "pdfHiddenLayersCount": { "type": "number" },
+        "averageSynonymParaphraseScore": { "type": "number" },
         "isFreeGuestMode": { "type": "boolean" },
         "executiveSummary": { "type": "string" },
         "generalRecommendations": { "type": "array" },

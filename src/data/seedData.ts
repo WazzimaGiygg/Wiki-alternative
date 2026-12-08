@@ -35,6 +35,38 @@ export const INITIAL_PAGES: WikiPage[] = [];
 export const INITIAL_ARTICLES: WikiArticle[] = [];
 export const INITIAL_SYSTEM_UPDATES: SystemUpdateEntry[] = [
   {
+    id: 'upd-wz5-07-wikiworldweb',
+    version: 'WZ5.07',
+    title: 'Update WZ5.07 do WikiWorldWeb',
+    date: '2026-12-10',
+    category: 'feature',
+    author: 'Conselho de Burocratas & Engenharia WikiWorldWeb',
+    authorRole: 'Ciclo WZ5.07 do WikiZero (WazzimaGiygg Acadêmico)',
+    summary:
+      'Ciclo de atualizações WZ5.07 do WikiZero: importação científica em tempo real (SciELO, OpenAlex, Crossref, Europe PMC e DOAJ) espelhando a Biblioteca Científica WazzimaGiygg Acadêmico, importação de wikis externas com exclusão estrita da Wikipédia, adaptação automática via Gemini AI Studio, padronização integral em Wiki Markdown e referências em todos os formatos.',
+    highlights: [
+      'WZ5.07.1KW.00: Importação em tempo real de artigos mais acessados e citados em repositórios científicos (SciELO, OpenAlex, Crossref, Europe PMC e DOAJ) no padrão visual da Biblioteca Científica WazzimaGiygg Acadêmico.',
+      'WZ5.07.LY.00: Padronização automática e obrigatória de todos os artigos importados e adaptados para a gramática Wiki Markdown / Wikitext nativa do WikiWorldWeb (= Seções =, Infoboxes, Reflist e Categorias).',
+      'WZ5.07.PA.00: Importador de artigos de wikis externas independentes (ArchWiki, DokuWiki, Fandom, wikis universitárias) com bloqueio estrito anti-Wikipédia e anti-Wikimedia na interface e no servidor.',
+      'WZ5.07.22H.00: Adaptação editorial inteligente usando Gemini dentro do Google AI Studio (@google/genai), espelhando aos olhos do burocrata o fluxo completo da Biblioteca Científica WazzimaGiygg Acadêmico.',
+      'WZ5.07.MH.00: Geração padronizada de referências bibliográficas em 10 formatos (ABNT NBR 6023, APA 7ª ed., Vancouver, IEEE, MLA 9ª ed., Chicago, Harvard, BibTeX, RIS e Wiki Markup) com download direto .bib/.ris.',
+      'WZ5.07.B4.00 & WZ5.07.TH.00: Consolidação do ciclo WZ5.07 do WikiZero sob o rótulo final "Update WZ5.07 do WikiWorldWeb" e aprimoramentos forenses do Antiplágio TCC (camadas ocultas PDF, colusão em lote N×N, extração por URL/DOI e análise de sinônimos).'
+    ],
+    badge: 'Update WZ5.07',
+    affectedComponents: [
+      'Wz507ArticleImporterView',
+      'wz507ImporterService',
+      'wikiMarkdownStandardizer',
+      'citationFormatter',
+      'UnifiedAdminDashboard',
+      'AcademicCatalogView',
+      'AntiplagiarismTccView',
+      'server.ts'
+    ],
+    commitHash: 'wz507rel',
+    isLatest: true,
+  },
+  {
     id: 'upd-4-1-1-d6-6',
     version: '4.1.1.D6.6',
     title: 'Verificação se Computador está Online, em Tempo Real',
@@ -54,7 +86,7 @@ export const INITIAL_SYSTEM_UPDATES: SystemUpdateEntry[] = [
     badge: 'Conectividade',
     affectedComponents: ['networkStatusService', 'useNetworkStatus', 'Header', 'server.ts', 'ExtensionManager', 'OfflineIndicator'],
     commitHash: 'd660e18',
-    isLatest: true,
+    isLatest: false,
   },
   {
     id: 'upd-4-1-0',

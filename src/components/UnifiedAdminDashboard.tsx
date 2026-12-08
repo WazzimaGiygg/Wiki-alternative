@@ -20,8 +20,9 @@ import {
   Lock,
   Puzzle,
   Braces,
+  BookOpen,
 } from 'lucide-react';
-import { UserProfile } from '../types';
+import { UserProfile, WikiArticle, WikiPage } from '../types';
 import { StorageService } from '../services/storageService';
 import { ExtensionManager } from '../core/ExtensionManager';
 import { TemplateService } from '../services/templateService';
@@ -31,11 +32,20 @@ import { AdminDataRemovalRequestsView } from './AdminDataRemovalRequestsView';
 import { UnblockRequestsView } from './UnblockRequestsView';
 import { AdminExtensionsManagementView } from './AdminExtensionsManagementView';
 import { AdminTemplatesView } from './AdminTemplatesView';
+import { Wz507ArticleImporterView } from './Wz507ArticleImporterView';
 
-export type AdminDashboardTab = 'users' | 'council' | 'data-removal' | 'unblock-requests' | 'extensions' | 'templates';
+export type AdminDashboardTab =
+  | 'users'
+  | 'council'
+  | 'data-removal'
+  | 'unblock-requests'
+  | 'extensions'
+  | 'templates'
+  | 'wz507-importer';
 
 export interface UnifiedAdminDashboardProps {
   currentUser: UserProfile | null;
+  pages?: WikiPage[];
   initialTab?: AdminDashboardTab;
   onNavigateToUser: (identifier: string) => void;
   onNavigateToCheckUser?: (username: string) => void;
@@ -44,11 +54,20 @@ export interface UnifiedAdminDashboardProps {
   onNavigateToContactAdmin?: () => void;
   onNavigateToUCoC?: () => void;
   onNavigateToFirebaseAdmin?: () => void;
+  onNavigateToAcademic?: () => void;
+  onLoginClick?: () => void;
+  onPublishArticle?: (
+    articleData: Partial<WikiArticle> & { titulo: string; pageUid: string; descricao: string },
+    editSummary: string
+  ) => Promise<void>;
+  onOpenInEditor?: (draft: Partial<WikiArticle> & { titulo: string; pageUid: string; descricao: string }) => void;
+  onSelectArticle?: (articleId: string) => void;
   onBack?: () => void;
 }
 
 export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
   currentUser,
+  pages,
   initialTab = 'users',
   onNavigateToUser,
   onNavigateToCheckUser,
@@ -57,6 +76,11 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
   onNavigateToContactAdmin,
   onNavigateToUCoC,
   onNavigateToFirebaseAdmin,
+  onNavigateToAcademic,
+  onLoginClick,
+  onPublishArticle,
+  onOpenInEditor,
+  onSelectArticle,
   onBack,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminDashboardTab>(initialTab);
@@ -255,7 +279,7 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
           </div>
 
           {/* Primary Tab Navigation Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-2 pt-4">
             {/* Tab 1: Users Management */}
             <button
               type="button"
@@ -459,6 +483,38 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
                 {stats.templatesCount}
               </span>
             </button>
+
+            {/* Tab 7: WZ5.07 Scientific & External Wiki Importer */}
+            <button
+              type="button"
+              onClick={() => handleTabChange('wz507-importer')}
+              className={`p-3 rounded-xl border text-left transition flex items-center justify-between group ${
+                activeTab === 'wz507-importer'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-500 dark:border-emerald-600 ring-2 ring-emerald-500/20 text-emerald-950 dark:text-emerald-100 shadow-xs'
+                  : 'bg-slate-50/70 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/50'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`p-2 rounded-lg shrink-0 ${
+                    activeTab === 'wz507-importer'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 group-hover:text-emerald-600'
+                  }`}
+                >
+                  <BookOpen className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold truncate">7. Importador WZ5.07</div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                    SciELO, Gemini & Wikis
+                  </div>
+                </div>
+              </div>
+              <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0">
+                WZ5.07
+              </span>
+            </button>
           </div>
         </div>
       </header>
@@ -534,6 +590,22 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
               currentUser={currentUser}
               onNavigateToUser={onNavigateToUser}
               onBack={onBack}
+            />
+          </div>
+        )}
+
+        {activeTab === 'wz507-importer' && (
+          <div className="animate-in fade-in duration-200">
+            <Wz507ArticleImporterView
+              currentUser={currentUser}
+              pages={pages}
+              embeddedInAdmin
+              onNavigateBack={onBack}
+              onNavigateToAcademic={onNavigateToAcademic}
+              onLoginClick={onLoginClick}
+              onPublishArticle={onPublishArticle}
+              onOpenInEditor={onOpenInEditor}
+              onSelectArticle={onSelectArticle}
             />
           </div>
         )}

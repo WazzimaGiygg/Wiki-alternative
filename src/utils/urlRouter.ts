@@ -171,6 +171,8 @@ export function getFriendlyUidLabel(uid: string | null | undefined): string {
       BotAgent: 'Agente de BOTS',
       AntiPlagio: 'Antiplágio & TCC (ABNT)',
       TCC: 'Análise de TCC (ABNT)',
+      Wz507Importer: 'Importador Científico & Wikis (WZ5.07)',
+      BibliotecaCientifica: 'Biblioteca Científica WZ5.07',
     };
     return map[specialPart] || `Especial: ${specialPart}`;
   }
@@ -372,6 +374,9 @@ export function getCanonicalUid(
 
     case 'antiplagio':
       return 'Special:AntiPlagio';
+
+    case 'wz507-importer':
+      return 'Special:Wz507Importer';
 
     case 'create-page':
       return 'Special:CreatePage';
@@ -858,6 +863,14 @@ export function resolveNavigationUid(
     'anti-plagio': { view: 'antiplagio' },
     'tcc': { view: 'antiplagio' },
     'plagio': { view: 'antiplagio' },
+
+    // Importador Científico & Wikis Externas WZ5.07
+    'special:wz507': { view: 'wz507-importer' },
+    'special:wz507importer': { view: 'wz507-importer' },
+    'special:bibliotecacientifica': { view: 'wz507-importer' },
+    'wz507': { view: 'wz507-importer' },
+    'importador-wz507': { view: 'wz507-importer' },
+    'biblioteca-cientifica': { view: 'wz507-importer' },
 
     // Wiki dos Livros & Periódicos / Acervo Bibliográfico
     'special:library': { view: 'library' },

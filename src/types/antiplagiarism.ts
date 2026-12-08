@@ -24,6 +24,7 @@ export type SourceKind =
   | 'semantic_scholar'
   | 'scielo_pt'
   | 'pubmed'
+  | 'europe_pmc'
   | 'custom_reference'
   | 'web'
   | 'self_duplication';
@@ -49,6 +50,7 @@ export interface SourceStatusReport {
     | 'semantic_scholar'
     | 'scielo_pt'
     | 'pubmed'
+    | 'europe_pmc'
     | 'custom_reference'
     | 'google_grounding';
   displayName: string;
@@ -80,6 +82,7 @@ export interface SentenceAnalysisItem {
   lexicalOverlapPercent: number;
   skipGramPercent?: number;
   crossLingualPercent?: number;
+  synonymParaphrasePercent?: number;
   status: 'clean' | 'moderate' | 'high' | 'abnt_exempt';
   matchedSourceKey?: string;
   matchedSourceTitle?: string;
@@ -178,8 +181,30 @@ export interface ForensicIntegrityReport {
   homoglyphCount: number;
   bidiOverrideCount: number;
   anomalousCitationCount: number;
+  pdfHiddenLayersCount?: number;
   affectedParagraphs: ForensicAffectedParagraph[];
   summary: string;
+}
+
+export interface CohortPairMatch {
+  docAId: string;
+  docATitle: string;
+  docBId: string;
+  docBTitle: string;
+  k5ContainmentPercent: number;
+  skipGramPercent: number;
+  synonymParaphrasePercent: number;
+  lexicalOverlapPercent: number;
+  overallPairScore: number;
+  sharedExcerpts: string[];
+}
+
+export interface CohortComparisonResult {
+  documents: Array<{ id: string; title: string; wordCount: number; paragraphCount: number }>;
+  pairs: CohortPairMatch[];
+  maxPairScore: number;
+  flaggedPairsCount: number;
+  analyzedAt: string;
 }
 
 export interface ParagraphAnalysisItem {
@@ -209,6 +234,7 @@ export interface ParagraphAnalysisItem {
   shingle3Percent?: number | null;
   skipGramPercent?: number | null;
   crossLingualPercent?: number | null;
+  synonymParaphrasePercent?: number | null;
   selfDuplicationMatch?: {
     otherParagraphNumber: number;
     similarityPercent: number;
@@ -246,10 +272,12 @@ export interface AntiplagiarismReport {
   totalParagraphs: number;
   pdfPagesCount?: number;
   removedHeadersFootersCount?: number;
+  pdfHiddenLayersCount?: number;
   overallSimilarityScore?: number | null; // ponderado pelos containments reais
   weightedSimilarityScore?: number | null;
   originalityScore?: number | null;
   averageLexicalOverlapScore?: number | null;
+  averageSynonymParaphraseScore?: number | null;
   riskLevel: PlagiarismRiskLevel;
   advisorAttentionCount: number;
   abntIssuesCount: number;

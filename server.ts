@@ -42,11 +42,15 @@ import {
   fetchSemanticScholarSources,
   fetchScieloPtSources,
   fetchPubmedSources,
+  fetchEuropePmcSources,
+  isSafePublicHttpUrl,
   SourceQueryResult,
   SourceStatusReport,
   PreparedSourceDocument,
   ParagraphSimilarityAnalysis,
 } from './src/services/similarityEngine';
+import { generateAllReferenceFormats, ReferenceSourceInput } from './src/utils/citationFormatter';
+import { standardizeToWikiMarkdown, isBlockedWikipediaUrl } from './src/utils/wikiMarkdownStandardizer';
 
 dotenv.config();
 
@@ -1953,6 +1957,218 @@ Retorne APENAS o JSON puro, sem crases de markdown e sem texto antes ou depois.`
   }
 });
 
+// Helper anti-SSRF + extrator seguro de páginas Web e DOIs para comparação direta
+function isPrivateResolvedIp(ip: string): boolean {
+  const clean = ip.toLowerCase().trim();
+  if (!clean) return true;
+  if (clean === '::1' || clean === '0.0.0.0' || clean.startsWith('fe80') || clean.startsWith('fc') || clean.startsWith('fd')) {
+    return true;
+  }
+  const v4 = clean.replace(/^::ffff:/, '');
+  const m = v4.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const o1 = Number(m[1]);
+  const o2 = Number(m[2]);
+  if (o1 === 127 || o1 === 10 || o1 === 0) return true;
+  if (o1 === 169 && o2 === 254) return true;
+  if (o1 === 172 && o2 >= 16 && o2 <= 31) return true;
+  if (o1 === 192 && o2 === 168) return true;
+  if (o1 === 100 && o2 >= 64 && o2 <= 127) return true;
+  return false;
+}
+
+function decodeHtmlEntitiesBasic(str: string): string {
+  return str
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code >= 32 && code <= 1114111 ? String.fromCharCode(code) : ' ';
+    });
+}
+
+async function resolvePublicDoiOrUrlText(
+  rawInput: string
+): Promise<{ title: string; url: string; text: string; wordCount: number }> {
+  const input = rawInput.trim();
+  const doiMatch = input.match(/^(?:doi:\s*|https?:\/\/(?:dx\.)?doi\.org\/)?(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)$/i);
+  if (doiMatch) {
+    const cleanDoi = doiMatch[1];
+    const doiUrl = `https://doi.org/${cleanDoi}`;
+    const [crossrefRes, openAlexRes] = await Promise.all([
+      fetch(`https://api.crossref.org/works/${encodeURIComponent(cleanDoi)}`, {
+        signal: AbortSignal.timeout(7000),
+        headers: { 'User-Agent': 'WikiWorldWeb-AntiplagiarismEngine/5.0 (mailto:support@wikiworldweb.org)' },
+      }).catch(() => null),
+      fetch(`https://api.openalex.org/works/${encodeURIComponent(doiUrl)}`, {
+        signal: AbortSignal.timeout(7000),
+        headers: { 'User-Agent': 'WikiWorldWeb-AntiplagiarismEngine/5.0 (mailto:support@wikiworldweb.org)' },
+      }).catch(() => null),
+    ]);
+
+    let title = `DOI ${cleanDoi}`;
+    const textParts: string[] = [];
+
+    if (crossrefRes && crossrefRes.ok) {
+      const crJson: any = await crossrefRes.json().catch(() => null);
+      const msg = crJson?.message;
+      if (msg?.title?.[0]) title = String(msg.title[0]).replace(/<[^>]+>/g, ' ').trim();
+      if (msg?.abstract) {
+        textParts.push(String(msg.abstract).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+      }
+    }
+
+    if (openAlexRes && openAlexRes.ok) {
+      const oaJson: any = await openAlexRes.json().catch(() => null);
+      if (oaJson?.title && title.startsWith('DOI ')) title = String(oaJson.title);
+      if (oaJson?.abstract_inverted_index && typeof oaJson.abstract_inverted_index === 'object') {
+        const pairs: Array<[number, string]> = [];
+        for (const [word, idxs] of Object.entries(oaJson.abstract_inverted_index)) {
+          if (Array.isArray(idxs)) {
+            for (const pos of idxs) {
+              if (typeof pos === 'number') pairs.push([pos, word]);
+            }
+          }
+        }
+        pairs.sort((a, b) => a[0] - b[0]);
+        const oaAbstract = pairs.map((p) => p[1]).join(' ').trim();
+        if (oaAbstract && textParts.length === 0) textParts.push(oaAbstract);
+      }
+    }
+
+    const combinedText = [title, ...textParts].filter(Boolean).join('\n\n').trim();
+    const wordCount = combinedText.split(/\s+/).filter(Boolean).length;
+    if (wordCount < 5) {
+      throw new Error('Não foi possível extrair resumo ou conteúdo textual suficiente para este DOI.');
+    }
+    return { title: title.slice(0, 180), url: doiUrl, text: combinedText.slice(0, 150000), wordCount };
+  }
+
+  let currentUrl = input;
+  if (!/^https?:\/\//i.test(currentUrl)) {
+    currentUrl = `https://${currentUrl}`;
+  }
+
+  for (let hop = 0; hop <= 2; hop++) {
+    if (!isSafePublicHttpUrl(currentUrl)) {
+      throw new Error('URL bloqueada pela política anti-SSRF (apenas endereços públicos HTTP/HTTPS são permitidos).');
+    }
+    const parsed = new URL(currentUrl);
+    const resolved = await dns.promises.lookup(parsed.hostname, { all: true });
+    if (!resolved || resolved.length === 0 || resolved.some((r) => isPrivateResolvedIp(r.address))) {
+      throw new Error('Endereço de destino resolveu para rede privada/interna bloqueada por segurança.');
+    }
+
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8500),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; WikiWorldWeb-AntiplagiarismEngine/5.0)',
+        Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+      },
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new Error(`Redirecionamento HTTP ${res.status} sem destino.`);
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+
+    if (!res.ok) {
+      throw new Error(`Falha ao acessar URL (HTTP ${res.status}).`);
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (
+      contentType &&
+      !contentType.includes('text/') &&
+      !contentType.includes('html') &&
+      !contentType.includes('xml') &&
+      !contentType.includes('json')
+    ) {
+      throw new Error(`Tipo de conteúdo não suportado para extração direta (${contentType}).`);
+    }
+
+    const rawBody = (await res.text()).slice(0, 1500000);
+    const rawTitle =
+      rawBody.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ||
+      rawBody.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ||
+      parsed.hostname;
+    const cleanTitle = decodeHtmlEntitiesBasic(rawTitle.replace(/<[^>]+>/g, ' '))
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 180);
+
+    const strippedHtml = rawBody
+      .replace(/<(script|style|noscript|svg|nav|footer|header|aside|iframe)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<\/(p|h1|h2|h3|h4|li|blockquote|article|section|div|tr)>/gi, '\n\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ');
+
+    const plainText = decodeHtmlEntitiesBasic(strippedHtml)
+      .split(/\n{2,}/)
+      .map((line) => line.replace(/\s+/g, ' ').trim())
+      .filter((line) => line.length >= 25)
+      .join('\n\n')
+      .slice(0, 150000);
+
+    const wordCount = plainText.split(/\s+/).filter(Boolean).length;
+    if (wordCount < 15) {
+      throw new Error('A página consultada não possui texto acadêmico/editorial suficiente para comparação.');
+    }
+
+    return {
+      title: cleanTitle || parsed.hostname,
+      url: currentUrl,
+      text: plainText,
+      wordCount,
+    };
+  }
+
+  throw new Error('Limite de redirecionamentos excedido ao consultar URL.');
+}
+
+app.post('/api/antiplagiarism/fetch-url', async (req: Request, res: Response) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const authUser = token ? await verifyFirebaseIdToken(token) : null;
+    const forwardedIpHeader = req.headers['x-forwarded-for'];
+    const rawForwardedIp = Array.isArray(forwardedIpHeader)
+      ? forwardedIpHeader[0]
+      : typeof forwardedIpHeader === 'string'
+      ? forwardedIpHeader.split(',')[0]
+      : '';
+    const clientIp = (rawForwardedIp || req.ip || 'unknown').trim().slice(0, 64);
+
+    const rateKey = authUser?.uid ? `url-uid:${authUser.uid}` : `url-ip:${clientIp}`;
+    const rateCheck = checkAntiplagiarismRateLimit(rateKey, 20, 10 * 60 * 1000);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        error: `Limite de extrações atingido. Aguarde ${rateCheck.retryAfter}s.`,
+      });
+    }
+
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl || rawUrl.length < 4 || rawUrl.length > 500) {
+      return res.status(400).json({ error: 'Informe uma URL pública (HTTP/HTTPS) ou identificador DOI válido.' });
+    }
+
+    const extracted = await resolvePublicDoiOrUrlText(rawUrl);
+    return res.json(extracted);
+  } catch (err: any) {
+    const msg = err?.message || 'Erro ao extrair texto da URL informada.';
+    const status = msg.includes('SSRF') || msg.includes('bloqueada') || msg.includes('bloqueado') ? 403 : 400;
+    return res.status(status).json({ error: msg });
+  }
+});
+
 // =============================================================
 // 5. Rota Antiplágio & Análise de TCC (4.1.1.8P.5 & 4.1.1.RW.5)
 // Protegida por Token de ID Firebase, Limite de Taxa e Restrições de Tamanho
@@ -1998,9 +2214,11 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       referenceText = '',
       referenceTitle = 'Documento-Base de Comparação',
       referenceDocuments = [],
+      referenceUrls = [],
       paragraphPages = [],
       pdfPagesCount,
       removedHeadersFootersCount,
+      pdfHiddenLayersCount,
       options = {},
     } = req.body;
 
@@ -2252,7 +2470,30 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       }
     }
 
-    // Executa consultas concorrentes às 10 bases reais (incl. DOAJ, Semantic Scholar, SciELO PT e PubMed)
+    async function runThrottledPubmedQueries(): Promise<{
+      sources: SourceQueryResult[];
+      error?: string;
+      latencyMs: number;
+    }> {
+      const start = Date.now();
+      const topQueries = activeQueries.slice(0, 2);
+      const collected: SourceQueryResult[] = [];
+      const errors: string[] = [];
+      for (let i = 0; i < topQueries.length; i++) {
+        if (i > 0) await new Promise((resolve) => setTimeout(resolve, 420));
+        const resItem = await fetchPubmedSources(topQueries[i], 3, 9500);
+        collected.push(...resItem.sources);
+        if (resItem.error) errors.push(resItem.error);
+      }
+      const combined = deduplicateSources(collected);
+      return {
+        sources: combined,
+        error: combined.length === 0 && errors.length > 0 ? errors[0] : undefined,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    // Executa consultas concorrentes às 11 bases abertas + Google Search Grounding (12 fontes)
     const [
       wikiPtRes,
       wikiEnRes,
@@ -2264,6 +2505,7 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       semanticRes,
       scieloPtRes,
       pubmedRes,
+      europePmcRes,
     ] = await Promise.all([
       runMultiQuery((q) => fetchWikipediaPtSources(q, 3)),
       runMultiQuery((q) => fetchWikipediaEnSources(q, 3)),
@@ -2274,7 +2516,8 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       runMultiQuery((q) => fetchDoajSources(q, 3)),
       runMultiQuery((q) => fetchSemanticScholarSources(q, 3)),
       runMultiQuery((q) => fetchScieloPtSources(q, 3)),
-      runMultiQuery((q) => fetchPubmedSources(q, 3)),
+      runThrottledPubmedQueries(),
+      runMultiQuery((q) => fetchEuropePmcSources(q, 3)),
     ]);
 
     sourceStatusList.push({
@@ -2377,9 +2620,34 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
     });
     allSourceDocuments.push(...pubmedRes.sources);
 
-    const combinedCustomRefs: Array<{ title: string; text: string }> = [
+    sourceStatusList.push({
+      source: 'europe_pmc',
+      displayName: 'Europe PMC (EMBL-EBI Open Science & PMC)',
+      status: europePmcRes.error ? 'failed' : europePmcRes.sources.length > 0 ? 'success' : 'no_matches',
+      itemsCount: europePmcRes.sources.length,
+      error: europePmcRes.error,
+      latencyMs: europePmcRes.latencyMs,
+    });
+    allSourceDocuments.push(...europePmcRes.sources);
+
+    const safeRefUrls: string[] = Array.isArray(referenceUrls)
+      ? referenceUrls.filter((u: unknown): u is string => typeof u === 'string' && u.trim().length >= 4).slice(0, 3)
+      : [];
+
+    const fetchedUrlDocs: Array<{ title: string; text: string; url?: string }> = [];
+    if (safeRefUrls.length > 0) {
+      const settledUrls = await Promise.allSettled(safeRefUrls.map((u) => resolvePublicDoiOrUrlText(u)));
+      for (const s of settledUrls) {
+        if (s.status === 'fulfilled' && s.value.text) {
+          fetchedUrlDocs.push({ title: s.value.title, text: s.value.text, url: s.value.url });
+        }
+      }
+    }
+
+    const combinedCustomRefs: Array<{ title: string; text: string; url?: string }> = [
       ...(safeReferenceText ? [{ title: safeReferenceTitle, text: safeReferenceText }] : []),
       ...safeReferenceDocs,
+      ...fetchedUrlDocs,
     ];
 
     if (combinedCustomRefs.length > 0) {
@@ -2503,8 +2771,24 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
       })
     );
 
-    // 4.1 Auditoria Forense Anti-Evasão (homóglifos, zero-width, bidi, citações anômalas)
+    // 4.1 Auditoria Forense Anti-Evasão (homóglifos, zero-width, bidi, citações anômalas + camadas ocultas PDF)
     const forensicIntegrity = analyzeForensicIntegrity(text, taggedParagraphs);
+    const safeHiddenPdfLayersCount =
+      typeof pdfHiddenLayersCount === 'number' && pdfHiddenLayersCount > 0
+        ? Math.round(pdfHiddenLayersCount)
+        : 0;
+    if (safeHiddenPdfLayersCount > 0) {
+      forensicIntegrity.pdfHiddenLayersCount = safeHiddenPdfLayersCount;
+      forensicIntegrity.integrityScore = Math.max(
+        0,
+        forensicIntegrity.integrityScore - Math.min(40, safeHiddenPdfLayersCount * 2)
+      );
+      if (forensicIntegrity.status === 'limpo') {
+        forensicIntegrity.status =
+          safeHiddenPdfLayersCount >= 8 ? 'manipulacao_detectada' : 'suspeita_evasao';
+      }
+      forensicIntegrity.summary = `${forensicIntegrity.summary} Além disso, o escudo PDF expurgou ${safeHiddenPdfLayersCount} fragmento(s) oculto(s) (microfonte <2.8pt ou texto fora da página).`;
+    }
 
     // 4.2 Estilometria determinística & Consistência NBR 10520:2023 (calculada antes para priorizar Passagem 2)
     const stylometryAudit = checkStylometryAndConsistency
@@ -2531,6 +2815,7 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
           shingle3Percent: 0,
           skipGramPercent: 0,
           crossLingualPercent: 0,
+          synonymParaphrasePercent: 0,
           isLegitimateCitation: false,
           isExcludedSection: true,
           excludedSectionReason: p.excludedSectionReason,
@@ -2554,6 +2839,7 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
           d.containmentPercent === 0 &&
           d.lexicalOverlapPercent < 40 &&
           (d.skipGramPercent || 0) < 35 &&
+          (d.synonymParaphrasePercent || 0) < 40 &&
           d.wordCount >= 20
       )
       .sort((a, b) => {
@@ -2675,14 +2961,17 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
     const originalityScore = Math.max(0, 100 - overallSimilarityScore);
 
     let lexicalWeightSum = 0;
+    let synonymWeightSum = 0;
     let lexicalWordsSum = 0;
     for (const d of deterministicAnalyses) {
       if (!d.isLegitimateCitation && !d.isExcludedSection) {
         lexicalWeightSum += (d.lexicalOverlapPercent || 0) * d.wordCount;
+        synonymWeightSum += (d.synonymParaphrasePercent || 0) * d.wordCount;
         lexicalWordsSum += d.wordCount;
       }
     }
     const averageLexicalOverlapScore = lexicalWordsSum > 0 ? Math.round(lexicalWeightSum / lexicalWordsSum) : 0;
+    const averageSynonymParaphraseScore = lexicalWordsSum > 0 ? Math.round(synonymWeightSum / lexicalWordsSum) : 0;
 
     // 7. Parecer pedagógico e correções ABNT com Gemini 4 Hydrogen (ignora chamada extra se cota acabou no grounding)
     const explanationsMap = new Map<string, any>();
@@ -2701,6 +2990,7 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
             shingle3Percent: enableParaphraseDetection ? d.shingle3Percent : 0,
             skipGramPercent: enableParaphraseDetection ? d.skipGramPercent || 0 : 0,
             crossLingualPercent: enableParaphraseDetection ? d.crossLingualPercent || 0 : 0,
+            synonymParaphrasePercent: enableParaphraseDetection ? d.synonymParaphrasePercent || 0 : 0,
             selfDuplicationMatch: selfMatch || null,
             citationType: d.citationType,
             isLegitimateCitation: d.isLegitimateCitation,
@@ -2715,6 +3005,7 @@ app.post('/api/antiplagiarism/analyze', async (req: Request, res: Response) => {
               lexicalOverlapPercent: s.lexicalOverlapPercent,
               skipGramPercent: s.skipGramPercent,
               crossLingualPercent: s.crossLingualPercent,
+              synonymParaphrasePercent: s.synonymParaphrasePercent,
             })),
           };
         });
@@ -2806,6 +3097,7 @@ Retorne APENAS um JSON no seguinte formato:
       const effectiveShingle3 = enableParaphraseDetection ? d.shingle3Percent : 0;
       const effectiveSkipGram = enableParaphraseDetection ? d.skipGramPercent || 0 : 0;
       const effectiveCrossLingual = enableParaphraseDetection ? d.crossLingualPercent || 0 : 0;
+      const effectiveSynonym = enableParaphraseDetection ? d.synonymParaphrasePercent || 0 : 0;
 
       let status = exp?.status;
       let issueType = exp?.issueType;
@@ -2869,18 +3161,23 @@ Retorne APENAS um JSON no seguinte formato:
         } else if (
           enableParaphraseDetection &&
           !hasAnyCitation &&
-          (effectiveLexical >= 48 || effectiveShingle3 >= 25 || effectiveSkipGram >= 42 || effectiveCrossLingual >= 55)
+          (effectiveLexical >= 48 ||
+            effectiveShingle3 >= 25 ||
+            effectiveSkipGram >= 42 ||
+            effectiveSynonym >= 45 ||
+            effectiveCrossLingual >= 55)
         ) {
           if (!status || status === 'regular') status = 'atencao_orientador';
           issueType = 'possivel_parafrase_nao_atribuida';
           const signals: string[] = [];
+          if (effectiveSynonym >= 45) signals.push(`sinonímia canônica ${effectiveSynonym}%`);
           if (effectiveLexical >= 48) signals.push(`radicais ${effectiveLexical}%`);
           if (effectiveShingle3 >= 25) signals.push(`k=3 ${effectiveShingle3}%`);
           if (effectiveSkipGram >= 42) signals.push(`skip-gram ${effectiveSkipGram}%`);
           if (effectiveCrossLingual >= 55) signals.push(`tradução EN↔PT ${effectiveCrossLingual}%`);
           description =
             description ||
-            `Indício de paráfrase/tradução em mosaico sem atribuição de fonte (${signals.join(', ')}).`;
+            `Indício de paráfrase/tradução em mosaico ou troca de sinônimos sem atribuição de fonte (${signals.join(', ')}).`;
           advisorNote =
             advisorNote ||
             'Avaliar se o trecho reescreve ou traduz ideias de fonte consultada sem citar o autor (ABNT NBR 10520 item 5.2).';
@@ -2927,6 +3224,7 @@ Retorne APENAS um JSON no seguinte formato:
         shingle3Percent: effectiveShingle3,
         skipGramPercent: effectiveSkipGram,
         crossLingualPercent: effectiveCrossLingual,
+        synonymParaphrasePercent: effectiveSynonym,
         selfDuplicationMatch: selfDup,
         citationType: d.citationType,
         isLegitimateCitation: d.isLegitimateCitation,
@@ -3037,21 +3335,23 @@ Retorne APENAS um JSON no seguinte formato:
         typeof removedHeadersFootersCount === 'number' && removedHeadersFootersCount >= 0
           ? removedHeadersFootersCount
           : undefined,
+      pdfHiddenLayersCount: safeHiddenPdfLayersCount > 0 ? safeHiddenPdfLayersCount : undefined,
       overallSimilarityScore,
       weightedSimilarityScore: overallSimilarityScore,
       originalityScore,
       averageLexicalOverlapScore,
+      averageSynonymParaphraseScore,
       riskLevel,
       advisorAttentionCount,
       abntIssuesCount,
       paragraphs: finalParagraphs,
       rankedSources,
-      executiveSummary: `Auditoria avançada gratuita e determinística concluída (${finalParagraphs.length} parágrafos${typeof pdfPagesCount === 'number' ? `, ${pdfPagesCount} páginas PDF` : ''}, ${totalWords} palavras). Contenção literal global ponderada (k=5): ${overallSimilarityScore}%, originalidade autoral de ${originalityScore}%${enableParaphraseDetection ? ` e sobreposição média por radicais de ${averageLexicalOverlapScore}%` : ''}. Integridade forense Unicode: ${forensicIntegrity.integrityScore}/100. Identificados ${criticalCount} trecho(s) crítico(s), ${advisorAttentionCount} apontamento(s) para o orientador e ${abntIssuesCount} inconformidade(s) ABNT.${selfDuplicationResult.pairs.length > 0 ? ` Detectado(s) ${selfDuplicationResult.pairs.length} par(es) com repetição interna.` : ''}${referenceComparisonSummary ? ` Comparação direta com "${referenceComparisonSummary.referenceTitle}": ${referenceComparisonSummary.matchedParagraphsCount} parágrafo(s) coincidente(s) (máx. ${referenceComparisonSummary.maxContainmentPercent}%).` : ''} Fontes consultadas em passagem dupla: Wikipédia PT/EN, SciELO/OpenAlex PT, PubMed, Acervo Wiki Firestore, Crossref, OpenAlex, Semantic Scholar, arXiv, DOAJ e Google Search Grounding.`,
+      executiveSummary: `Auditoria avançada gratuita e determinística concluída (${finalParagraphs.length} parágrafos${typeof pdfPagesCount === 'number' ? `, ${pdfPagesCount} páginas PDF` : ''}, ${totalWords} palavras). Contenção literal global ponderada (k=5): ${overallSimilarityScore}%, originalidade autoral de ${originalityScore}%${enableParaphraseDetection ? `, sobreposição por radicais de ${averageLexicalOverlapScore}% e sinonímia canônica de ${averageSynonymParaphraseScore}%` : ''}. Integridade forense Unicode: ${forensicIntegrity.integrityScore}/100. Identificados ${criticalCount} trecho(s) crítico(s), ${advisorAttentionCount} apontamento(s) para o orientador e ${abntIssuesCount} inconformidade(s) ABNT.${selfDuplicationResult.pairs.length > 0 ? ` Detectado(s) ${selfDuplicationResult.pairs.length} par(es) com repetição interna.` : ''}${referenceComparisonSummary ? ` Comparação direta com "${referenceComparisonSummary.referenceTitle}": ${referenceComparisonSummary.matchedParagraphsCount} parágrafo(s) coincidente(s) (máx. ${referenceComparisonSummary.maxContainmentPercent}%).` : ''} Fontes consultadas em passagem dupla: Wikipédia PT/EN, SciELO/OpenAlex PT, PubMed, Europe PMC, Acervo Wiki Firestore, Crossref, OpenAlex, Semantic Scholar, arXiv, DOAJ e Google Search Grounding.`,
       generalRecommendations: dynamicRecommendations,
       usedEngine: 'deterministic_shingles_sources' as const,
       engineLabel: geminiDeepSemantic
-        ? 'Auditoria Forense Plagius-Style (Passagem Dupla + Skip-Gram/EN↔PT) + 11 Fontes + Gemini 4'
-        : 'Auditoria Forense Plagius-Style (Passagem Dupla + Skip-Gram/EN↔PT) + 11 Fontes',
+        ? 'Auditoria Forense Plagius-Style (Passagem Dupla + Sinonímia Anti-QuillBot + Skip-Gram/EN↔PT) + 12 Fontes + Gemini 4'
+        : 'Auditoria Forense Plagius-Style (Passagem Dupla + Sinonímia Anti-QuillBot + Skip-Gram/EN↔PT) + 12 Fontes',
       isFallback: false,
       webGroundingSourcesCount: groundingSourcesUnified.length,
       groundingWebSources: groundingSourcesUnified,
@@ -3081,6 +3381,624 @@ Retorne APENAS um JSON no seguinte formato:
   } catch (err: any) {
     console.error('Erro na rota /api/antiplagiarism/analyze:', err);
     res.status(500).json({ error: err.message || 'Falha ao analisar documento.' });
+  }
+});
+
+// =============================================================
+// 6. Rotas Update WZ5.07 do WikiWorldWeb
+// WZ5.07.1KW.00: Importação em tempo real de artigos científicos (SciELO & Acervo Acadêmico)
+// WZ5.07.PA.00:  Importação de wikis externas (exceto Wikipédia/Wikimedia)
+// WZ5.07.LY.00:  Padronização em Wiki Markdown
+// WZ5.07.22H.00: Adaptação via Gemini integrado ao Google AI Studio
+// WZ5.07.MH.00:  Referências em todos os formatos (ABNT, APA, BibTeX, Vancouver, IEEE, MLA, Chicago, Harvard, RIS, Wiki)
+// =============================================================
+interface Wz507ScientificWork {
+  id: string;
+  title: string;
+  authors: string[];
+  abstract: string;
+  journal: string;
+  year: string;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  doi?: string;
+  url: string;
+  pdfUrl?: string;
+  citedByCount: number;
+  accessScore: number;
+  sourceRepo: 'scielo' | 'openalex' | 'crossref' | 'europe_pmc' | 'doaj';
+  keywords: string[];
+  language: string;
+}
+
+function reconstructOpenAlexAbstract(inverted?: Record<string, number[]> | null): string {
+  if (!inverted || typeof inverted !== 'object') return '';
+  const pairs: Array<[number, string]> = [];
+  for (const [word, idxs] of Object.entries(inverted)) {
+    if (Array.isArray(idxs)) {
+      for (const pos of idxs) {
+        if (typeof pos === 'number') pairs.push([pos, word]);
+      }
+    }
+  }
+  pairs.sort((a, b) => a[0] - b[0]);
+  return pairs.map((p) => p[1]).join(' ').trim();
+}
+
+app.post('/api/wz507/scientific/trending', async (req: Request, res: Response) => {
+  try {
+    const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 200) : '';
+    const repo = typeof req.body?.repo === 'string' ? req.body.repo.trim().toLowerCase() : 'all';
+    const sort = req.body?.sort === 'recent' ? 'recent' : 'most_accessed';
+    const language = typeof req.body?.language === 'string' ? req.body.language.trim() : 'all';
+    const limit = Math.min(30, Math.max(6, Number(req.body?.limit) || 18));
+
+    const effectiveQuery = query || 'inteligencia artificial ciencia aberta sustentabilidade educacao';
+    const headers = { 'User-Agent': 'WikiWorldWeb-WZ507/5.07 (mailto:support@wikiworldweb.org)' };
+    const oaSort = sort === 'recent' ? 'publication_date:desc' : 'cited_by_count:desc';
+    const perSource = Math.min(15, Math.ceil(limit / 2) + 2);
+
+    const tasks: Array<Promise<{ repo: string; items: Wz507ScientificWork[]; ok: boolean; note?: string }>> = [];
+
+    // 1. SciELO via OpenAlex (periódicos SciELO indexados com alto impacto & acesso aberto)
+    if (repo === 'all' || repo === 'scielo') {
+      const scieloFilter = query
+        ? `open_access.is_oa:true,primary_location.source.issn:0102-311X|0104-1169|1413-8123|0100-1965|0103-4014|1517-9702|0102-6909`
+        : `open_access.is_oa:true,institutions.country_code:BR|PT|AR|MX|CL|CO`;
+      const scieloSearchUrl = `https://api.openalex.org/works?search=${encodeURIComponent(
+        query ? `${query} scielo` : 'scielo brasil artigo cientifico'
+      )}&filter=${encodeURIComponent('is_oa:true')}&sort=${oaSort}&per-page=${perSource}`;
+      const scieloPrimaryUrl = `https://api.openalex.org/works?filter=${encodeURIComponent(scieloFilter)}&sort=${oaSort}&per-page=${perSource}`;
+
+      tasks.push(
+        Promise.all([
+          fetch(scieloSearchUrl, { headers, signal: AbortSignal.timeout(7000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(scieloPrimaryUrl, { headers, signal: AbortSignal.timeout(7000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        ]).then(([j1, j2]) => {
+          const rawResults = [
+            ...((j1 as any)?.results || []),
+            ...((j2 as any)?.results || []),
+          ];
+          const items: Wz507ScientificWork[] = [];
+          const seen = new Set<string>();
+          for (const w of rawResults) {
+            const title = String(w?.title || '').trim();
+            if (!title || seen.has(title.toLowerCase())) continue;
+            seen.add(title.toLowerCase());
+            const cleanDoi = typeof w?.doi === 'string' ? w.doi.replace(/^https?:\/\/doi\.org\//i, '') : undefined;
+            const landingUrl = w?.primary_location?.landing_page_url || w?.id || (cleanDoi ? `https://doi.org/${cleanDoi}` : '');
+            const pdfUrl = w?.open_access?.oa_url || w?.primary_location?.pdf_url || undefined;
+            const cited = Number(w?.cited_by_count) || 0;
+            const yearNum = Number(w?.publication_year) || new Date().getFullYear();
+            const recencyBoost = Math.max(0, 12 - (new Date().getFullYear() - yearNum)) * 4;
+            items.push({
+              id: `scielo-${cleanDoi || items.length}-${yearNum}`,
+              title,
+              authors: Array.isArray(w?.authorships)
+                ? w.authorships.map((a: any) => a?.author?.display_name).filter(Boolean).slice(0, 6)
+                : ['Pesquisador SciELO'],
+              abstract: reconstructOpenAlexAbstract(w?.abstract_inverted_index) || `Artigo científico indexado em acesso aberto via SciELO/OpenAlex (${yearNum}).`,
+              journal: w?.primary_location?.source?.display_name || 'SciELO / Rede Científica Aberta',
+              year: String(yearNum),
+              volume: w?.biblio?.volume || undefined,
+              issue: w?.biblio?.issue || undefined,
+              pages:
+                w?.biblio?.first_page && w?.biblio?.last_page
+                  ? `${w.biblio.first_page}-${w.biblio.last_page}`
+                  : w?.biblio?.first_page || undefined,
+              doi: cleanDoi,
+              url: landingUrl,
+              pdfUrl,
+              citedByCount: cited,
+              accessScore: cited + recencyBoost,
+              sourceRepo: 'scielo',
+              keywords: Array.isArray(w?.concepts)
+                ? w.concepts.map((c: any) => c?.display_name).filter(Boolean).slice(0, 5)
+                : [],
+              language: w?.language || 'pt',
+            });
+          }
+          return { repo: 'scielo', items, ok: items.length > 0 };
+        })
+      );
+    }
+
+    // 2. OpenAlex Global (Mais Acessados & Citados)
+    if (repo === 'all' || repo === 'openalex') {
+      const langFilter =
+        language === 'pt' || language === 'en' || language === 'es' ? `&filter=language:${language}` : '';
+      const url = `https://api.openalex.org/works?search=${encodeURIComponent(effectiveQuery)}${langFilter}&sort=${oaSort}&per-page=${perSource}`;
+      tasks.push(
+        fetch(url, { headers, signal: AbortSignal.timeout(7000) })
+          .then(async (r) => {
+            if (!r.ok) return { repo: 'openalex', items: [], ok: false, note: `HTTP ${r.status}` };
+            const data: any = await r.json().catch(() => null);
+            const items: Wz507ScientificWork[] = ((data?.results || []) as any[]).map((w, idx) => {
+              const cleanDoi = typeof w?.doi === 'string' ? w.doi.replace(/^https?:\/\/doi\.org\//i, '') : undefined;
+              const cited = Number(w?.cited_by_count) || 0;
+              const yearNum = Number(w?.publication_year) || new Date().getFullYear();
+              return {
+                id: `oa-${cleanDoi || idx}-${yearNum}`,
+                title: String(w?.title || 'Artigo OpenAlex').trim(),
+                authors: Array.isArray(w?.authorships)
+                  ? w.authorships.map((a: any) => a?.author?.display_name).filter(Boolean).slice(0, 6)
+                  : ['Autor OpenAlex'],
+                abstract: reconstructOpenAlexAbstract(w?.abstract_inverted_index) || 'Resumo científico indexado no acervo global OpenAlex.',
+                journal: w?.primary_location?.source?.display_name || 'OpenAlex Scientific Index',
+                year: String(yearNum),
+                volume: w?.biblio?.volume || undefined,
+                issue: w?.biblio?.issue || undefined,
+                pages: w?.biblio?.first_page ? `${w.biblio.first_page}${w.biblio.last_page ? `-${w.biblio.last_page}` : ''}` : undefined,
+                doi: cleanDoi,
+                url: w?.primary_location?.landing_page_url || w?.id || (cleanDoi ? `https://doi.org/${cleanDoi}` : ''),
+                pdfUrl: w?.open_access?.oa_url || undefined,
+                citedByCount: cited,
+                accessScore: cited + 25,
+                sourceRepo: 'openalex',
+                keywords: Array.isArray(w?.concepts)
+                  ? w.concepts.map((c: any) => c?.display_name).filter(Boolean).slice(0, 5)
+                  : [],
+                language: w?.language || 'en',
+              };
+            });
+            return { repo: 'openalex', items, ok: true };
+          })
+          .catch(() => ({ repo: 'openalex', items: [], ok: false }))
+      );
+    }
+
+    // 3. Crossref (DOIs & Periódicos Mais Referenciados)
+    if (repo === 'all' || repo === 'crossref') {
+      const crSort = sort === 'recent' ? 'published' : 'is-referenced-by-count';
+      const url = `https://api.crossref.org/works?query=${encodeURIComponent(effectiveQuery)}&sort=${crSort}&order=desc&rows=${perSource}`;
+      tasks.push(
+        fetch(url, { headers, signal: AbortSignal.timeout(7000) })
+          .then(async (r) => {
+            if (!r.ok) return { repo: 'crossref', items: [], ok: false };
+            const data: any = await r.json().catch(() => null);
+            const rawList: any[] = data?.message?.items || [];
+            const items: Wz507ScientificWork[] = rawList
+              .filter((it) => Array.isArray(it?.title) && it.title[0])
+              .map((it, idx) => {
+                const cited = Number(it['is-referenced-by-count']) || 0;
+                const year = String(
+                  it?.published?.['date-parts']?.[0]?.[0] ||
+                    it?.issued?.['date-parts']?.[0]?.[0] ||
+                    new Date().getFullYear()
+                );
+                const abstractClean = typeof it?.abstract === 'string'
+                  ? decodeHtmlEntitiesBasic(it.abstract.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
+                  : '';
+                return {
+                  id: `cr-${it.DOI || idx}`,
+                  title: String(it.title[0]).replace(/<[^>]+>/g, '').trim(),
+                  authors: Array.isArray(it.author)
+                    ? it.author.map((a: any) => [a.given, a.family].filter(Boolean).join(' ')).filter(Boolean).slice(0, 6)
+                    : ['Autor Crossref'],
+                  abstract: abstractClean || 'Registro científico indexado na rede oficial DOI/Crossref.',
+                  journal: it['container-title']?.[0] || it.publisher || 'Crossref DOI Registry',
+                  year,
+                  volume: it.volume || undefined,
+                  issue: it.issue || undefined,
+                  pages: it.page || undefined,
+                  doi: it.DOI,
+                  url: it.URL || (it.DOI ? `https://doi.org/${it.DOI}` : ''),
+                  citedByCount: cited,
+                  accessScore: cited + 15,
+                  sourceRepo: 'crossref',
+                  keywords: Array.isArray(it.subject) ? it.subject.slice(0, 5) : [],
+                  language: it.language || 'pt',
+                };
+              });
+            return { repo: 'crossref', items, ok: true };
+          })
+          .catch(() => ({ repo: 'crossref', items: [], ok: false }))
+      );
+    }
+
+    // 4. Europe PMC (Artigos Biomédicos e Científicos Mais Citados)
+    if (repo === 'all' || repo === 'europe_pmc') {
+      const epmcSort = sort === 'recent' ? 'P_PDATE_D desc' : 'CITED desc';
+      const url = `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(
+        effectiveQuery
+      )}&format=json&resultType=core&pageSize=${Math.min(10, perSource)}&sort=${encodeURIComponent(epmcSort)}`;
+      tasks.push(
+        fetch(url, { headers, signal: AbortSignal.timeout(7000) })
+          .then(async (r) => {
+            if (!r.ok) return { repo: 'europe_pmc', items: [], ok: false };
+            const data: any = await r.json().catch(() => null);
+            const list: any[] = data?.resultList?.result || [];
+            const items: Wz507ScientificWork[] = list
+              .filter((it) => it?.title)
+              .map((it, idx) => {
+                const cited = Number(it.citedByCount) || 0;
+                return {
+                  id: `epmc-${it.id || idx}`,
+                  title: String(it.title).replace(/<[^>]+>/g, '').trim(),
+                  authors: typeof it.authorString === 'string'
+                    ? it.authorString.split(',').map((s: string) => s.trim()).filter(Boolean).slice(0, 6)
+                    : ['Pesquisador Europe PMC'],
+                  abstract: String(it.abstractText || '').replace(/<[^>]+>/g, ' ').trim() || 'Artigo indexado no repositório Europe PMC.',
+                  journal: it.journalTitle || 'Europe PMC',
+                  year: String(it.pubYear || new Date().getFullYear()),
+                  volume: it.journalVolume || undefined,
+                  issue: it.issue || undefined,
+                  pages: it.pageInfo || undefined,
+                  doi: it.doi || undefined,
+                  url: it.doi ? `https://doi.org/${it.doi}` : `https://europepmc.org/article/${it.source || 'MED'}/${it.id}`,
+                  citedByCount: cited,
+                  accessScore: cited + 10,
+                  sourceRepo: 'europe_pmc',
+                  keywords: Array.isArray(it.keywordList?.keyword) ? it.keywordList.keyword.slice(0, 5) : [],
+                  language: it.language || 'en',
+                };
+              });
+            return { repo: 'europe_pmc', items, ok: true };
+          })
+          .catch(() => ({ repo: 'europe_pmc', items: [], ok: false }))
+      );
+    }
+
+    // 5. DOAJ (Directory of Open Access Journals)
+    if (repo === 'all' || repo === 'doaj') {
+      const url = `https://doaj.org/api/search/articles/${encodeURIComponent(effectiveQuery)}?page=1&pageSize=${Math.min(10, perSource)}`;
+      tasks.push(
+        fetch(url, { headers, signal: AbortSignal.timeout(7000) })
+          .then(async (r) => {
+            if (!r.ok) return { repo: 'doaj', items: [], ok: false };
+            const data: any = await r.json().catch(() => null);
+            const list: any[] = data?.results || [];
+            const items: Wz507ScientificWork[] = list
+              .filter((it) => it?.bibjson?.title)
+              .map((it, idx) => {
+                const b = it.bibjson;
+                const doiObj = Array.isArray(b.identifier) ? b.identifier.find((x: any) => x.type === 'doi') : null;
+                const linkObj = Array.isArray(b.link) ? b.link.find((x: any) => x.type === 'fulltext') || b.link[0] : null;
+                return {
+                  id: `doaj-${it.id || idx}`,
+                  title: String(b.title).trim(),
+                  authors: Array.isArray(b.author) ? b.author.map((a: any) => a?.name).filter(Boolean).slice(0, 6) : ['Autor DOAJ'],
+                  abstract: String(b.abstract || 'Artigo de acesso aberto indexado no DOAJ.'),
+                  journal: b.journal?.title || 'DOAJ Open Access',
+                  year: String(b.year || new Date().getFullYear()),
+                  volume: b.journal?.volume || undefined,
+                  issue: b.journal?.number || undefined,
+                  doi: doiObj?.id || undefined,
+                  url: linkObj?.url || (doiObj?.id ? `https://doi.org/${doiObj.id}` : 'https://doaj.org'),
+                  citedByCount: 0,
+                  accessScore: 18,
+                  sourceRepo: 'doaj',
+                  keywords: Array.isArray(b.keywords) ? b.keywords.slice(0, 5) : [],
+                  language: Array.isArray(b.journal?.language) ? b.journal.language[0] || 'pt' : 'pt',
+                };
+              });
+            return { repo: 'doaj', items, ok: true };
+          })
+          .catch(() => ({ repo: 'doaj', items: [], ok: false }))
+      );
+    }
+
+    const results = await Promise.all(tasks);
+    const combined: Wz507ScientificWork[] = [];
+    const seenTitles = new Set<string>();
+
+    for (const group of results) {
+      for (const item of group.items) {
+        const key = item.title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 80);
+        if (!key || seenTitles.has(key)) continue;
+        seenTitles.add(key);
+        combined.push(item);
+      }
+    }
+
+    combined.sort((a, b) => {
+      if (sort === 'recent') {
+        return Number(b.year || 0) - Number(a.year || 0) || b.citedByCount - a.citedByCount;
+      }
+      return b.accessScore - a.accessScore || b.citedByCount - a.citedByCount;
+    });
+
+    return res.json({
+      query: effectiveQuery,
+      repo,
+      sort,
+      totalReturned: combined.slice(0, limit).length,
+      sourcesStatus: results.map((r) => ({ repo: r.repo, ok: r.ok, count: r.items.length })),
+      items: combined.slice(0, limit),
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Falha ao consultar repositórios científicos em tempo real.' });
+  }
+});
+
+// WZ5.07.PA.00: Importação segura de wikis externas (ESTRITAMENTE exceto Wikipédia / Wikimedia)
+app.post('/api/wz507/external-wiki/fetch', async (req: Request, res: Response) => {
+  try {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl || rawUrl.length < 6 || rawUrl.length > 1024) {
+      return res.status(400).json({ error: 'Informe uma URL pública HTTP/HTTPS válida de um wiki externo.' });
+    }
+
+    if (isBlockedWikipediaUrl(rawUrl)) {
+      return res.status(400).json({
+        error:
+          'Domínio bloqueado pela política WZ5.07.PA.00: artigos da Wikipédia e projetos irmãos Wikimedia não são permitidos nesta importação. Utilize wikis externos independentes (ex: Miraheze, Fandom, ArchWiki, Wiki.js, DokuWiki ou wikis institucionais).',
+      });
+    }
+
+    let currentUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    let finalHtml = '';
+    let finalUrl = currentUrl;
+
+    for (let hop = 0; hop <= 2; hop++) {
+      if (isBlockedWikipediaUrl(currentUrl)) {
+        return res.status(400).json({
+          error:
+            'Redirecionamento bloqueado pela diretiva WZ5.07.PA.00: o endereço apontou para a Wikipédia / Wikimedia.',
+        });
+      }
+      if (!isSafePublicHttpUrl(currentUrl)) {
+        return res.status(403).json({
+          error: 'URL bloqueada pela política anti-SSRF (somente endereços públicos HTTP/HTTPS são permitidos).',
+        });
+      }
+
+      const parsed = new URL(currentUrl);
+      const resolved = await dns.promises.lookup(parsed.hostname, { all: true });
+      if (!resolved || resolved.length === 0 || resolved.some((r) => isPrivateResolvedIp(r.address))) {
+        return res.status(403).json({ error: 'Endereço resolveu para rede privada/local bloqueada por segurança.' });
+      }
+
+      const fetchRes = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(9000),
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; WikiWorldWeb-WZ507-Importer/5.07)',
+          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+        },
+      });
+
+      if (fetchRes.status >= 300 && fetchRes.status < 400) {
+        const loc = fetchRes.headers.get('location');
+        if (!loc) return res.status(400).json({ error: `Redirecionamento HTTP ${fetchRes.status} sem destino.` });
+        currentUrl = new URL(loc, currentUrl).toString();
+        continue;
+      }
+
+      if (!fetchRes.ok) {
+        return res.status(422).json({ error: `Falha ao acessar wiki externo (HTTP ${fetchRes.status}).` });
+      }
+
+      finalUrl = currentUrl;
+      finalHtml = (await fetchRes.text()).slice(0, 1800000);
+      break;
+    }
+
+    if (!finalHtml) {
+      return res.status(422).json({ error: 'Não foi possível obter conteúdo HTML do wiki externo.' });
+    }
+
+    const parsedFinal = new URL(finalUrl);
+    const siteNameMatch =
+      finalHtml.match(/<meta[^>]+property=["']og:site_name["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+      finalHtml.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]?.split(/[—\-|]/).pop()?.trim() ||
+      parsedFinal.hostname;
+    const h1Match =
+      finalHtml.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ||
+      finalHtml.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+      finalHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ||
+      parsedFinal.pathname.split('/').filter(Boolean).pop() ||
+      parsedFinal.hostname;
+
+    const cleanTitle = decodeHtmlEntitiesBasic(h1Match.replace(/<[^>]+>/g, ' '))
+      .replace(/\[editar.*?\]/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 180);
+
+    // Tenta detectar API MediaWiki pública (exceto Wikipédia, já bloqueada acima) para pegar categorias/seções estruturadas
+    const isMediaWiki = /<meta[^>]+name=["']generator["'][^>]+content=["'][^"']*MediaWiki/i.test(finalHtml) ||
+      finalHtml.includes('mw-content-text');
+
+    const categoriesSet = new Set<string>();
+    const catMatches = finalHtml.matchAll(/catlinks[\s\S]{0,4000}?href="[^"]*(?:Category|Categoria):([^"]+)"[^>]*>([^<]+)<\/a>/gi);
+    for (const cm of catMatches) {
+      const catText = decodeHtmlEntitiesBasic(cm[2] || '').trim();
+      if (catText && !/^(hidden|ocultas)/i.test(catText)) categoriesSet.add(catText);
+    }
+
+    // Extrai área principal de conteúdo preservando estrutura de headings h2/h3
+    let bodyHtml = finalHtml;
+    const mwContentIdx = finalHtml.search(/id=["'](?:mw-content-text|bodyContent|article-content|content|main)["']/i);
+    if (mwContentIdx !== -1) {
+      bodyHtml = finalHtml.slice(mwContentIdx);
+    }
+
+    const structuredHtml = bodyHtml
+      .replace(/<(script|style|noscript|svg|nav|footer|header|aside|iframe|form)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<span[^>]+class=["'][^"']*mw-editsection[^"']*["'][^>]*>[\s\S]*?<\/span>/gi, '')
+      .replace(/<h1[^>]*>([\s\S]*?)<\/h1>/gi, '\n\n= $1 =\n\n')
+      .replace(/<h2[^>]*>([\s\S]*?)<\/h2>/gi, '\n\n== $1 ==\n\n')
+      .replace(/<h3[^>]*>([\s\S]*?)<\/h3>/gi, '\n\n=== $1 ===\n\n')
+      .replace(/<h4[^>]*>([\s\S]*?)<\/h4>/gi, '\n\n==== $1 ====\n\n')
+      .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, '\n* $1')
+      .replace(/<\/(p|div|section|article|blockquote|tr)>/gi, '\n\n')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ');
+
+    const extractedText = decodeHtmlEntitiesBasic(structuredHtml)
+      .split(/\n{2,}/)
+      .map((block) => block.replace(/[ \t]+/g, ' ').trim())
+      .filter((block) => block.length >= 20 || /^={1,4}\s/.test(block) || /^\*\s/.test(block))
+      .join('\n\n')
+      .slice(0, 60000);
+
+    const wordCount = extractedText.split(/\s+/).filter(Boolean).length;
+    if (wordCount < 20) {
+      return res.status(422).json({
+        error: 'O wiki externo consultado não retornou conteúdo textual suficiente para adaptação.',
+      });
+    }
+
+    const sections: string[] = [];
+    for (const hm of extractedText.matchAll(/^==\s*([^=\n]+?)\s*==$/gm)) {
+      const sTitle = hm[1].trim();
+      if (sTitle) sections.push(sTitle);
+    }
+
+    return res.json({
+      title: cleanTitle || parsedFinal.hostname,
+      siteName: decodeHtmlEntitiesBasic(siteNameMatch).trim(),
+      sourceUrl: finalUrl,
+      isMediaWiki,
+      sections: sections.slice(0, 20),
+      categories: Array.from(categoriesSet).slice(0, 10),
+      rawWikiContent: extractedText,
+      wordCount,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Erro ao importar conteúdo do wiki externo.' });
+  }
+});
+
+// WZ5.07.22H.00 + WZ5.07.LY.00 + WZ5.07.MH.00:
+// Adaptação em tempo real via Gemini integrado ao Google AI Studio para padrão Wiki Markdown + todas as referências
+app.post('/api/wz507/gemini-adapt-article', async (req: Request, res: Response) => {
+  try {
+    const verifiedUser = await authenticateGeminiRequest(req, res);
+    if (!verifiedUser) return;
+
+    const rateCheck = checkGeminiRateLimit(verifiedUser.uid);
+    if (!rateCheck.allowed) {
+      return res.status(429).json({
+        error: `Limite de requisições Gemini atingido. Tente novamente em ${rateCheck.retryAfter}s.`,
+      });
+    }
+
+    const {
+      mode = 'scientific',
+      title,
+      authors = [],
+      venue = 'WikiWorldWeb',
+      year = new Date().getFullYear(),
+      volume,
+      issue,
+      pages,
+      doi,
+      url,
+      pdfUrl,
+      abstractOrContent = '',
+      keywords = [],
+      categories = [],
+      targetCategory = 'Artigos Científicos',
+      language = 'Português',
+    } = req.body || {};
+
+    if (!title || typeof title !== 'string' || !title.trim()) {
+      return res.status(400).json({ error: 'O título do artigo de origem é obrigatório.' });
+    }
+
+    if (mode === 'external_wiki' && typeof url === 'string' && isBlockedWikipediaUrl(url)) {
+      return res.status(400).json({
+        error: 'Operação negada pela diretiva WZ5.07.PA.00: Wikipédia não pode ser importada.',
+      });
+    }
+
+    const sourceMeta: ReferenceSourceInput = {
+      title: title.trim(),
+      authors: Array.isArray(authors) && authors.length > 0 ? authors.map(String) : [String(venue || 'WikiWorldWeb')],
+      venue: String(venue || (mode === 'scientific' ? 'SciELO / Repositório Científico' : 'Wiki Externa')),
+      year: year || new Date().getFullYear(),
+      volume: volume ? String(volume) : undefined,
+      issue: issue ? String(issue) : undefined,
+      pages: pages ? String(pages) : undefined,
+      doi: doi ? String(doi) : undefined,
+      url: url ? String(url) : pdfUrl ? String(pdfUrl) : undefined,
+      abstract: String(abstractOrContent || '').slice(0, 800),
+      type: mode === 'scientific' ? 'article' : 'wiki',
+    };
+
+    const allReferences = generateAllReferenceFormats(sourceMeta);
+
+    const ai = getGemini();
+    const prompt = `Você é o editor-chefe enciclopédico da WikiWorldWeb operando dentro do Google AI Studio (Update Ciclo WZ5.07 — Especificações WZ5.07.LY.00, WZ5.07.22H.00 e WZ5.07.MH.00).
+
+TAREFA:
+Converta e adapte integralmente o conteúdo de origem abaixo para um artigo enciclopédico completo em PORTUGUÊS e no formato WIKI MARKDOWN OFICIAL DA WIKIWORLDWEB.
+
+ORIGEM (${mode === 'scientific' ? 'Artigo Científico / SciELO / Acervo Acadêmico' : 'Wiki Externa Independente — Exceto Wikipédia'}):
+- Título original: ${sourceMeta.title}
+- Autores/Fonte: ${(sourceMeta.authors || []).join(', ')}
+- Veículo / Plataforma: ${sourceMeta.venue}
+- Ano: ${sourceMeta.year}
+${sourceMeta.doi ? `- DOI: ${sourceMeta.doi}` : ''}
+${sourceMeta.url ? `- URL Original: ${sourceMeta.url}` : ''}
+${Array.isArray(keywords) && keywords.length > 0 ? `- Palavras-chave: ${keywords.join(', ')}` : ''}
+
+TEXTO / RESUMO EXTRAÍDO DA FONTE:
+"""
+${String(abstractOrContent || title).slice(0, 16000)}
+"""
+
+REGRAS ESTRITAS DE PADRONIZAÇÃO WIKI MARKDOWN (WZ5.07.LY.00):
+1. Título de nível 1 no topo no formato exato: = Título Enciclopédico em Português =
+2. Logo após o título, insira uma caixa resumida {{Infobox|título=...|fonte=${sourceMeta.venue}|ano=${sourceMeta.year}${sourceMeta.doi ? `|doi=${sourceMeta.doi}` : ''}|idioma=${language}}}
+3. Escreva um parágrafo introdutório enciclopédico claro iniciando com '''Nome do Assunto''' em negrito triplo e inclua ao menos uma nota de rodapé <ref>${allReferences.wikiMarkup}</ref>.
+4. Organize o texto em seções Wiki padronizadas usando sinais de igual:
+   == Contexto e Fundamentos ==
+   == Análise e Metodologia == (ou == Estrutura e Características ==)
+   == Resultados, Contribuições e Impacto ==
+   == Veja Também == (com [[Artigos Relacionados]])
+5. Use '''negrito''', ''itálico'', listas com * item, e citações diretas se houver. NUNCA use # único para título (use sempre == Seção ==), NUNCA deixe HTML bruto ou links de edição externa.
+6. NÃO invente dados numéricos ausentes da fonte; sintetize fielmente o material fornecido com rigor enciclopédico e neutro.
+7. Termine com [[Categoria:${targetCategory}]]${Array.isArray(categories) && categories.length > 0 ? ` e ${categories.slice(0, 3).map((c: string) => `[[Categoria:${c}]]`).join(' ')}` : ''}.
+
+Responda APENAS com o texto final em Wiki Markdown, sem blocos \`\`\` e sem comentários fora do artigo.`;
+
+    const { response, usedModel } = await generateWithFallback(
+      ai,
+      'gemini-4-hydrogen',
+      { contents: prompt },
+      45000
+    );
+
+    const rawAiText = response.text || '';
+    if (!rawAiText.trim()) {
+      return res.status(502).json({ error: 'O modelo Gemini retornou resposta vazia ao adaptar o artigo.' });
+    }
+
+    // Garante estrita padronização Wiki Markdown + inserção de todos os formatos de referência (WZ5.07.LY.00 + WZ5.07.MH.00)
+    const standardized = standardizeToWikiMarkdown({
+      rawContent: rawAiText,
+      title: sourceMeta.title,
+      category: targetCategory,
+      sourceMeta,
+      references: allReferences,
+      extraCategories: Array.isArray(categories) ? categories : [],
+      updateTag: mode === 'scientific' ? 'WZ5.07.1KW.00 / WZ5.07.22H.00' : 'WZ5.07.PA.00 / WZ5.07.22H.00',
+    });
+
+    const headingTitleMatch = standardized.wikitext.match(/^=\s+([^=\n]+?)\s+=$/m);
+    const adaptedTitle = headingTitleMatch ? headingTitleMatch[1].trim() : sourceMeta.title;
+
+    return res.json({
+      title: adaptedTitle,
+      wikitext: standardized.wikitext,
+      references: standardized.references,
+      categories: standardized.categories,
+      usedModel,
+      sourceMeta,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    const formatted = formatGeminiErrorMessage(err);
+    return res.status(formatted.status).json({
+      error: formatted.message,
+    });
   }
 });
 

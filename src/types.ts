@@ -660,6 +660,7 @@ export type ViewMode =
   | 'news'
   | 'help'
   | 'antiplagio'
+  | 'wz507-importer'
   | 'other-rules';
 
 // ==========================================

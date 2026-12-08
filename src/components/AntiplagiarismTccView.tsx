@@ -55,6 +55,8 @@ import {
   Eye,
   Plus,
   X,
+  ArrowUpDown,
+  Link2,
 } from 'lucide-react';
 import { ExtensionManager } from '../core/ExtensionManager';
 import {
@@ -63,6 +65,7 @@ import {
   ParagraphReviewStatus,
   ParagraphStatus,
   MatchedWebSource,
+  CohortComparisonResult,
 } from '../types/antiplagiarism';
 import { AntiplagiarismService, DocumentExtractionProgress } from '../services/antiplagiarismService';
 import { runSanitizationTestSuite, SanitizationSuiteReport } from '../utils/textSanitizer';
@@ -73,6 +76,7 @@ import {
   formatSourceAsBibtex,
   recalculateReportExcludingSources,
   buildRankedSourcesFromParagraphs,
+  compareDocumentCohort,
 } from '../services/similarityEngine';
 import { UserProfile, AppTheme } from '../types';
 
@@ -138,15 +142,24 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
   const [ignoredDomainsText, setIgnoredDomainsText] = useState<string>('');
   const [showExtensionConfig, setShowExtensionConfig] = useState(false);
 
-  // Comparação direta com documento-base (múltiplos PDFs/DOCXs + texto)
+  // Comparação direta com documento-base (múltiplos PDFs/DOCXs + URL/DOI + texto) & Matriz de Colusão em Lote
   const [showReferenceComparison, setShowReferenceComparison] = useState(false);
   const [referenceTitle, setReferenceTitle] = useState('');
   const [referenceText, setReferenceText] = useState('');
+  const [referenceUrlInput, setReferenceUrlInput] = useState('');
+  const [isExtractingUrl, setIsExtractingUrl] = useState(false);
+  const [referenceUrls, setReferenceUrls] = useState<string[]>([]);
   const [additionalReferenceDocs, setAdditionalReferenceDocs] = useState<
-    Array<{ id: string; title: string; text: string; wordCount: number }>
+    Array<{ id: string; title: string; text: string; wordCount: number; sourceUrl?: string }>
   >([]);
   const [isExtractingReference, setIsExtractingReference] = useState(false);
   const referenceFileInputRef = useRef<HTMLInputElement>(null);
+
+  const [showCohortMatrix, setShowCohortMatrix] = useState(false);
+  const [cohortDocs, setCohortDocs] = useState<Array<{ id: string; title: string; text: string; wordCount: number }>>([]);
+  const [cohortResult, setCohortResult] = useState<CohortComparisonResult | null>(null);
+  const [isExtractingCohort, setIsExtractingCohort] = useState(false);
+  const cohortFileInputRef = useRef<HTMLInputElement>(null);
 
   // Fluxo interativo de revisão do orientador & comparação entre versões do histórico
   const [reviewDraftComments, setReviewDraftComments] = useState<Record<string, string>>({});
@@ -187,6 +200,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
   const [pdfPagesEstimate, setPdfPagesEstimate] = useState<number | null>(null);
   const [pdfParagraphPages, setPdfParagraphPages] = useState<number[]>([]);
   const [removedHeadersFootersCount, setRemovedHeadersFootersCount] = useState<number>(0);
+  const [pdfHiddenLayersCount, setPdfHiddenLayersCount] = useState<number>(0);
   const [isDragging, setIsDragging] = useState(false);
 
   // Estado de análise e relatório (+ visualizador estilo Plagius & recálculo ao vivo)
@@ -196,6 +210,8 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     'plagius-viewer' | 'dashboard' | 'paragraphs' | 'grounding' | 'abnt-guide' | 'opinion' | 'tests' | 'history'
   >('plagius-viewer');
   const [paragraphFilter, setParagraphFilter] = useState<'all' | 'advisor' | 'abnt' | 'critical' | 'regular'>('all');
+  const [paragraphSearch, setParagraphSearch] = useState<string>('');
+  const [paragraphSort, setParagraphSort] = useState<'order' | 'risk'>('order');
   const [expandedParagraphs, setExpandedParagraphs] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [excludedSourceKeys, setExcludedSourceKeys] = useState<string[]>([]);
@@ -274,6 +290,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
       similarityPercent: number;
       shingle3Percent?: number;
       lexicalOverlapPercent?: number;
+      synonymParaphrasePercent?: number;
       skipGramPercent?: number;
       crossLingualPercent?: number;
       matchedExcerpt?: string;
@@ -292,6 +309,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
               similarityPercent: s.similarityPercent,
               shingle3Percent: s.shingle3Percent,
               lexicalOverlapPercent: s.lexicalOverlapPercent,
+              synonymParaphrasePercent: s.synonymParaphrasePercent,
               skipGramPercent: s.skipGramPercent,
               crossLingualPercent: s.crossLingualPercent,
               matchedExcerpt: s.matchedExcerpt,
@@ -400,7 +418,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
         }
       }
       if (extracted.length > 0) {
-        setAdditionalReferenceDocs((prev) => [...prev, ...extracted].slice(0, 4));
+        setAdditionalReferenceDocs((prev) => [...prev, ...extracted].slice(0, 6));
         setShowReferenceComparison(true);
         const totalAddedWords = extracted.reduce((s, d) => s + d.wordCount, 0);
         setUiNotice({
@@ -416,6 +434,112 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     } finally {
       setIsExtractingReference(false);
     }
+  };
+
+  // Extração anti-SSRF via servidor de URL pública ou DOI para comparação direta
+  const handleExtractReferenceUrl = async () => {
+    const cleanInput = referenceUrlInput.trim();
+    if (!cleanInput) return;
+    setIsExtractingUrl(true);
+    setUiNotice(null);
+    try {
+      const extracted = await AntiplagiarismService.extractTextFromUrl(cleanInput);
+      setAdditionalReferenceDocs((prev) => [
+        ...prev.slice(0, 5),
+        {
+          id: `url-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: extracted.title,
+          text: extracted.text,
+          wordCount: extracted.wordCount,
+          sourceUrl: extracted.url,
+        },
+      ]);
+      setReferenceUrls((prev) => (prev.includes(extracted.url) ? prev : [...prev, extracted.url].slice(0, 6)));
+      setReferenceUrlInput('');
+      setShowReferenceComparison(true);
+      setUiNotice({
+        type: 'success',
+        text: `Fonte "${extracted.title}" extraída (${extracted.wordCount} palavras) para cruzamento direto.`,
+      });
+    } catch (err: any) {
+      setUiNotice({
+        type: 'error',
+        text: `Falha ao extrair URL / DOI: ${err?.message || err}`,
+      });
+    } finally {
+      setIsExtractingUrl(false);
+    }
+  };
+
+  // Matriz N×N de Colusão em Lote (Multi-PDFs locais sem custo de API)
+  const handleCohortFilesChange = async (files: FileList | File[]) => {
+    const fileArray = Array.from(files || []).slice(0, 10);
+    if (fileArray.length === 0) return;
+    setIsExtractingCohort(true);
+    setUiNotice(null);
+    try {
+      const loaded: Array<{ id: string; title: string; text: string; wordCount: number }> = [];
+      for (const file of fileArray) {
+        const res = await AntiplagiarismService.extractTextFromDocument(file);
+        const cleanTitle = file.name.replace(/\.(pdf|docx|doc|txt)$/i, '').replace(/[-_]+/g, ' ');
+        const wc = res.text.split(/\s+/).filter(Boolean).length;
+        if (wc >= 10) {
+          loaded.push({
+            id: `cohort-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            title: cleanTitle,
+            text: res.text,
+            wordCount: wc,
+          });
+        }
+      }
+      if (loaded.length > 0) {
+        const merged = [...cohortDocs, ...loaded].slice(0, 10);
+        setCohortDocs(merged);
+        setShowCohortMatrix(true);
+        if (merged.length >= 2) {
+          setCohortResult(compareDocumentCohort(merged));
+        }
+      }
+    } catch (err: any) {
+      setUiNotice({
+        type: 'error',
+        text: `Erro ao extrair arquivos do lote para matriz de colusão: ${err?.message || err}`,
+      });
+    } finally {
+      setIsExtractingCohort(false);
+    }
+  };
+
+  const handleIncludeCurrentTccInCohort = () => {
+    if (!tccText || tccText.trim().split(/\s+/).length < 10) {
+      setUiNotice({
+        type: 'warning',
+        text: 'Cole ou carregue um TCC com pelo menos 10 palavras antes de incluí-lo na matriz de colusão.',
+      });
+      return;
+    }
+    const label = (tccTitle || 'TCC Submetido').trim();
+    const wc = tccText.trim().split(/\s+/).filter(Boolean).length;
+    const filtered = cohortDocs.filter((d) => d.id !== 'cohort-current-tcc');
+    const nextDocs = [
+      { id: 'cohort-current-tcc', title: `${label} (Principal)`, text: tccText, wordCount: wc },
+      ...filtered,
+    ].slice(0, 10);
+    setCohortDocs(nextDocs);
+    if (nextDocs.length >= 2) {
+      setCohortResult(compareDocumentCohort(nextDocs));
+    }
+  };
+
+  const handleRunCohortMatrix = () => {
+    if (cohortDocs.length < 2) {
+      setUiNotice({
+        type: 'warning',
+        text: 'Adicione pelo menos 2 documentos (PDF/DOCX/TXT) para gerar a matriz cruzada N×N de colusão.',
+      });
+      return;
+    }
+    setCohortResult(compareDocumentCohort(cohortDocs));
   };
 
   // Salva revisão interativa (status e comentário do orientador) em um parágrafo
@@ -564,6 +688,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     setWasOcrUsed(false);
     setPdfParagraphPages([]);
     setRemovedHeadersFootersCount(0);
+    setPdfHiddenLayersCount(0);
     setExtractionProgress({ message: 'Carregando documento...', percent: 10, stage: 'loading' });
 
     try {
@@ -574,9 +699,16 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
       setPdfPagesEstimate(res.pagesEstimate);
       setPdfParagraphPages(res.paragraphPages || []);
       setRemovedHeadersFootersCount(res.removedHeadersFootersCount || 0);
+      setPdfHiddenLayersCount(res.pdfHiddenLayersCount || 0);
       setFileFormat(res.format);
       if (res.formatNotice) {
         setFormatNotice(res.formatNotice);
+      }
+      if ((res.pdfHiddenLayersCount || 0) > 0) {
+        setUiNotice({
+          type: 'warning',
+          text: `Escudo Forense PDF: ${res.pdfHiddenLayersCount} bloco(s) com texto invisível/microscópico ou cor branca foram neutralizados antes da auditoria antiplágio.`,
+        });
       }
       if (res.isOcr) {
         setWasOcrUsed(true);
@@ -654,6 +786,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     setPdfPagesEstimate(null);
     setPdfParagraphPages([]);
     setRemovedHeadersFootersCount(0);
+    setPdfHiddenLayersCount(0);
     setWasOcrUsed(false);
     setFormatNotice(null);
     setExcludedSourceKeys([]);
@@ -695,9 +828,11 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
         referenceText: referenceText.trim().length >= 25 ? referenceText.trim() : undefined,
         referenceTitle: referenceTitle.trim() || undefined,
         referenceDocuments: additionalReferenceDocs.map((d) => ({ title: d.title, text: d.text })),
+        referenceUrls: referenceUrls.length > 0 ? referenceUrls : undefined,
         paragraphPages: pdfParagraphPages.length > 0 ? pdfParagraphPages : undefined,
         pdfPagesCount: fileFormat === 'pdf' && pdfPagesEstimate ? pdfPagesEstimate : undefined,
         removedHeadersFootersCount: fileFormat === 'pdf' ? removedHeadersFootersCount : undefined,
+        pdfHiddenLayersCount: fileFormat === 'pdf' ? pdfHiddenLayersCount : undefined,
         options: {
           similarityAlertThreshold,
           abntStrictMode,
@@ -915,7 +1050,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
           (p) =>
             `### Parágrafo § ${p.paragraphNumber}${p.pageNumber ? ` (Pág. ${p.pageNumber})` : ''} [${p.status}]\n` +
             `- **Descrição:** ${p.description}\n` +
-            `- **Contenção k=5:** ${p.containmentPercent ?? 'N/D'}% | **Radicais:** ${p.lexicalOverlapPercent ?? 0}%${typeof p.skipGramPercent === 'number' && p.skipGramPercent > 0 ? ` | **Skip-Gram:** ${p.skipGramPercent}%` : ''}${typeof p.crossLingualPercent === 'number' && p.crossLingualPercent > 0 ? ` | **EN↔PT:** ${p.crossLingualPercent}%` : ''}\n` +
+            `- **Contenção k=5:** ${p.containmentPercent ?? 'N/D'}% | **Radicais:** ${p.lexicalOverlapPercent ?? 0}%${typeof p.synonymParaphrasePercent === 'number' && p.synonymParaphrasePercent > 0 ? ` | **Sinônimos:** ${p.synonymParaphrasePercent}%` : ''}${typeof p.skipGramPercent === 'number' && p.skipGramPercent > 0 ? ` | **Skip-Gram:** ${p.skipGramPercent}%` : ''}${typeof p.crossLingualPercent === 'number' && p.crossLingualPercent > 0 ? ` | **EN↔PT:** ${p.crossLingualPercent}%` : ''}\n` +
             `- **Norma:** ${p.abntRule}\n` +
             `- **Apontamento Orientador:** ${p.advisorNote}\n`
         ),
@@ -976,7 +1111,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     const htmlRows = activeRep.paragraphs
       .map(
         (p) =>
-          `<div class="card"><h3>§ ${p.paragraphNumber}${p.pageNumber ? ` (Pág. ${p.pageNumber})` : ''} — ${escapeHtml(p.status)} (Contenção: ${p.containmentPercent ?? 'N/D'}% | Radicais: ${p.lexicalOverlapPercent ?? 0}%${typeof p.skipGramPercent === 'number' && p.skipGramPercent > 0 ? ` | Skip-Gram: ${p.skipGramPercent}%` : ''}${typeof p.crossLingualPercent === 'number' && p.crossLingualPercent > 0 ? ` | EN↔PT: ${p.crossLingualPercent}%` : ''})</h3>` +
+          `<div class="card"><h3>§ ${p.paragraphNumber}${p.pageNumber ? ` (Pág. ${p.pageNumber})` : ''} — ${escapeHtml(p.status)} (Contenção: ${p.containmentPercent ?? 'N/D'}% | Radicais: ${p.lexicalOverlapPercent ?? 0}%${typeof p.synonymParaphrasePercent === 'number' && p.synonymParaphrasePercent > 0 ? ` | Sinônimos: ${p.synonymParaphrasePercent}%` : ''}${typeof p.skipGramPercent === 'number' && p.skipGramPercent > 0 ? ` | Skip-Gram: ${p.skipGramPercent}%` : ''}${typeof p.crossLingualPercent === 'number' && p.crossLingualPercent > 0 ? ` | EN↔PT: ${p.crossLingualPercent}%` : ''})</h3>` +
           `<p><strong>Texto:</strong> ${escapeHtml(p.excerpt)}</p>` +
           `<p><strong>Diagnóstico:</strong> ${escapeHtml(p.description)}</p>` +
           `<p><strong>Orientação:</strong> ${escapeHtml(p.advisorNote)} (${escapeHtml(p.abntRule)})</p>` +
@@ -985,7 +1120,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
       .join('');
 
     const forensicHtmlBlock = activeRep.forensicIntegrity
-      ? `<h2>Escudo Forense (Integridade: ${activeRep.forensicIntegrity.integrityScore}/100)</h2><p>${escapeHtml(activeRep.forensicIntegrity.summary)} | Zero-Width: ${activeRep.forensicIntegrity.zeroWidthCount} | Homóglifos: ${activeRep.forensicIntegrity.homoglyphCount} | Bidi: ${activeRep.forensicIntegrity.bidiOverrideCount} | Datas/Páginas Anômalas: ${activeRep.forensicIntegrity.anomalousCitationCount}</p>`
+      ? `<h2>Escudo Forense (Integridade: ${activeRep.forensicIntegrity.integrityScore}/100)</h2><p>${escapeHtml(activeRep.forensicIntegrity.summary)} | Zero-Width: ${activeRep.forensicIntegrity.zeroWidthCount} | Homóglifos: ${activeRep.forensicIntegrity.homoglyphCount} | Bidi: ${activeRep.forensicIntegrity.bidiOverrideCount} | Datas/Páginas Anômalas: ${activeRep.forensicIntegrity.anomalousCitationCount} | Camadas Ocultas PDF: ${activeRep.forensicIntegrity.pdfHiddenLayersCount ?? 0}</p>`
       : '';
 
     const htmlDoc = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>${escapeHtml(activeRep.tccTitle)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:960px;margin:32px auto;padding:0 16px;color:#0f172a;line-height:1.6}h1,h2{color:#1e3a8a}table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}th,td{border:1px solid #cbd5e1;padding:8px 10px;text-align:left}th{background:#f1f5f9}.num{font-family:monospace;text-align:right;font-weight:700}.card{border:1px solid #cbd5e1;border-radius:10px;padding:14px;margin:12px 0;background:#f8fafc}.page-break{text-align:center;font-family:monospace;font-size:12px;color:#64748b;margin:18px 0 8px;border-bottom:1px dashed #cbd5e1;line-height:0.1em}.page-break span{background:#fff;padding:0 10px}.pdf-para{margin:8px 0;font-size:14px}.pnum{font-family:monospace;font-size:11px;color:#64748b;margin-right:6px}mark.high{background:#ffe4e6;color:#881337;padding:1px 3px;border-bottom:2px solid #e11d48}mark.mod{background:#fef3c7;color:#78350f;padding:1px 3px;border-bottom:1px solid #d97706}mark.abnt{background:#d1fae5;color:#065f46;padding:1px 3px;border-bottom:1px solid #10b981}</style></head><body><h1>Parecer de Integridade Acadêmica &amp; Verificação PDF (Estilo Plagius)</h1><p><strong>Título:</strong> ${escapeHtml(activeRep.tccTitle)}<br><strong>Orientando(a):</strong> ${escapeHtml(activeRep.studentName || '')}<br><strong>Orientador(a):</strong> ${escapeHtml(activeRep.advisorName || '')}<br><strong>Termômetro de Suspeita:</strong> ${escapeHtml(suspicionBanner)} | <strong>Originalidade:</strong> ${activeRep.originalityScore ?? 'N/D'}%${activeRep.pdfPagesCount ? ` | <strong>Páginas PDF:</strong> ${activeRep.pdfPagesCount}` : ''}</p><h2>Síntese</h2><p>${escapeHtml(activeRep.executiveSummary)}</p>${forensicHtmlBlock}${rankedTableRows ? `<h2>Fontes Encontradas (Ranking)</h2><table><thead><tr><th>#</th><th>Fonte</th><th>Domínio</th><th class="num">% Doc</th><th class="num">Máx</th><th class="num">Frases</th></tr></thead><tbody>${rankedTableRows}</tbody></table>` : ''}<h2>Documento Reconstruído com Realce Frase a Frase</h2>${continuousPdfHtml}<h2>Auditoria Detalhada por Parágrafo &amp; Sugestões ABNT</h2>${htmlRows}</body></html>`;
@@ -998,6 +1133,60 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     a.click();
     URL.revokeObjectURL(url);
     setUiNotice({ type: 'success', text: 'Parecer completo estilo Plagius exportado em formato HTML.' });
+  };
+
+  // Exportação em CSV (UTF-8 com BOM para Excel/Calc) da auditoria parágrafo a parágrafo
+  const handleExportParagraphsCsv = () => {
+    const activeRep = effectiveReport;
+    if (!activeRep) return;
+    const csvEscape = (val: unknown) => {
+      const str = String(val ?? '').replace(/\r?\n/g, ' ');
+      return `"${str.replace(/"/g, '""')}"`;
+    };
+    const headers = [
+      'Paragrafo',
+      'Pagina',
+      'Status',
+      'Palavras',
+      'Contencao_k5_%',
+      'Radicais_%',
+      'Sinonimos_%',
+      'SkipGram_%',
+      'EN_PT_%',
+      'Fonte_Principal',
+      'Regra_ABNT',
+      'Diagnostico',
+      'Trecho',
+    ];
+    const rows = activeRep.paragraphs.map((p) =>
+      [
+        `§ ${p.paragraphNumber}`,
+        p.pageNumber || '',
+        p.status,
+        p.wordCount,
+        p.containmentPercent ?? p.similarityPercentage ?? '',
+        p.lexicalOverlapPercent ?? 0,
+        p.synonymParaphrasePercent ?? 0,
+        p.skipGramPercent ?? 0,
+        p.crossLingualPercent ?? 0,
+        p.matchedSourceHint || p.matchedSources?.[0]?.title || '',
+        p.abntRule,
+        p.description,
+        p.excerpt,
+      ]
+        .map(csvEscape)
+        .join(';')
+    );
+    const csvContent = `\uFEFF${headers.join(';')}\n${rows.join('\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeSlug = (activeRep.tccTitle || 'relatorio-tcc').toLowerCase().replace(/[^a-z0-9]+/gi, '-').slice(0, 40);
+    a.href = url;
+    a.download = `${safeSlug}-paragrafos.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setUiNotice({ type: 'success', text: 'Planilha CSV com todos os parágrafos e métricas forenses exportada.' });
   };
 
   // Realça trechos coincidentes e citações formais de maneira segura com fragmentos React
@@ -1084,22 +1273,50 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
     return <>{nodes}</>;
   };
 
-  // Filtragem de parágrafos no relatório ativo (respeitando recálculo ao vivo)
+  // Filtragem, busca textual e ordenação de parágrafos no relatório ativo
   const filteredParagraphs = useMemo(() => {
     if (!effectiveReport) return [];
+    let list = effectiveReport.paragraphs;
     switch (paragraphFilter) {
       case 'advisor':
-        return effectiveReport.paragraphs.filter((p) => p.status === 'atencao_orientador');
+        list = list.filter((p) => p.status === 'atencao_orientador');
+        break;
       case 'abnt':
-        return effectiveReport.paragraphs.filter((p) => p.status === 'inconformidade_abnt');
+        list = list.filter((p) => p.status === 'inconformidade_abnt');
+        break;
       case 'critical':
-        return effectiveReport.paragraphs.filter((p) => p.status === 'risco_plagio_critico');
+        list = list.filter((p) => p.status === 'risco_plagio_critico');
+        break;
       case 'regular':
-        return effectiveReport.paragraphs.filter((p) => p.status === 'regular');
+        list = list.filter((p) => p.status === 'regular');
+        break;
       default:
-        return effectiveReport.paragraphs;
+        break;
     }
-  }, [effectiveReport, paragraphFilter]);
+    const q = paragraphSearch.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (p) =>
+          p.excerpt.toLowerCase().includes(q) ||
+          p.description.toLowerCase().includes(q) ||
+          (p.matchedSourceHint || p.matchedSources?.[0]?.title || '').toLowerCase().includes(q) ||
+          String(p.paragraphNumber) === q.replace(/^§/, '')
+      );
+    }
+    if (paragraphSort === 'risk') {
+      const riskScore = (p: ParagraphAnalysisItem) =>
+        Math.max(
+          p.containmentPercent ?? 0,
+          p.similarityPercentage ?? 0,
+          p.skipGramPercent ?? 0,
+          p.synonymParaphrasePercent ?? 0,
+          p.crossLingualPercent ?? 0,
+          p.lexicalOverlapPercent ?? 0
+        );
+      list = [...list].sort((a, b) => riskScore(b) - riskScore(a) || a.paragraphNumber - b.paragraphNumber);
+    }
+    return list;
+  }, [effectiveReport, paragraphFilter, paragraphSearch, paragraphSort]);
 
   const wordCount = tccText.trim() ? tccText.trim().split(/\s+/).filter(Boolean).length : 0;
   const paragraphEstimate = tccText.trim() ? tccText.split(/\n\s*\n/).filter((p) => p.trim().length > 10).length : 0;
@@ -1800,6 +2017,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                       setPdfPagesEstimate(null);
                       setPdfParagraphPages([]);
                       setRemovedHeadersFootersCount(0);
+                      setPdfHiddenLayersCount(0);
                       setWasOcrUsed(false);
                       setFormatNotice(null);
                       setExcludedSourceKeys([]);
@@ -1823,17 +2041,17 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
           </div>
         )}
 
-        {/* Comparação Direta Opcional com Documento(s)-Base (Múltiplos PDFs / Artigos / Rascunhos) */}
+        {/* Comparação Direta Opcional com Documento(s)-Base (Múltiplos PDFs / Artigos / URL / DOI / Rascunhos) */}
         <div className="bg-slate-50/70 dark:bg-slate-950/60 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <GitCompare size={14} className="text-indigo-600 dark:text-indigo-400" />
               <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                Comparação Direta PDF-contra-PDF / Arquivos Locais (Opcional, até 4 PDFs)
+                Comparação Direta PDF-contra-PDF / Arquivos Locais / URL ou DOI (até 6 fontes)
               </span>
               {(referenceText.trim().length >= 25 || additionalReferenceDocs.length > 0) && (
                 <span className="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                  {additionalReferenceDocs.length > 0 ? `${additionalReferenceDocs.length} PDF(s)/Arq(s)` : 'Texto ativo'}
+                  {additionalReferenceDocs.length > 0 ? `${additionalReferenceDocs.length} fonte(s)` : 'Texto ativo'}
                 </span>
               )}
             </div>
@@ -1843,13 +2061,42 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
               onClick={() => setShowReferenceComparison(!showReferenceComparison)}
               className="text-xs text-indigo-600 dark:text-indigo-400 font-semibold hover:underline flex items-center gap-1 cursor-pointer"
             >
-              <span>{showReferenceComparison ? 'Ocultar Documentos-Base' : 'Comparar com Outros PDFs'}</span>
+              <span>{showReferenceComparison ? 'Ocultar Documentos-Base' : 'Comparar com Outros PDFs / URL'}</span>
               <ChevronDown size={13} className={`transform transition ${showReferenceComparison ? 'rotate-180' : ''}`} />
             </button>
           </div>
 
           {showReferenceComparison && (
             <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+              {/* Extração anti-SSRF por URL pública ou DOI */}
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                  <Link2 size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={referenceUrlInput}
+                    onChange={(e) => setReferenceUrlInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleExtractReferenceUrl();
+                      }
+                    }}
+                    placeholder="Cole uma URL pública (SciELO, artigo Web) ou DOI (ex: 10.1590/...) para cruzar diretamente..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExtractReferenceUrl}
+                  disabled={isExtractingUrl || !referenceUrlInput.trim() || additionalReferenceDocs.length >= 6}
+                  className="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white transition flex items-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap disabled:opacity-50"
+                >
+                  {isExtractingUrl ? <Loader2 size={13} className="animate-spin" /> : <Globe size={13} />}
+                  <span>{isExtractingUrl ? 'Extraindo...' : 'Extrair URL / DOI'}</span>
+                </button>
+              </div>
+
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
@@ -1869,19 +2116,20 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                 <button
                   type="button"
                   onClick={() => referenceFileInputRef.current?.click()}
-                  disabled={isExtractingReference || additionalReferenceDocs.length >= 4}
-                  className="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
+                  disabled={isExtractingReference || additionalReferenceDocs.length >= 6}
+                  className="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50 whitespace-nowrap"
                 >
                   {isExtractingReference ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
                   <span>{isExtractingReference ? 'Extraindo...' : 'Anexar PDFs / DOCXs de Referência'}</span>
                 </button>
-                {(referenceText || additionalReferenceDocs.length > 0) && (
+                {(referenceText || additionalReferenceDocs.length > 0 || referenceUrls.length > 0) && (
                   <button
                     type="button"
                     onClick={() => {
                       setReferenceText('');
                       setReferenceTitle('');
                       setAdditionalReferenceDocs([]);
+                      setReferenceUrls([]);
                     }}
                     className="px-3 py-1.5 text-xs font-semibold rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-slate-200 dark:border-slate-800 cursor-pointer shrink-0"
                   >
@@ -1897,18 +2145,25 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                       key={docItem.id}
                       className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs text-slate-700 dark:text-slate-200"
                     >
-                      <Paperclip size={12} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      {docItem.sourceUrl ? (
+                        <Globe size={12} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      ) : (
+                        <Paperclip size={12} className="text-indigo-600 dark:text-indigo-400 shrink-0" />
+                      )}
                       <span className="font-medium truncate max-w-[180px]">{docItem.title}</span>
                       <span className="text-[10px] font-mono tabular-nums text-slate-400">
                         {docItem.wordCount} pal.
                       </span>
                       <button
                         type="button"
-                        onClick={() =>
-                          setAdditionalReferenceDocs((prev) => prev.filter((d) => d.id !== docItem.id))
-                        }
+                        onClick={() => {
+                          setAdditionalReferenceDocs((prev) => prev.filter((d) => d.id !== docItem.id));
+                          if (docItem.sourceUrl) {
+                            setReferenceUrls((prev) => prev.filter((u) => u !== docItem.sourceUrl));
+                          }
+                        }}
                         className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                        title="Remover arquivo de comparação"
+                        title="Remover fonte de comparação"
                       >
                         <X size={12} />
                       </button>
@@ -1924,6 +2179,198 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                 placeholder="Opcional: cole texto extra de algum artigo/rascunho anterior para cruzamento direto shingle-a-shingle..."
                 className="w-full p-3 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 leading-relaxed"
               />
+            </div>
+          )}
+        </div>
+
+        {/* Matriz de Colusão em Lote (Multi-PDFs locais N×N) */}
+        <div className="bg-slate-50/70 dark:bg-slate-950/60 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Layers size={14} className="text-blue-600 dark:text-blue-400" />
+              <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                Matriz de Colusão em Lote (Multi-PDFs da Turma / Banca, até 10 arquivos)
+              </span>
+              {cohortResult && cohortResult.flaggedPairsCount > 0 && (
+                <span className="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800">
+                  {cohortResult.flaggedPairsCount} par(es) com sobreposição
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCohortMatrix(!showCohortMatrix)}
+              className="text-xs text-blue-600 dark:text-blue-400 font-semibold hover:underline flex items-center gap-1 cursor-pointer"
+            >
+              <span>{showCohortMatrix ? 'Ocultar Matriz N×N' : 'Comparar Lote de PDFs'}</span>
+              <ChevronDown size={13} className={`transform transition ${showCohortMatrix ? 'rotate-180' : ''}`} />
+            </button>
+          </div>
+
+          {showCohortMatrix && (
+            <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="file"
+                  multiple
+                  ref={cohortFileInputRef}
+                  accept=".pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.doc,application/msword,.txt,text/plain"
+                  onChange={(e) => e.target.files && handleCohortFilesChange(e.target.files)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => cohortFileInputRef.current?.click()}
+                  disabled={isExtractingCohort || cohortDocs.length >= 10}
+                  className="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  {isExtractingCohort ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
+                  <span>{isExtractingCohort ? 'Lendo lote...' : 'Carregar PDFs / DOCXs do Lote'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleIncludeCurrentTccInCohort}
+                  className="px-3 py-1.5 text-xs font-semibold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer whitespace-nowrap"
+                >
+                  Incluir TCC Principal
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRunCohortMatrix}
+                  disabled={cohortDocs.length < 2}
+                  className="px-3.5 py-1.5 text-xs font-semibold rounded-xl bg-blue-600 hover:bg-blue-700 text-white transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+                >
+                  Calcular Matriz ({cohortDocs.length} docs)
+                </button>
+                {cohortDocs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCohortDocs([]);
+                      setCohortResult(null);
+                    }}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-xl text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 border border-slate-200 dark:border-slate-800 cursor-pointer"
+                  >
+                    Limpar Lote
+                  </button>
+                )}
+              </div>
+
+              {cohortDocs.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {cohortDocs.map((cd, idx) => (
+                    <div
+                      key={cd.id}
+                      className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs"
+                    >
+                      <span className="font-mono text-[10px] font-bold text-slate-400">#{idx + 1}</span>
+                      <span className="font-medium text-slate-800 dark:text-slate-200 truncate max-w-[160px]">{cd.title}</span>
+                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">{cd.wordCount}p</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = cohortDocs.filter((x) => x.id !== cd.id);
+                          setCohortDocs(next);
+                          setCohortResult(next.length >= 2 ? compareDocumentCohort(next) : null);
+                        }}
+                        className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {cohortResult && (
+                <div className="space-y-3">
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                    <table className="w-full text-[11px] font-mono tabular-nums border-collapse">
+                      <thead>
+                        <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                          <th className="p-2 text-left border-b border-slate-200 dark:border-slate-700">Documento</th>
+                          {cohortResult.documents.map((d, idx) => (
+                            <th key={d.id} className="p-2 text-center border-b border-slate-200 dark:border-slate-700" title={d.title}>
+                              #{idx + 1}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {cohortResult.documents.map((rowDoc, rIdx) => (
+                          <tr key={rowDoc.id} className="border-b border-slate-100 dark:border-slate-800 last:border-none">
+                            <td className="p-2 font-sans font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[180px]" title={rowDoc.title}>
+                              #{rIdx + 1} {rowDoc.title}
+                            </td>
+                            {cohortResult.documents.map((colDoc, cIdx) => {
+                              if (rIdx === cIdx) {
+                                return (
+                                  <td key={colDoc.id} className="p-2 text-center text-slate-400 bg-slate-50 dark:bg-slate-950/60">
+                                    —
+                                  </td>
+                                );
+                              }
+                              const cell = cohortResult.pairs.find(
+                                (m) =>
+                                  (m.docAId === rowDoc.id && m.docBId === colDoc.id) ||
+                                  (m.docBId === rowDoc.id && m.docAId === colDoc.id)
+                              );
+                              const sim = cell?.overallPairScore ?? 0;
+                              const cellCls =
+                                sim >= 25
+                                  ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 font-bold'
+                                  : sim >= 12
+                                  ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 font-bold'
+                                  : 'text-slate-600 dark:text-slate-400';
+                              return (
+                                <td
+                                  key={colDoc.id}
+                                  className={`p-2 text-center ${cellCls}`}
+                                  title={`${rowDoc.title} ↔ ${colDoc.title}: ${sim}% (Sinônimos: ${cell?.synonymParaphrasePercent ?? 0}%, Radicais: ${cell?.lexicalOverlapPercent ?? 0}%)`}
+                                >
+                                  {sim}%
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {(() => {
+                    const flaggedPairs = cohortResult.pairs.filter((p) => p.overallPairScore >= 12);
+                    if (flaggedPairs.length === 0) return null;
+                    return (
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-rose-700 dark:text-rose-300 block">
+                          Pares Sinalizados com Colusão ou Reciclagem Substancial:
+                        </span>
+                        {flaggedPairs.map((pair, pIdx) => (
+                          <div
+                            key={pIdx}
+                            className="p-2.5 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <strong className="text-rose-900 dark:text-rose-100">
+                                {pair.docATitle} ↔ {pair.docBTitle}
+                              </strong>
+                              {pair.sharedExcerpts[0] && (
+                                <p className="text-[11px] text-rose-800/80 dark:text-rose-200/80 italic truncate">
+                                  "{pair.sharedExcerpts[0]}"
+                                </p>
+                              )}
+                            </div>
+                            <span className="font-mono text-xs font-bold text-rose-700 dark:text-rose-300 whitespace-nowrap shrink-0">
+                              {pair.overallPairScore}% (Sinôn.: {pair.synonymParaphrasePercent}%, Radicais: {pair.lexicalOverlapPercent}%)
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -3181,6 +3628,14 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                                   <span>Radicais: {item.lexicalOverlapPercent}%</span>
                                 </>
                               )}
+                              {typeof item.synonymParaphrasePercent === 'number' && item.synonymParaphrasePercent > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="text-fuchsia-700 dark:text-fuchsia-300">
+                                    Sinônimos: {item.synonymParaphrasePercent}%
+                                  </span>
+                                </>
+                              )}
                             </div>
                             <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-300 italic bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
                               "{item.matchedExcerpt || comparatorData.source.sampleExcerpts[cIdx] || comparatorData.source.sampleExcerpts[0] || 'Coincidência estrutural de paráfrase/radicais ou tradução interlingual frente ao conteúdo indexado desta fonte.'}"
@@ -3482,7 +3937,7 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 font-mono tabular-nums text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 font-mono tabular-nums text-xs">
                     <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                       <span className="text-[10px] text-slate-400 block">Caracteres Zero-Width</span>
                       <strong className="text-lg text-slate-900 dark:text-white">
@@ -3505,6 +3960,12 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                       <span className="text-[10px] text-slate-400 block">Datas / Páginas Anômalas</span>
                       <strong className="text-lg text-slate-900 dark:text-white">
                         {effectiveReport.forensicIntegrity.anomalousCitationCount}
+                      </strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                      <span className="text-[10px] text-slate-400 block">Camadas Ocultas PDF</span>
+                      <strong className="text-lg text-slate-900 dark:text-white">
+                        {effectiveReport.forensicIntegrity.pdfHiddenLayersCount ?? 0}
                       </strong>
                     </div>
                   </div>
@@ -3664,68 +4125,104 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
           {/* TAB 2: PARÁGRAFOS DETALHADOS COM ATENÇÃO DO ORIENTADOR E SUGESTÕES ABNT */}
           {activeTab === 'paragraphs' && (
             <div className="space-y-4">
-              {/* Filtro de Parágrafos */}
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 dark:bg-slate-950/50 p-3 rounded-2xl border border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-1.5 text-xs text-slate-500 font-semibold">
-                  <Filter size={14} />
-                  <span>Filtrar parágrafos por status:</span>
+              {/* Filtro, Busca, Ordenação e Exportação CSV de Parágrafos */}
+              <div className="bg-slate-50 dark:bg-slate-950/50 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-1.5 text-xs text-slate-500 font-semibold">
+                    <Filter size={14} />
+                    <span>Filtrar parágrafos por status:</span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      onClick={() => setParagraphFilter('all')}
+                      className={`px-2.5 py-1 text-xs rounded-lg font-medium transition cursor-pointer ${
+                        paragraphFilter === 'all'
+                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100'
+                      }`}
+                    >
+                      Todos ({effectiveReport.paragraphs.length})
+                    </button>
+
+                    <button
+                      onClick={() => setParagraphFilter('advisor')}
+                      className={`px-2.5 py-1 text-xs rounded-lg font-medium transition flex items-center gap-1 cursor-pointer ${
+                        paragraphFilter === 'advisor'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                      }`}
+                    >
+                      <span>Atenção Orientador ({effectiveReport.advisorAttentionCount})</span>
+                    </button>
+
+                    <button
+                      onClick={() => setParagraphFilter('abnt')}
+                      className={`px-2.5 py-1 text-xs rounded-lg font-medium transition flex items-center gap-1 cursor-pointer ${
+                        paragraphFilter === 'abnt'
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300'
+                      }`}
+                    >
+                      <span>Inconformidades ABNT ({effectiveReport.abntIssuesCount})</span>
+                    </button>
+
+                    <button
+                      onClick={() => setParagraphFilter('critical')}
+                      className={`px-2.5 py-1 text-xs rounded-lg font-medium transition flex items-center gap-1 cursor-pointer ${
+                        paragraphFilter === 'critical'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
+                      }`}
+                    >
+                      <span>Cópia Suspeita</span>
+                    </button>
+
+                    <button
+                      onClick={() => setParagraphFilter('regular')}
+                      className={`px-2.5 py-1 text-xs rounded-lg font-medium transition flex items-center gap-1 cursor-pointer ${
+                        paragraphFilter === 'regular'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                      }`}
+                    >
+                      <span>Conforme</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    onClick={() => setParagraphFilter('all')}
-                    className={`px-2.5 py-1 text-xs rounded-lg font-medium transition cursor-pointer ${
-                      paragraphFilter === 'all'
-                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                        : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100'
-                    }`}
-                  >
-                    Todos ({effectiveReport.paragraphs.length})
-                  </button>
-
-                  <button
-                    onClick={() => setParagraphFilter('advisor')}
-                    className={`px-2.5 py-1 text-xs rounded-lg font-medium transition flex items-center gap-1 cursor-pointer ${
-                      paragraphFilter === 'advisor'
-                        ? 'bg-amber-600 text-white'
-                        : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
-                    }`}
-                  >
-                    <span>Atenção Orientador ({effectiveReport.advisorAttentionCount})</span>
-                  </button>
-
-                  <button
-                    onClick={() => setParagraphFilter('abnt')}
-                    className={`px-2.5 py-1 text-xs rounded-lg font-medium transition flex items-center gap-1 cursor-pointer ${
-                      paragraphFilter === 'abnt'
-                        ? 'bg-indigo-600 text-white'
-                        : 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300'
-                    }`}
-                  >
-                    <span>Inconformidades ABNT ({effectiveReport.abntIssuesCount})</span>
-                  </button>
-
-                  <button
-                    onClick={() => setParagraphFilter('critical')}
-                    className={`px-2.5 py-1 text-xs rounded-lg font-medium transition flex items-center gap-1 cursor-pointer ${
-                      paragraphFilter === 'critical'
-                        ? 'bg-rose-600 text-white'
-                        : 'bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-300'
-                    }`}
-                  >
-                    <span>Cópia Suspeita</span>
-                  </button>
-
-                  <button
-                    onClick={() => setParagraphFilter('regular')}
-                    className={`px-2.5 py-1 text-xs rounded-lg font-medium transition flex items-center gap-1 cursor-pointer ${
-                      paragraphFilter === 'regular'
-                        ? 'bg-emerald-600 text-white'
-                        : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
-                    }`}
-                  >
-                    <span>Conforme</span>
-                  </button>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                  <div className="relative flex-1">
+                    <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={paragraphSearch}
+                      onChange={(e) => setParagraphSearch(e.target.value)}
+                      placeholder="Buscar por trecho, fonte, número (§) ou regra ABNT..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-1">
+                      <ArrowUpDown size={13} className="text-slate-400" />
+                      <select
+                        value={paragraphSort}
+                        onChange={(e) => setParagraphSort(e.target.value as 'order' | 'risk')}
+                        className="text-xs bg-transparent text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                      >
+                        <option value="order">Ordem do Documento (§)</option>
+                        <option value="risk">Maior Risco Primeiro</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleExportParagraphsCsv}
+                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs transition flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <FileDown size={13} />
+                      <span>Exportar CSV</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -3825,6 +4322,14 @@ export const AntiplagiarismTccView: React.FC<AntiplagiarismTccViewProps> = ({
                               title="Sobreposição de radicais sem stopwords (indicador de paráfrase)"
                             >
                               Radicais: {p.lexicalOverlapPercent}%
+                            </span>
+                          )}
+                          {typeof p.synonymParaphrasePercent === 'number' && p.synonymParaphrasePercent > 0 && (
+                            <span
+                              className="text-[11px] font-mono tabular-nums font-semibold text-fuchsia-700 dark:text-fuchsia-300"
+                              title="Sobreposição semântica via normalização de sinônimos (paráfrase inteligente)"
+                            >
+                              Sinônimos: {p.synonymParaphrasePercent}%
                             </span>
                           )}
                           {typeof p.skipGramPercent === 'number' && p.skipGramPercent > 0 && (
