@@ -84,7 +84,7 @@ self.addEventListener('notificationclick', (event) => {
   const notification = event.notification;
   const action = event.action;
   const notifData = notification.data || {};
-  const targetUrl = notifData.url || '/';
+  const rawTargetUrl = notifData.url || '/';
 
   // Fecha a notificação imediatamente
   notification.close();
@@ -94,33 +94,77 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  // Foco ou abertura de nova janela com direcionamento inteligente
+  let resolvedUrl = `${self.location.origin}/`;
+  try {
+    const parsed = new URL(rawTargetUrl, self.location.origin);
+    if (
+      parsed.origin === self.location.origin &&
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+    ) {
+      resolvedUrl = parsed.href;
+    }
+  } catch {
+    resolvedUrl = `${self.location.origin}/`;
+  }
+
   event.waitUntil(
-    self.clients
-      .matchAll({ type: 'window', includeUncontrolled: true })
-      .then((clientList) => {
-        // Se houver uma aba existente da WikiWorldWeb aberta, traz para primeiro plano
-        for (const client of clientList) {
-          if ('focus' in client) {
-            client.focus();
-            if ('navigate' in client && targetUrl && targetUrl !== '/') {
-              client.navigate(targetUrl);
+    (async () => {
+      try {
+        const clientList = await self.clients.matchAll({
+          type: 'window',
+          includeUncontrolled: true,
+        });
+
+        const sameOriginClients = clientList.filter(
+          (c) => typeof c.url === 'string' && c.url.startsWith(self.location.origin)
+        );
+        const preferredClient =
+          sameOriginClients.find((c) => c.focused) || sameOriginClients[0] || null;
+
+        if (preferredClient) {
+          try {
+            if ('focus' in preferredClient) {
+              await preferredClient.focus();
             }
-            // Envia mensagem informando à aplicação sobre a notificação clicada
-            client.postMessage({
-              type: 'WIKI_NOTIFICATION_CLICKED',
-              action: action,
-              data: notifData,
-            });
-            return;
+          } catch {
+            // Ignora falha de foco caso bloqueada pelo navegador
           }
+
+          try {
+            preferredClient.postMessage({
+              type: 'WIKI_NOTIFICATION_CLICKED',
+              action,
+              data: {
+                ...notifData,
+                url: resolvedUrl,
+              },
+            });
+          } catch {
+            // Ignora caso postMessage falhe
+          }
+
+          if (
+            'navigate' in preferredClient &&
+            resolvedUrl !== preferredClient.url &&
+            resolvedUrl !== `${self.location.origin}/`
+          ) {
+            try {
+              await preferredClient.navigate(resolvedUrl);
+            } catch {
+              // Em clientes não-controlados ou context-locked, client.navigate lança TypeError;
+              // a navegação já foi encaminhada via postMessage acima.
+            }
+          }
+          return;
         }
 
-        // Se nenhuma janela estiver aberta, abre uma nova
         if (self.clients.openWindow) {
-          return self.clients.openWindow(targetUrl);
+          await self.clients.openWindow(resolvedUrl);
         }
-      })
+      } catch {
+        // Previne unhandled promise rejection no Service Worker
+      }
+    })()
   );
 });
 

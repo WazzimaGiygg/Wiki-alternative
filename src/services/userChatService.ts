@@ -13,6 +13,7 @@ import {
   serverTimestamp,
   Unsubscribe,
 } from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
 import { getDbSafe, getAuthSafe } from './firebase';
 import { StorageService } from './storageService';
 import { UserChatConversation, UserChatMessage, UserProfile } from '../types';
@@ -181,41 +182,67 @@ export class UserChatService {
     onUpdate(initialLocal);
 
     const db = getDbSafe();
-    if (!db) {
+    const auth = getAuthSafe();
+    if (!db || !auth) {
       return () => {};
     }
 
-    try {
-      const chatsRef = collection(db, 'user_chats');
-      const q = query(chatsRef, where('participants', 'array-contains', currentUid));
+    let snapshotUnsub: Unsubscribe | null = null;
+    let authUnsub: Unsubscribe | null = null;
+    let disposed = false;
 
-      const unsub = onSnapshot(
-        q,
-        (snap) => {
-          const remoteList: UserChatConversation[] = [];
-          snap.forEach((d) => {
-            const data = d.data() as UserChatConversation;
-            remoteList.push(data);
-          });
+    const attachListenerIfAuthorized = (fbUid: string | null) => {
+      if (disposed) return;
+      if (snapshotUnsub) {
+        snapshotUnsub();
+        snapshotUnsub = null;
+      }
 
-          // Ordena por data de atualização mais recente
-          remoteList.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+      // A regra Firestore exige request.auth.uid in resource.data.participants.
+      // Se não houver sessão Firebase Auth com este mesmo UID, mantém cache local sem disparar erro de permissão.
+      if (!fbUid || fbUid !== currentUid) {
+        return;
+      }
 
-          saveLocalConversations(currentUid, remoteList);
-          onUpdate(remoteList);
-        },
-        (error) => {
-          console.warn('[UserChatService] Erro no listener de conversas:', error);
-          // Continua exibindo dados do cache local
-          onUpdate(getLocalConversations(currentUid));
-        }
-      );
+      try {
+        const chatsRef = collection(db, 'user_chats');
+        const q = query(chatsRef, where('participants', 'array-contains', fbUid));
 
-      return unsub;
-    } catch (e) {
-      console.warn('[UserChatService] Falha ao iniciar subscribeToConversations:', e);
-      return () => {};
-    }
+        snapshotUnsub = onSnapshot(
+          q,
+          (snap) => {
+            const remoteList: UserChatConversation[] = [];
+            snap.forEach((d) => {
+              remoteList.push(d.data() as UserChatConversation);
+            });
+
+            remoteList.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
+            saveLocalConversations(currentUid, remoteList);
+            onUpdate(remoteList);
+          },
+          (error: any) => {
+            if (error?.code !== 'permission-denied') {
+              console.warn('[UserChatService] Erro no listener de conversas:', error);
+            }
+            onUpdate(getLocalConversations(currentUid));
+          }
+        );
+      } catch (e) {
+        console.warn('[UserChatService] Falha ao iniciar subscribeToConversations:', e);
+      }
+    };
+
+    attachListenerIfAuthorized(auth.currentUser?.uid || null);
+    authUnsub = onAuthStateChanged(auth, (fbUser) => {
+      attachListenerIfAuthorized(fbUser?.uid || null);
+    });
+
+    return () => {
+      disposed = true;
+      if (snapshotUnsub) snapshotUnsub();
+      if (authUnsub) authUnsub();
+    };
   }
 
   /**
@@ -235,40 +262,58 @@ export class UserChatService {
     onUpdate(initialLocal);
 
     const db = getDbSafe();
-    if (!db) {
+    const auth = getAuthSafe();
+    const fbUid = auth?.currentUser?.uid || null;
+    if (!db || !fbUid) {
       return () => {};
     }
 
-    try {
-      const messagesRef = collection(db, 'user_chats', chatId, 'messages');
-      const q = query(messagesRef, orderBy('timestamp', 'asc'), limit(150));
+    let disposed = false;
+    let unsub: Unsubscribe | null = null;
 
-      const unsub = onSnapshot(
-        q,
-        (snap) => {
-          const msgs: UserChatMessage[] = [];
-          snap.forEach((d) => {
-            const data = d.data() as UserChatMessage;
-            msgs.push({
-              ...data,
-              id: d.id,
+    // Verifica primeiro se o documento pai user_chats/{chatId} existe e se o usuário é participante,
+    // evitando permission-denied na subcoleção messages antes da primeira mensagem ser gravada.
+    getDoc(doc(db, 'user_chats', chatId))
+      .then((chatSnap) => {
+        if (disposed || !chatSnap.exists()) return;
+        const data = chatSnap.data() as Partial<UserChatConversation>;
+        const participants = Array.isArray(data?.participants) ? data.participants : [];
+        if (!participants.includes(fbUid)) return;
+
+        const messagesRef = collection(db, 'user_chats', chatId, 'messages');
+        const q = query(messagesRef, orderBy('timestamp', 'asc'), limit(150));
+
+        unsub = onSnapshot(
+          q,
+          (snap) => {
+            const msgs: UserChatMessage[] = [];
+            snap.forEach((d) => {
+              const msgData = d.data() as UserChatMessage;
+              msgs.push({
+                ...msgData,
+                id: d.id,
+              });
             });
-          });
 
-          saveLocalMessages(chatId, msgs);
-          onUpdate(msgs);
-        },
-        (error) => {
-          console.warn('[UserChatService] Erro no listener de mensagens:', error);
-          onUpdate(getLocalMessages(chatId));
-        }
-      );
+            saveLocalMessages(chatId, msgs);
+            onUpdate(msgs);
+          },
+          (error: any) => {
+            if (error?.code !== 'permission-denied') {
+              console.warn('[UserChatService] Erro no listener de mensagens:', error);
+            }
+            onUpdate(getLocalMessages(chatId));
+          }
+        );
+      })
+      .catch(() => {
+        // Documento pai inacessível ou inexistente; mantém cache local
+      });
 
-      return unsub;
-    } catch (e) {
-      console.warn('[UserChatService] Falha ao iniciar subscribeToMessages:', e);
-      return () => {};
-    }
+    return () => {
+      disposed = true;
+      if (unsub) unsub();
+    };
   }
 
   /**
@@ -414,10 +459,13 @@ export class UserChatService {
     }
 
     const db = getDbSafe();
-    if (!db) return;
+    const authUid = getAuthSafe()?.currentUser?.uid || null;
+    if (!db || !authUid || authUid !== currentUid) return;
 
     try {
       const chatDocRef = doc(db, 'user_chats', chatId);
+      const chatSnap = await getDoc(chatDocRef);
+      if (!chatSnap.exists()) return;
       await setDoc(
         chatDocRef,
         {
@@ -427,8 +475,8 @@ export class UserChatService {
         },
         { merge: true }
       );
-    } catch (e) {
-      // Erro silencioso em leitura
+    } catch {
+      // Erro silencioso em leitura/atualização
     }
   }
 
@@ -455,7 +503,8 @@ export class UserChatService {
       saveLocalMessages(chatId, localMsgs);
     }
 
-    if (!db) return;
+    const authUid = getAuthSafe()?.currentUser?.uid || null;
+    if (!db || !authUid) return;
 
     try {
       const msgDocRef = doc(db, 'user_chats', chatId, 'messages', messageId);
@@ -465,10 +514,10 @@ export class UserChatService {
         const currentReactions = data.reactions || {};
         const currentList = currentReactions[emoji] || [];
         let updatedList: string[];
-        if (currentList.includes(userUid)) {
-          updatedList = currentList.filter((u) => u !== userUid);
+        if (currentList.includes(authUid)) {
+          updatedList = currentList.filter((u) => u !== authUid);
         } else {
-          updatedList = [...currentList, userUid];
+          updatedList = [...currentList, authUid];
         }
 
         await updateDoc(msgDocRef, {

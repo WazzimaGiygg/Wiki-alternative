@@ -34,6 +34,37 @@ import {
 } from '../utils/infoboxCatalog';
 import { extractAllCategoriesFromArticle } from '../utils/categoryResolver';
 
+function isFounderVerifiedAdminAuth(): boolean {
+  const fbUser = getAuthSafe()?.currentUser;
+  return Boolean(
+    fbUser && fbUser.email === 'pedrohenriquecardonaperes@gmail.com' && fbUser.emailVerified
+  );
+}
+
+function canSyncUserDocInFirestore(targetUid?: string | null): boolean {
+  if (!targetUid) return false;
+  const fbUser = getAuthSafe()?.currentUser;
+  if (!fbUser) return false;
+  return fbUser.uid === targetUid || isFounderVerifiedAdminAuth();
+}
+
+function buildSafeUserDocUpdatePayload(user: UserProfile, removeAvatar: boolean): Record<string, any> {
+  const payload: Record<string, any> = { ...user };
+  if (removeAvatar) {
+    delete payload.photoURL;
+    payload.photoURL = deleteField();
+  }
+  if (!isFounderVerifiedAdminAuth()) {
+    delete payload.role;
+    delete payload.group;
+    delete payload.permissions;
+    delete payload.isBanned;
+    delete payload.uid;
+    delete payload.id;
+  }
+  return payload;
+}
+
 export class EditConflictError extends Error {
   currentServerArticle: WikiArticle;
   baseVersion: number;
@@ -3342,18 +3373,23 @@ export const StorageService = {
 
       await this.saveCommunityUser(newUserPage);
 
-      // Persistir no Firestore nas coleções 'userpage' e 'users' com chave newUserPage.uid
-      if (firebaseActive && db) {
+      // Persistir no Firestore nas coleções 'userpage' e 'users' somente com autorização do próprio UID ou Admin
+      if (firebaseActive && db && canSyncUserDocInFirestore(newUserPage.uid)) {
         try {
           const firestorePayload: any = { ...newUserPage };
+          if (!isFounderVerifiedAdminAuth() && firestorePayload.role === 'admin') {
+            firestorePayload.role = 'editor';
+          }
           if (hasAvatarRemovedNew) {
             delete firestorePayload.photoURL;
             firestorePayload.photoURL = deleteField();
           }
           await setDoc(doc(db, 'userpage', newUserPage.uid), firestorePayload, { merge: true });
           await setDoc(doc(db, 'users', newUserPage.uid), firestorePayload, { merge: true });
-        } catch (err) {
-          console.warn('[StorageService] Erro ao sincronizar nova userpage no Firestore:', err);
+        } catch (err: any) {
+          if (err?.code !== 'permission-denied') {
+            console.warn('[StorageService] Erro ao sincronizar nova userpage no Firestore:', err);
+          }
         }
       }
 
@@ -3389,17 +3425,15 @@ export const StorageService = {
 
       await this.saveCommunityUser(updated);
 
-      if (firebaseActive && db) {
+      if (firebaseActive && db && canSyncUserDocInFirestore(updated.uid)) {
         try {
-          const firestorePayload: any = { ...updated };
-          if (hasAvatarRemovedExisting) {
-            delete firestorePayload.photoURL;
-            firestorePayload.photoURL = deleteField();
-          }
+          const firestorePayload = buildSafeUserDocUpdatePayload(updated, hasAvatarRemovedExisting);
           await setDoc(doc(db, 'userpage', updated.uid), firestorePayload, { merge: true });
           await setDoc(doc(db, 'users', updated.uid), firestorePayload, { merge: true });
-        } catch (err) {
-          console.warn('[StorageService] Erro ao atualizar userpage no Firestore:', err);
+        } catch (err: any) {
+          if (err?.code !== 'permission-denied') {
+            console.warn('[StorageService] Erro ao atualizar userpage no Firestore:', err);
+          }
         }
       }
 
@@ -3481,11 +3515,14 @@ export const StorageService = {
 
     await this.saveCommunityUser(updatedProfile);
 
-    if (firebaseActive && db) {
+    if (firebaseActive && db && canSyncUserDocInFirestore(updatedProfile.uid)) {
       try {
-        await setDoc(doc(db, 'userpage', updatedProfile.uid), updatedProfile, { merge: true });
-      } catch (err) {
-        console.warn('[StorageService] Erro ao gravar rastreio no Firestore userpage:', err);
+        const safePayload = buildSafeUserDocUpdatePayload(updatedProfile, Boolean(updatedProfile.avatarRemovedByAdmin));
+        await setDoc(doc(db, 'userpage', updatedProfile.uid), safePayload, { merge: true });
+      } catch (err: any) {
+        if (err?.code !== 'permission-denied') {
+          console.warn('[StorageService] Erro ao gravar rastreio no Firestore userpage:', err);
+        }
       }
     }
   },
@@ -3638,22 +3675,20 @@ export const StorageService = {
       localStorage.setItem(STORAGE_KEYS.USER, JSON.stringify(mergedCurrent));
     }
 
-    // Sincronizar na coleção 'userpage' e 'users' do Firestore indexado por UID
-    if (firebaseActive && db && user.uid) {
+    // Sincronizar na coleção 'userpage' e 'users' do Firestore indexado por UID apenas se autorizado
+    if (firebaseActive && db && canSyncUserDocInFirestore(user.uid)) {
       try {
-        const firestorePayload: any = { ...user };
-        if (user.avatarRemovedByAdmin) {
-          delete firestorePayload.photoURL;
-          firestorePayload.photoURL = deleteField();
-        }
+        const firestorePayload = buildSafeUserDocUpdatePayload(user, Boolean(user.avatarRemovedByAdmin));
         await setDoc(doc(db, 'userpage', user.uid), firestorePayload, { merge: true });
         try {
           await setDoc(doc(db, 'users', user.uid), firestorePayload, { merge: true });
         } catch {
           // ignora
         }
-      } catch (err) {
-        console.warn('[StorageService] Erro ao sincronizar userpage no Firestore:', err);
+      } catch (err: any) {
+        if (err?.code !== 'permission-denied') {
+          console.warn('[StorageService] Erro ao sincronizar userpage no Firestore:', err);
+        }
       }
     }
 

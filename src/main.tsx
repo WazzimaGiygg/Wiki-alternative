@@ -268,9 +268,19 @@ function setupServiceWorkerUpdateMonitoring(): void {
     // Trata cliques em notificações encaminhadas pelo Service Worker
     navigator.serviceWorker.addEventListener('message', (event) => {
       if (event.data?.type === 'WIKI_NOTIFICATION_CLICKED') {
-        const url = event.data?.data?.url;
-        if (url && url !== '/' && !window.location.href.includes(url)) {
-          window.location.href = url;
+        const rawUrl = event.data?.data?.url;
+        if (!rawUrl || rawUrl === '/') return;
+        try {
+          const target = new URL(rawUrl, window.location.origin);
+          if (
+            target.origin === window.location.origin &&
+            target.href !== window.location.href &&
+            target.href !== `${window.location.origin}/`
+          ) {
+            window.location.href = target.href;
+          }
+        } catch {
+          // Ignora URL inválida
         }
       }
     });

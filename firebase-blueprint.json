@@ -553,6 +553,14 @@
     "/antiplagiarism_reports/{reportId}/paragraph_chunks/{chunkId}": {
       "schema": "AntiplagiarismParagraphChunk",
       "description": "Subcoleção de blocos particionados de parágrafos para relatórios antiplágio extensos dentro do limite de 1 MiB do Firestore"
+    },
+    "/system_settings/{settingId}": {
+      "schema": "object",
+      "description": "Configurações públicas e administrativas do sistema (incluindo configuração do Chatbot Gemini)"
+    },
+    "/user_checklist_points/{entryId}": {
+      "schema": "object",
+      "description": "Pontuação mensal e registro do checklist diário de contribuições dos usuários"
     }
   }
 }

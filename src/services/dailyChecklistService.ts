@@ -11,10 +11,23 @@
  */
 
 import { doc, getDoc, setDoc, getDocs, collection, query, where, serverTimestamp } from 'firebase/firestore';
-import { getDbSafe } from './firebase';
+import { getDbSafe, getAuthSafe } from './firebase';
 import { UserProfile } from '../types';
 import { PushNotificationService } from './pushNotificationService';
 import { ExtensionManager } from '../core/ExtensionManager';
+
+function isFounderVerifiedAdmin(): boolean {
+  const fbUser = getAuthSafe()?.currentUser;
+  return Boolean(
+    fbUser && fbUser.email === 'pedrohenriquecardonaperes@gmail.com' && fbUser.emailVerified
+  );
+}
+
+function canSyncUserChecklist(targetUid: string): boolean {
+  const fbUser = getAuthSafe()?.currentUser;
+  if (!fbUser || !targetUid) return false;
+  return fbUser.uid === targetUid || isFounderVerifiedAdmin();
+}
 
 export interface ChecklistPointEntry {
   id: string;
@@ -157,9 +170,9 @@ export class DailyChecklistService {
       this.saveLocal(user.uid, localData);
     }
 
-    // Tentativa de leitura no Firestore
+    // Tentativa de leitura no Firestore apenas quando autenticado para este UID (ou Admin)
     const db = getDbSafe();
-    if (db) {
+    if (db && canSyncUserChecklist(user.uid)) {
       try {
         const docRef = doc(db, 'user_checklist_points', `${user.uid}_${monthKey}`);
         const snap = await getDoc(docRef);
@@ -187,8 +200,10 @@ export class DailyChecklistService {
             }
           }
         }
-      } catch (err) {
-        console.warn('[DailyChecklistService] Leitura Firestore ignorada (usando cache):', err);
+      } catch (err: any) {
+        if (err?.code !== 'permission-denied') {
+          console.warn('[DailyChecklistService] Leitura Firestore ignorada (usando cache):', err);
+        }
       }
     }
 
@@ -461,14 +476,18 @@ export class DailyChecklistService {
       console.warn('[DailyChecklistService] Erro ao ler leaderboard local:', e);
     }
 
-    // Tenta carregar do Firestore
+    // Tenta carregar do Firestore respeitando a regra de isolamento (admin lista mês; usuário lê próprio registro)
     const db = getDbSafe();
-    if (db) {
+    const fbUid = getAuthSafe()?.currentUser?.uid || null;
+    if (db && fbUid) {
       try {
-        const q = query(
-          collection(db, 'user_checklist_points'),
-          where('monthKey', '==', monthKey)
-        );
+        const q = isFounderVerifiedAdmin()
+          ? query(collection(db, 'user_checklist_points'), where('monthKey', '==', monthKey))
+          : query(
+              collection(db, 'user_checklist_points'),
+              where('monthKey', '==', monthKey),
+              where('uid', '==', fbUid)
+            );
         const snap = await getDocs(q);
         const remoteList: UserMonthlyChecklist[] = [];
         snap.forEach((d) => {
@@ -476,13 +495,22 @@ export class DailyChecklistService {
         });
 
         if (remoteList.length > 0) {
-          list = remoteList;
+          if (isFounderVerifiedAdmin()) {
+            list = remoteList;
+          } else {
+            const byUid = new Map<string, UserMonthlyChecklist>();
+            list.forEach((item) => byUid.set(item.uid, item));
+            remoteList.forEach((item) => byUid.set(item.uid, item));
+            list = Array.from(byUid.values());
+          }
           try {
             localStorage.setItem(`${CHECKLIST_CONFIG.LEADERBOARD_KEY}_${monthKey}`, JSON.stringify(list));
           } catch {}
         }
-      } catch (err) {
-        console.warn('[DailyChecklistService] Erro ao carregar leaderboard do Firestore:', err);
+      } catch (err: any) {
+        if (err?.code !== 'permission-denied') {
+          console.warn('[DailyChecklistService] Erro ao carregar leaderboard do Firestore:', err);
+        }
       }
     }
 
@@ -535,7 +563,7 @@ export class DailyChecklistService {
 
   private async syncFirestore(data: UserMonthlyChecklist): Promise<void> {
     const db = getDbSafe();
-    if (!db) return;
+    if (!db || !canSyncUserChecklist(data.uid)) return;
 
     try {
       const docRef = doc(db, 'user_checklist_points', `${data.uid}_${data.monthKey}`);
@@ -548,7 +576,7 @@ export class DailyChecklistService {
         { merge: true }
       );
 
-      // Também sincroniza a pontuação atual no documento de perfil do usuário
+      // Também sincroniza a pontuação atual no documento de perfil do usuário (sem alterar RBAC)
       const userDocRef = doc(db, 'users', data.uid);
       await setDoc(
         userDocRef,
@@ -560,8 +588,10 @@ export class DailyChecklistService {
         },
         { merge: true }
       );
-    } catch (err) {
-      console.warn('[DailyChecklistService] Falha ao sincronizar checklist no Firestore:', err);
+    } catch (err: any) {
+      if (err?.code !== 'permission-denied') {
+        console.warn('[DailyChecklistService] Falha ao sincronizar checklist no Firestore:', err);
+      }
     }
   }
 

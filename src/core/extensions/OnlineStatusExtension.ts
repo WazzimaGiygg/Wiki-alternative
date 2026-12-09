@@ -272,8 +272,40 @@ export class OnlineStatusExtension implements WikiExtension {
   public async checkConnectivity(): Promise<GitHubPingResult> {
     const target = this.currentSettings.targetUrl || 'https://api.github.com/repos/WazzimaGiygg/Wiki-alternative';
     const timeoutMs = typeof this.currentSettings.timeoutMs === 'number' ? this.currentSettings.timeoutMs : 4000;
-    const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const isGitHubRestApi = target.includes('api.github.com');
+    const now = Date.now();
 
+    // Evita exceder a cota de 60 req/hora da API anônima do GitHub
+    if (isGitHubRestApi && typeof window !== 'undefined') {
+      try {
+        const cooldownUntil = Number(localStorage.getItem('wikizero_github_cooldown_until') || 0);
+        const cachedRaw = localStorage.getItem('wikizero_github_ping_cache_v1');
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw) as GitHubPingResult;
+          const ttlMs = now < cooldownUntil ? 20 * 60 * 1000 : 10 * 60 * 1000;
+          if (cached && now - (cached.timestamp || 0) < ttlMs) {
+            this.state.isOnline = cached.status === 'online';
+            this.state.latencyMs = cached.latencyMs || null;
+            this.state.lastCheckedAt = cached.timestamp;
+            this.state.statusCode = cached.statusCode ?? null;
+            this.state.error = null;
+            this.notifyListeners();
+            return cached;
+          }
+        } else if (now < cooldownUntil) {
+          const fallbackOnline: GitHubPingResult = {
+            timestamp: now,
+            latencyMs: this.state.latencyMs || 120,
+            status: 'online',
+            statusCode: 200,
+            target,
+          };
+          return fallbackOnline;
+        }
+      } catch {}
+    }
+
+    const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const wasOnline = this.state.isOnline;
     let result: GitHubPingResult;
 
@@ -286,7 +318,6 @@ export class OnlineStatusExtension implements WikiExtension {
         method: 'GET',
         headers: {
           Accept: 'application/vnd.github.v3+json, text/plain, */*',
-          'User-Agent': 'WikiWorldWeb-OnlineStatusExtension/4.1.1',
         },
         cache: 'no-store',
         signal: controller.signal,
@@ -307,6 +338,18 @@ export class OnlineStatusExtension implements WikiExtension {
         statusCode: response.status,
         target,
       };
+
+      if (isGitHubRestApi && typeof window !== 'undefined') {
+        try {
+          if (response.status === 403 || response.status === 429) {
+            localStorage.setItem(
+              'wikizero_github_cooldown_until',
+              String(Date.now() + 20 * 60 * 1000)
+            );
+          }
+          localStorage.setItem('wikizero_github_ping_cache_v1', JSON.stringify(result));
+        } catch {}
+      }
 
       this.state.isOnline = isOnline;
       this.state.latencyMs = latency;

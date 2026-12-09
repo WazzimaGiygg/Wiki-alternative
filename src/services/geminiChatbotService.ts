@@ -1,5 +1,5 @@
 import { GeminiChatbotConfig, GeminiChatMessage, UserProfile } from '../types';
-import { getDbSafe, getFirebaseIdTokenSafe } from './firebase';
+import { getDbSafe, getAuthSafe, getFirebaseIdTokenSafe } from './firebase';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { GeminiQuotaService } from './geminiQuotaService';
 
@@ -55,8 +55,11 @@ export class GeminiChatbotService {
           return merged;
         }
       }
-    } catch (err) {
-      console.warn('[GeminiChatbotService] Falha ao consultar Firestore para config:', err);
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code !== 'permission-denied') {
+        console.debug('[GeminiChatbotService] Leitura Firestore indisponível (usando cache):', err);
+      }
     }
 
     // Fallback: localStorage
@@ -95,15 +98,20 @@ export class GeminiChatbotService {
     // Salva localmente imediatamente
     localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(updated));
 
-    // Salva no Firestore
-    try {
-      const db = getDbSafe();
-      if (db) {
-        const configRef = doc(db, 'system_settings', 'gemini_chatbot');
-        await setDoc(configRef, updated, { merge: true });
+    // Salva no Firestore somente se houver usuário autenticado (não-anônimo)
+    const fbUser = getAuthSafe()?.currentUser;
+    if (fbUser && !fbUser.isAnonymous) {
+      try {
+        const db = getDbSafe();
+        if (db) {
+          const configRef = doc(db, 'system_settings', 'gemini_chatbot');
+          await setDoc(configRef, updated, { merge: true });
+        }
+      } catch (err: any) {
+        if (err?.code !== 'permission-denied') {
+          console.warn('[GeminiChatbotService] Erro ao persistir no Firestore:', err);
+        }
       }
-    } catch (err) {
-      console.error('[GeminiChatbotService] Erro ao persistir no Firestore:', err);
     }
 
     return updated;

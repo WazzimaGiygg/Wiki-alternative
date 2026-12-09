@@ -90,9 +90,16 @@ class NetworkStatusServiceClass {
   private heartbeatIntervalTimer: any = null;
   private heartbeatIntervalMs: number = 20000; // 20 segundos
   private maxHistorySize: number = 20;
+  private staticModeUntil: number = 0;
+  private lastGitHubCheckAt: number = 0;
+  private gitHubCooldownUntil: number = 0;
 
   private constructor() {
     if (typeof window !== 'undefined') {
+      try {
+        const cachedCd = Number(localStorage.getItem('wikizero_github_cooldown_until') || 0);
+        if (Number.isFinite(cachedCd)) this.gitHubCooldownUntil = cachedCd;
+      } catch {}
       this.initEventListeners();
       // Executa verificação inicial logo após carregar
       setTimeout(() => {
@@ -234,15 +241,21 @@ class NetworkStatusServiceClass {
     }
 
     this.isNavigatorOnline = true;
+    const nowTs = Date.now();
     const startTime = performance.now();
-    const probeEndpoints = [
-      `/api/ping?_t=${Date.now()}&github=true`,
-      `/api/health?_t=${Date.now()}`,
-    ];
+    const inStaticMode = nowTs < this.staticModeUntil;
+    const probeEndpoints = inStaticMode
+      ? [`/favicon.svg?_t=${nowTs}`]
+      : [
+          `/api/ping?_t=${nowTs}&github=true`,
+          `/api/health?_t=${nowTs}`,
+          `/favicon.svg?_t=${nowTs}`,
+        ];
 
     let success = false;
     let measuredLatency = 0;
     let successfulEndpoint = '/api/ping';
+    let apiBackendMissing = false;
 
     for (const ep of probeEndpoints) {
       try {
@@ -261,37 +274,59 @@ class NetworkStatusServiceClass {
 
         clearTimeout(timeoutId);
 
+        const contentType = response.headers.get('content-type') || '';
+        const isApiEp = ep.startsWith('/api/');
+
+        // Em hospedagens estáticas SPA, /api/* pode retornar 404 ou fallback HTML
+        if (isApiEp && (response.status === 404 || response.status === 405 || !contentType.includes('application/json'))) {
+          apiBackendMissing = true;
+          continue;
+        }
+
         if (response.ok) {
           const endTime = performance.now();
           measuredLatency = Math.max(1, Math.round(endTime - startTime));
           success = true;
           successfulEndpoint = ep.split('?')[0];
 
-          // Extrai telemetria de conexão em tempo real com o GitHub (4.1.1.1GZ.8)
-          try {
-            const data = await response.json();
-            if (data && data.github) {
-              this.githubStatus = {
-                isReachable: Boolean(data.github.isReachable),
-                latencyMs: typeof data.github.latencyMs === 'number' ? data.github.latencyMs : null,
-                target: data.github.target || 'https://github.com/WazzimaGiygg/Wiki-alternative',
-                checkedAt: data.github.checkedAt || Date.now(),
-                statusCode: data.github.statusCode,
-                error: data.github.error,
-              };
+          if (isApiEp) {
+            this.staticModeUntil = 0;
+            try {
+              const data = await response.json();
+              if (data && data.github) {
+                this.githubStatus = {
+                  isReachable: Boolean(data.github.isReachable),
+                  latencyMs: typeof data.github.latencyMs === 'number' ? data.github.latencyMs : null,
+                  target: data.github.target || 'https://github.com/WazzimaGiygg/Wiki-alternative',
+                  checkedAt: data.github.checkedAt || Date.now(),
+                  statusCode: data.github.statusCode,
+                  error: data.github.error,
+                };
+              }
+            } catch {
+              // Continua se JSON não for retornado
             }
-          } catch {
-            // Continua se JSON não for retornado (ex: health endpoint de texto)
+          } else if (apiBackendMissing) {
+            // Evita repetir chamadas 404 para /api/ping e /api/health por 10 minutos
+            this.staticModeUntil = Date.now() + 10 * 60 * 1000;
           }
           break;
         }
-      } catch (probeErr) {
+      } catch {
         // Tenta o próximo endpoint
       }
     }
 
-    // Se falhar no servidor local mas o computador tiver conexão, tenta GitHub diretamente
-    if (!success && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    // Fallback para GitHub apenas com intervalo mínimo de 10 minutos e respeito a rate limit (403/429)
+    const shouldCheckGitHub =
+      !success &&
+      typeof window !== 'undefined' &&
+      typeof fetch !== 'undefined' &&
+      nowTs >= this.gitHubCooldownUntil &&
+      nowTs - this.lastGitHubCheckAt >= 10 * 60 * 1000;
+
+    if (shouldCheckGitHub) {
+      this.lastGitHubCheckAt = nowTs;
       try {
         const ghStart = performance.now();
         const ghController = new AbortController();
@@ -307,6 +342,13 @@ class NetworkStatusServiceClass {
         clearTimeout(ghTimeout);
 
         const ghLat = Math.max(1, Math.round(performance.now() - ghStart));
+        if (ghRes.status === 403 || ghRes.status === 429) {
+          this.gitHubCooldownUntil = Date.now() + 20 * 60 * 1000;
+          try {
+            localStorage.setItem('wikizero_github_cooldown_until', String(this.gitHubCooldownUntil));
+          } catch {}
+        }
+
         if (ghRes.status < 500) {
           success = true;
           measuredLatency = ghLat;

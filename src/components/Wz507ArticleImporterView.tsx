@@ -280,6 +280,7 @@ export const Wz507ArticleImporterView: React.FC<Wz507ArticleImporterViewProps> =
         targetCategory: categoryOverride || work.concepts?.[0] || 'Ciência & Academia',
         targetLanguage: 'Português',
       });
+      const usedFallback = res.modelUsed.includes('fallback');
       applyStudioDraft({
         title: res.title,
         summary: res.summary,
@@ -288,9 +289,11 @@ export const Wz507ArticleImporterView: React.FC<Wz507ArticleImporterViewProps> =
         tags: res.tags,
         wikiMarkdown: res.wikiMarkdown,
         references: res.references,
-        engine: 'gemini-ai-studio',
-        modelUsed: res.modelUsed,
-        notice: `Artigo importado e adaptado para Wiki Markdown via Gemini (${res.modelUsed}) com referências em todos os formatos.`,
+        engine: usedFallback ? 'local-standardizer' : 'gemini-ai-studio',
+        modelUsed: usedFallback ? undefined : res.modelUsed,
+        notice: usedFallback
+          ? 'Artigo importado e adaptado para Wiki Markdown pelo padronizador local WZ5.07 (modo estático/gratuito) com referências em todos os formatos.'
+          : `Artigo importado e adaptado para Wiki Markdown via Gemini (${res.modelUsed}) com referências em todos os formatos.`,
       });
     } catch (err: any) {
       setSciError(err?.message || 'Erro ao adaptar com Gemini. Você também pode usar a padronização local.');
@@ -337,6 +340,7 @@ export const Wz507ArticleImporterView: React.FC<Wz507ArticleImporterViewProps> =
         targetCategory: wiki.categories[0] || 'Conhecimento & Wikis Externas',
         targetLanguage: 'Português',
       });
+      const usedFallback = res.modelUsed.includes('fallback');
       applyStudioDraft({
         title: res.title,
         summary: res.summary,
@@ -345,9 +349,11 @@ export const Wz507ArticleImporterView: React.FC<Wz507ArticleImporterViewProps> =
         tags: res.tags,
         wikiMarkdown: res.wikiMarkdown,
         references: res.references,
-        engine: 'gemini-ai-studio',
-        modelUsed: res.modelUsed,
-        notice: `Wiki externa (${wiki.siteName}) adaptada via Gemini (${res.modelUsed}) para Wiki Markdown.`,
+        engine: usedFallback ? 'local-standardizer' : 'gemini-ai-studio',
+        modelUsed: usedFallback ? undefined : res.modelUsed,
+        notice: usedFallback
+          ? `Wiki externa (${wiki.siteName}) padronizada localmente para Wiki Markdown (modo estático/gratuito).`
+          : `Wiki externa (${wiki.siteName}) adaptada via Gemini (${res.modelUsed}) para Wiki Markdown.`,
       });
     } catch (err: any) {
       setWikiError(err?.message || 'Erro ao adaptar wiki externa com Gemini.');
