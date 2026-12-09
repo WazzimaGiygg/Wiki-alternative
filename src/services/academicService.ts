@@ -3,6 +3,8 @@ import {
   doc,
   getDocs,
   setDoc,
+  updateDoc,
+  increment,
   deleteDoc,
   query,
   where,
@@ -10,7 +12,11 @@ import {
   onSnapshot,
   serverTimestamp,
 } from 'firebase/firestore';
-import { getDb } from './firebase';
+import { getDb, getAuthSafe, handleFirestoreError, OperationType } from './firebase';
+import {
+  buildDuplicatePublicationIndex,
+  findDuplicatePublication,
+} from './googleScholarImportService';
 import {
   AcademicPublication,
   AcademicPeerReview,
@@ -250,6 +256,13 @@ function normalizePublication(id: string, data: any): AcademicPublication {
           linkPlataformaBrasilOuComprovante: data.comiteEtica.linkPlataformaBrasilOuComprovante || undefined,
         }
       : undefined,
+    fonteRepositorio: data.fonteRepositorio || undefined,
+    openAlexId: data.openAlexId || undefined,
+    citadoPorUrl: data.citadoPorUrl || undefined,
+    referenciasDoiContagem:
+      typeof data.referenciasDoiContagem === 'number' ? data.referenciasDoiContagem : undefined,
+    idioma: data.idioma || undefined,
+    conteudoCompletoHtml: data.conteudoCompletoHtml || undefined,
     submittedByUid: data.submittedByUid || undefined,
     submittedByName: data.submittedByName || undefined,
     dataCriacao: data.dataCriacao || new Date().toISOString(),
@@ -446,22 +459,36 @@ export const AcademicService = {
       statusRevisao: data.statusRevisao || 'peer_reviewed',
       artigoWikiVinculadoTitulo: data.artigoWikiVinculadoTitulo?.trim() || undefined,
       comiteEtica: data.comiteEtica ?? existing?.comiteEtica,
-      submittedByUid: data.submittedByUid || existing?.submittedByUid,
+      fonteRepositorio: data.fonteRepositorio || existing?.fonteRepositorio,
+      openAlexId: data.openAlexId || existing?.openAlexId,
+      citadoPorUrl: data.citadoPorUrl || existing?.citadoPorUrl,
+      referenciasDoiContagem: data.referenciasDoiContagem ?? existing?.referenciasDoiContagem,
+      idioma: data.idioma || existing?.idioma,
+      conteudoCompletoHtml: data.conteudoCompletoHtml
+        ? data.conteudoCompletoHtml.slice(0, 120000)
+        : existing?.conteudoCompletoHtml,
+      submittedByUid: data.submittedByUid || existing?.submittedByUid || getAuthSafe()?.currentUser?.uid,
       submittedByName: data.submittedByName || existing?.submittedByName,
       dataCriacao: existing?.dataCriacao || now,
       dataAtualizacao: now,
     };
 
-    // 1. Grava no Cloud Firestore
+    // Garante limite seguro bem abaixo de 1MB no Firestore
+    if (fullPub.resumo.length > 15000) {
+      fullPub.resumo = fullPub.resumo.slice(0, 15000);
+    }
+
+    // 1. Grava no Cloud Firestore apenas quando houver usuário autenticado
     const db = getDb();
-    if (db) {
+    const authUid = getAuthSafe()?.currentUser?.uid;
+    if (db && authUid) {
       try {
         await setDoc(doc(db, COLLECTION_PUBLICATIONS, id), {
           ...fullPub,
           _serverModified: serverTimestamp(),
         });
       } catch (err) {
-        console.error('[AcademicService] Erro ao persistir no Firestore:', err);
+        handleFirestoreError(err, OperationType.WRITE, `${COLLECTION_PUBLICATIONS}/${id}`);
       }
     }
 
@@ -481,15 +508,109 @@ export const AcademicService = {
   },
 
   /**
+   * Importa em lote publicações científicas externas (SciELO / Google Acadêmico / OpenAlex) para o Firestore com deduplicação
+   */
+  async importPublicationsBatch(
+    candidates: AcademicPublication[],
+    options?: {
+      submittedByName?: string;
+      onProgress?: (done: number, total: number) => void;
+    }
+  ): Promise<{ imported: AcademicPublication[]; skippedDuplicates: number; errorsCount: number; firstError?: string }> {
+    const db = getDb();
+    const authUser = getAuthSafe()?.currentUser;
+    if (!db || !authUser?.uid) {
+      throw new Error('É necessário estar autenticado no Firebase para gravar publicações importadas no Cloud Firestore.');
+    }
+
+    const existingList = await this.getPublications();
+    const dupIndex = buildDuplicatePublicationIndex(existingList);
+    const imported: AcademicPublication[] = [];
+    let skippedDuplicates = 0;
+    let errorsCount = 0;
+    let firstError: string | undefined;
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const cand = candidates[i];
+      const dup = findDuplicatePublication(cand, dupIndex);
+      if (dup.isDuplicate) {
+        skippedDuplicates += 1;
+        options?.onProgress?.(i + 1, candidates.length);
+        continue;
+      }
+
+      const id = cand.id || `acad-imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const now = new Date().toISOString();
+      const normalizedDoc: AcademicPublication = {
+        ...cand,
+        id,
+        resumo: (cand.resumo || 'Publicação acadêmica importada.').slice(0, 15000),
+        conteudoCompletoHtml: cand.conteudoCompletoHtml
+          ? cand.conteudoCompletoHtml.slice(0, 120000)
+          : undefined,
+        submittedByUid: authUser.uid,
+        submittedByName: options?.submittedByName || authUser.displayName || authUser.email || 'Pesquisador(a)',
+        dataCriacao: cand.dataCriacao || now,
+        dataAtualizacao: now,
+      };
+
+      try {
+        await setDoc(doc(db, COLLECTION_PUBLICATIONS, id), {
+          ...normalizedDoc,
+          _serverModified: serverTimestamp(),
+        });
+        if (normalizedDoc.doi) dupIndex.dois.add(normalizedDoc.doi.toLowerCase().trim());
+        dupIndex.titles.add(normalizedDoc.titulo.toLowerCase().replace(/[^a-z0-9]/g, ''));
+        imported.push(normalizedDoc);
+      } catch (err) {
+        errorsCount += 1;
+        if (!firstError) {
+          firstError = err instanceof Error ? err.message : 'Erro ao gravar publicação no Firestore.';
+        }
+      }
+
+      options?.onProgress?.(i + 1, candidates.length);
+    }
+
+    if (imported.length > 0) {
+      const updatedCache = [...imported, ...existingList];
+      try {
+        localStorage.setItem(STORAGE_KEY_PUBLICATIONS, JSON.stringify(updatedCache));
+      } catch {
+        // ignora quota
+      }
+    }
+
+    return { imported, skippedDuplicates, errorsCount, firstError };
+  },
+
+  /**
+   * Incrementa visualizações no Leitor Acadêmico sem gerar erro em modo visitante
+   */
+  async incrementPublicationViews(publicationId: string): Promise<void> {
+    const db = getDb();
+    const authUid = getAuthSafe()?.currentUser?.uid;
+    if (!db || !authUid || !publicationId) return;
+    try {
+      await updateDoc(doc(db, COLLECTION_PUBLICATIONS, publicationId), {
+        visualizacoes: increment(1),
+      });
+    } catch {
+      // ignora silenciosamente caso o usuário não tenha permissão de update no doc de terceiros
+    }
+  },
+
+  /**
    * Deleta uma publicação do Firestore
    */
   async deletePublication(id: string): Promise<boolean> {
     const db = getDb();
-    if (db) {
+    const authUid = getAuthSafe()?.currentUser?.uid;
+    if (db && authUid) {
       try {
         await deleteDoc(doc(db, COLLECTION_PUBLICATIONS, id));
       } catch (err) {
-        console.error('[AcademicService] Erro ao deletar no Firestore:', err);
+        handleFirestoreError(err, OperationType.DELETE, `${COLLECTION_PUBLICATIONS}/${id}`);
       }
     }
 

@@ -106,11 +106,36 @@ export interface AcademicPublication {
   // Comitê de Ética em Pesquisa com Seres Humanos (CEP / CONEP / Plataforma Brasil)
   comiteEtica?: ResearchEthicsCommitteeInfo;
 
+  // Origem e Leitura Integral (WZ6.09 - SciELO & Google Acadêmico)
+  fonteRepositorio?: string;          // Ex: 'SciELO', 'Google Acadêmico', 'OpenAlex', 'Crossref DOI', 'arXiv', 'DOAJ', 'Europe PMC'
+  openAlexId?: string;                // Ex: 'W2741809807'
+  citadoPorUrl?: string;              // Link direto para trabalhos citantes (Google Acadêmico / OpenAlex)
+  referenciasDoiContagem?: number;
+  idioma?: 'pt-BR' | 'en-US' | 'es-ES' | string;
+  conteudoCompletoHtml?: string;      // Texto/HTML sanitizado estruturado para o Leitor Acadêmico
+
   // Auditoria
   submittedByUid?: string;
   submittedByName?: string;
   dataCriacao: string;
   dataAtualizacao?: string;
+}
+
+export interface AcademicScholarReferenceItem {
+  title: string;
+  doi?: string;
+  author?: string;
+  year?: string;
+  journal?: string;
+}
+
+export interface AcademicResearchAlert {
+  id: string;
+  query: string;
+  scope: 'all' | 'title' | 'author' | 'abstract';
+  createdAt: string;
+  lastCheckedAt: string;
+  latestMatchCount: number;
 }
 
 export interface AcademicPeerReview {

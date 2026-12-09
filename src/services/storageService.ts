@@ -6345,8 +6345,14 @@ export const StorageService = {
         const list: SystemUpdateEntry[] = [];
         snap.forEach((d) => list.push(d.data() as SystemUpdateEntry));
         if (list.length > 0) {
-          localStorage.setItem(STORAGE_KEYS.SYSTEM_UPDATES, JSON.stringify(list));
-          return list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          for (const initUpd of INITIAL_SYSTEM_UPDATES) {
+            if (!list.some((u) => u.id === initUpd.id || u.version.toLowerCase() === initUpd.version.toLowerCase())) {
+              list.push(initUpd);
+            }
+          }
+          const sorted = list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+          localStorage.setItem(STORAGE_KEYS.SYSTEM_UPDATES, JSON.stringify(sorted));
+          return sorted;
         }
       } catch (err) {
         console.warn('Firestore getSystemUpdates error:', err);
@@ -6377,8 +6383,14 @@ export const StorageService = {
         let list = raw ? JSON.parse(raw) : [];
         if (!Array.isArray(list) || list.length === 0) {
           list = [...INITIAL_SYSTEM_UPDATES];
+        } else {
+          for (const initUpd of INITIAL_SYSTEM_UPDATES) {
+            if (!list.some((u: SystemUpdateEntry) => u.id === initUpd.id || u.version.toLowerCase() === initUpd.version.toLowerCase())) {
+              list.push(initUpd);
+            }
+          }
         }
-        callback(list);
+        callback(list.sort((a: SystemUpdateEntry, b: SystemUpdateEntry) => new Date(b.date).getTime() - new Date(a.date).getTime()));
       } catch {
         callback([...INITIAL_SYSTEM_UPDATES]);
       }
@@ -6394,6 +6406,11 @@ export const StorageService = {
           snap.forEach((d) => {
             list.push(d.data() as SystemUpdateEntry);
           });
+          for (const initUpd of INITIAL_SYSTEM_UPDATES) {
+            if (!list.some((u) => u.id === initUpd.id || u.version.toLowerCase() === initUpd.version.toLowerCase())) {
+              list.push(initUpd);
+            }
+          }
           const sorted = list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
           localStorage.setItem(STORAGE_KEYS.SYSTEM_UPDATES, JSON.stringify(sorted));
           callback(sorted);

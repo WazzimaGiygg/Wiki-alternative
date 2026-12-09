@@ -3,36 +3,25 @@ import {
   GraduationCap,
   Search,
   Plus,
-  FileText,
-  BookOpen,
-  Award,
   ExternalLink,
-  Share2,
   Copy,
   Check,
   Download,
-  Filter,
   RefreshCw,
   Database,
   Building,
-  Calendar,
   Sparkles,
-  ChevronDown,
-  ChevronUp,
   X,
-  MessageSquare,
-  ShieldCheck,
-  Star,
+  Award,
   Users,
-  BarChart2,
-  Lock,
   Globe,
-  Tag,
-  Trash2,
-  Edit3,
-  Link as LinkIcon,
   CheckCircle2,
   ArrowRight,
+  Bell,
+  Eye,
+  TrendingUp,
+  AlertCircle,
+  BookOpen,
 } from 'lucide-react';
 import {
   AcademicPublication,
@@ -40,17 +29,31 @@ import {
   AcademicAccessStatus,
   AcademicAuthor,
   AcademicPeerReview,
-  ResearcherProfile,
   ResearchEthicsCommitteeInfo,
 } from '../types/academic';
 import { AcademicService } from '../services/academicService';
+import {
+  fetchTopScholarVenues,
+  ScholarVenueMetric,
+} from '../services/academicRepoService';
+import { getAuthSafe } from '../services/firebase';
+import {
+  buildGoogleScholarExternalSearchUrl,
+  buildScieloExternalSearchUrl,
+  parseScholarQuery,
+  sanitizeExternalAcademicUrl,
+  scorePublicationWithScholarQuery,
+} from '../utils/scholarQuery';
 import { ResearchEthicsBadge } from './ResearchEthicsBadge';
 import { ResearchEthicsFormSection } from './ResearchEthicsFormSection';
+import { AcademicDatabaseImporterModal } from './AcademicDatabaseImporterModal';
 import {
-  formatToAbnt,
-  formatToBibtex,
-  formatToApa,
-  formatToIeee,
+  AcademicArticleReader,
+  AcademicQuickViewModal,
+} from './AcademicArticleReader';
+import { AcademicAuthorProfileModal } from './AcademicAuthorProfileModal';
+import { AcademicResearchAlertsModal } from './AcademicResearchAlertsModal';
+import {
   generateAllReferenceFormats,
   REFERENCE_FORMAT_LABELS,
   ReferenceFormatKey,
@@ -100,9 +103,26 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
 }) => {
   // Estado Principal
   const [publications, setPublications] = useState<AcademicPublication[]>([]);
+  const [sessionImportedPubs, setSessionImportedPubs] = useState<AcademicPublication[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<'repositorio' | 'pesquisadores' | 'submissao' | 'metricas'>('repositorio');
+  const [activeTab, setActiveTab] = useState<'repositorio' | 'pesquisadores' | 'metricas' | 'submissao'>('repositorio');
   const [selectedPub, setSelectedPub] = useState<AcademicPublication | null>(null);
+
+  // Modais WZ6.09 (SciELO, Google Acadêmico, Leitor Rápido, Autor, Alertas)
+  const [importerModalState, setImporterModalState] = useState<{
+    open: boolean;
+    initialTab: 'repos' | 'scholar' | 'advanced';
+  }>({ open: false, initialTab: 'repos' });
+  const [quickViewPub, setQuickViewPub] = useState<AcademicPublication | null>(null);
+  const [authorModalName, setAuthorModalName] = useState<string | null>(null);
+  const [alertsModalOpen, setAlertsModalOpen] = useState(false);
+
+  // Métricas & Ranking de Periódicos (SciELO/Brasil & Global)
+  const [venues, setVenues] = useState<ScholarVenueMetric[]>([]);
+  const [venueCountry, setVenueCountry] = useState<'BR' | 'all'>('BR');
+  const [venueQuery, setVenueQuery] = useState('');
+  const [loadingVenues, setLoadingVenues] = useState(false);
+  const [venuesError, setVenuesError] = useState<string | null>(null);
 
   // Filtros de Pesquisa (Estilo Google Acadêmico)
   const [searchQuery, setSearchQuery] = useState('');
@@ -117,6 +137,7 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
   const [isSyncing, setIsSyncing] = useState(false);
   const [lastSyncTime, setLastSyncTime] = useState<string | null>(null);
   const [notificationMsg, setNotificationMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Modal de Citação
   const [citationModalPub, setCitationModalPub] = useState<AcademicPublication | null>(null);
@@ -206,72 +227,134 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
     }
   };
 
-  // Filtragem e Busca Acadêmica
+  // Carregar ranking de periódicos ao abrir aba de Métricas
+  const handleLoadVenues = async (country: 'BR' | 'all' = venueCountry, queryText = venueQuery) => {
+    setLoadingVenues(true);
+    setVenuesError(null);
+    try {
+      const list = await fetchTopScholarVenues(queryText, country);
+      setVenues(list);
+    } catch (err: any) {
+      setVenuesError(err?.message || 'Erro ao carregar ranking de periódicos científicos.');
+    } finally {
+      setLoadingVenues(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'metricas' && venues.length === 0 && !loadingVenues) {
+      handleLoadVenues(venueCountry, venueQuery);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
+  // Base unificada (Cloud Firestore + Artigos importados na sessão)
+  const allCatalogPublications = useMemo(() => {
+    const merged: AcademicPublication[] = [...publications];
+    const seenIds = new Set(merged.map((p) => p.id));
+    const seenDois = new Set(merged.map((p) => p.doi?.toLowerCase().trim()).filter(Boolean));
+    for (const item of sessionImportedPubs) {
+      const doiKey = item.doi?.toLowerCase().trim();
+      if (seenIds.has(item.id) || (doiKey && seenDois.has(doiKey))) continue;
+      merged.push(item);
+      seenIds.add(item.id);
+      if (doiKey) seenDois.add(doiKey);
+    }
+    return merged;
+  }, [publications, sessionImportedPubs]);
+
+  // Filtragem e Busca Acadêmica (com suporte a operadores estilo Google Acadêmico)
   const filteredPublications = useMemo(() => {
-    return publications.filter((p) => {
-      // Busca textual ampla
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const inTitle = p.titulo.toLowerCase().includes(q) || (p.subtitulo && p.subtitulo.toLowerCase().includes(q));
-        const inResumo = p.resumo.toLowerCase().includes(q) || (p.resumoIngles && p.resumoIngles.toLowerCase().includes(q));
-        const inAuthors = p.autores.some((a) => a.nome.toLowerCase().includes(q) || (a.filiacao && a.filiacao.toLowerCase().includes(q)));
-        const inVenue = p.periodicoOuEvento && p.periodicoOuEvento.toLowerCase().includes(q);
-        const inUniv = p.universidadeOuInstituicao && p.universidadeOuInstituicao.toLowerCase().includes(q);
-        const inDoi = p.doi && p.doi.toLowerCase().includes(q);
-        const inKeywords = p.palavrasChave.some((k) => k.toLowerCase().includes(q));
-        if (!inTitle && !inResumo && !inAuthors && !inVenue && !inUniv && !inDoi && !inKeywords) {
-          return false;
+    const trimmedQuery = searchQuery.trim();
+    const hasScholarOps = /["\-]|(\bOR\b)|author:|intitle:|source:/i.test(trimmedQuery);
+    const parsedQuery = trimmedQuery ? parseScholarQuery(trimmedQuery) : null;
+
+    const scored = allCatalogPublications
+      .map((p) => {
+        if (parsedQuery) {
+          if (hasScholarOps) {
+            const qScore = scorePublicationWithScholarQuery(p, parsedQuery, 'all');
+            if (qScore <= 0) return null;
+            return { pub: p, qScore };
+          } else {
+            const q = trimmedQuery.toLowerCase();
+            const inTitle = p.titulo.toLowerCase().includes(q) || (p.subtitulo && p.subtitulo.toLowerCase().includes(q));
+            const inResumo = p.resumo.toLowerCase().includes(q) || (p.resumoIngles && p.resumoIngles.toLowerCase().includes(q));
+            const inAuthors = p.autores.some((a) => a.nome.toLowerCase().includes(q) || (a.filiacao && a.filiacao.toLowerCase().includes(q)));
+            const inVenue = p.periodicoOuEvento && p.periodicoOuEvento.toLowerCase().includes(q);
+            const inUniv = p.universidadeOuInstituicao && p.universidadeOuInstituicao.toLowerCase().includes(q);
+            const inDoi = p.doi && p.doi.toLowerCase().includes(q);
+            const inKeywords = p.palavrasChave.some((k) => k.toLowerCase().includes(q));
+            if (!inTitle && !inResumo && !inAuthors && !inVenue && !inUniv && !inDoi && !inKeywords) {
+              return null;
+            }
+            const qScore = (inTitle ? 10 : 0) + (inKeywords ? 6 : 0) + (inAuthors ? 5 : 0) + 1;
+            return { pub: p, qScore };
+          }
         }
-      }
+        return { pub: p, qScore: 0 };
+      })
+      .filter((entry): entry is { pub: AcademicPublication; qScore: number } => {
+        if (!entry) return false;
+        const p = entry.pub;
+        if (selectedType !== 'todos' && p.tipo !== selectedType) return false;
+        if (selectedArea !== 'Todas as Áreas' && p.areaConhecimentoCnpq !== selectedArea) return false;
+        if (onlyOpenAccess && p.statusAcesso !== 'open_access' && p.statusAcesso !== 'green_open_access') return false;
+        if (selectedEthicsFilter === 'aprovado' && p.comiteEtica?.statusEtica !== 'aprovado') return false;
+        if (selectedEthicsFilter === 'dispensado' && p.comiteEtica?.statusEtica !== 'dispensado') return false;
+        if (selectedEthicsFilter === 'com_humanos' && !p.comiteEtica?.envolveSeresHumanos) return false;
+        if (selectedYearFilter === 'desde_2026' && p.anoPublicacao < 2026) return false;
+        if (selectedYearFilter === 'desde_2025' && p.anoPublicacao < 2025) return false;
+        if (selectedYearFilter === 'desde_2022' && p.anoPublicacao < 2022) return false;
+        if (selectedYearFilter === 'desde_2020' && p.anoPublicacao < 2020) return false;
+        return true;
+      });
 
-      // Tipo de Obra
-      if (selectedType !== 'todos' && p.tipo !== selectedType) {
-        return false;
-      }
-
-      // Grande Área CNPq
-      if (selectedArea !== 'Todas as Áreas' && p.areaConhecimentoCnpq !== selectedArea) {
-        return false;
-      }
-
-      // Acesso Aberto
-      if (onlyOpenAccess && p.statusAcesso !== 'open_access' && p.statusAcesso !== 'green_open_access') {
-        return false;
-      }
-
-      // Comitê de Ética em Pesquisa com Seres Humanos
-      if (selectedEthicsFilter === 'aprovado' && p.comiteEtica?.statusEtica !== 'aprovado') {
-        return false;
-      }
-      if (selectedEthicsFilter === 'dispensado' && p.comiteEtica?.statusEtica !== 'dispensado') {
-        return false;
-      }
-      if (selectedEthicsFilter === 'com_humanos' && !p.comiteEtica?.envolveSeresHumanos) {
-        return false;
-      }
-
-      // Filtro de Ano
-      const currentYear = new Date().getFullYear();
-      if (selectedYearFilter === 'desde_2026' && p.anoPublicacao < 2026) return false;
-      if (selectedYearFilter === 'desde_2025' && p.anoPublicacao < 2025) return false;
-      if (selectedYearFilter === 'desde_2022' && p.anoPublicacao < 2022) return false;
-      if (selectedYearFilter === 'desde_2020' && p.anoPublicacao < 2020) return false;
-
-      return true;
-    }).sort((a, b) => {
-      if (sortBy === 'citacoes') return (b.totalCitacoes || 0) - (a.totalCitacoes || 0);
-      if (sortBy === 'ano') return b.anoPublicacao - a.anoPublicacao;
-      // Relevância: pondera citações e recência
-      const scoreA = (a.totalCitacoes || 0) * 2 + (a.anoPublicacao >= 2024 ? 5 : 0);
-      const scoreB = (b.totalCitacoes || 0) * 2 + (b.anoPublicacao >= 2024 ? 5 : 0);
+    scored.sort((a, b) => {
+      if (sortBy === 'citacoes') return (b.pub.totalCitacoes || 0) - (a.pub.totalCitacoes || 0);
+      if (sortBy === 'ano') return b.pub.anoPublicacao - a.pub.anoPublicacao;
+      const scoreA = a.qScore * 10 + (a.pub.totalCitacoes || 0) * 2 + (a.pub.anoPublicacao >= 2024 ? 5 : 0);
+      const scoreB = b.qScore * 10 + (b.pub.totalCitacoes || 0) * 2 + (b.pub.anoPublicacao >= 2024 ? 5 : 0);
       return scoreB - scoreA;
     });
-  }, [publications, searchQuery, selectedType, selectedArea, onlyOpenAccess, selectedEthicsFilter, selectedYearFilter, sortBy]);
+
+    return scored.map((entry) => entry.pub);
+  }, [allCatalogPublications, searchQuery, selectedType, selectedArea, onlyOpenAccess, selectedEthicsFilter, selectedYearFilter, sortBy]);
 
   // Perfis de Pesquisadores (Google Acadêmico)
   const researcherProfiles = useMemo(() => {
-    return AcademicService.computeResearcherProfiles(publications);
-  }, [publications]);
+    return AcademicService.computeResearcherProfiles(allCatalogPublications);
+  }, [allCatalogPublications]);
+
+  // Handlers de importação global (via Perfil do Autor / Sessão / Firestore)
+  const handleAddToSessionCatalog = (items: AcademicPublication[]) => {
+    setSessionImportedPubs((prev) => {
+      const next = [...prev];
+      for (const item of items) {
+        if (!next.some((existing) => existing.id === item.id)) {
+          next.unshift(item);
+        }
+      }
+      return next;
+    });
+    setNotificationMsg(`${items.length} artigo(s) exibido(s) no catálogo do Wiki Universitário.`);
+    setTimeout(() => setNotificationMsg(null), 4000);
+  };
+
+  const handleImportSingleGlobalWork = async (work: AcademicPublication) => {
+    const authUid = getAuthSafe()?.currentUser?.uid;
+    if (currentUser && !currentUser.isGuest && authUid) {
+      const res = await AcademicService.importPublicationsBatch([work], {
+        submittedByName: currentUser.displayName || currentUser.email,
+      });
+      if (res.imported.length > 0) {
+        setNotificationMsg(`"${work.titulo}" salvo no Cloud Firestore.`);
+        setTimeout(() => setNotificationMsg(null), 3500);
+        return;
+      }
+    }
+    handleAddToSessionCatalog([work]);
+  };
 
   // Handlers do Formulário de Submissão
   const handleOpenNewSubmission = () => {
@@ -342,8 +425,9 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
 
   const handleSaveSubmission = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     if (!formTitulo.trim() || !formResumo.trim()) {
-      alert('Por favor, informe ao menos o Título e o Resumo (Abstract) da publicação.');
+      setErrorMsg('Por favor, informe ao menos o Título e o Resumo (Abstract) da publicação.');
       return;
     }
 
@@ -414,21 +498,30 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
           : 'Nova produção científica submetida e indexada no Cloud Firestore!'
       );
       setTimeout(() => setNotificationMsg(null), 4000);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Erro ao salvar produção acadêmica:', err);
-      alert('Erro ao gravar publicação no Firebase.');
+      setErrorMsg(err?.message || 'Erro ao gravar publicação no Firebase.');
     }
   };
 
   const handleDeletePublication = async (id: string) => {
-    if (!confirm('Deseja realmente remover esta produção científica do repositório acadêmico e do Firebase?')) return;
+    setErrorMsg(null);
+    const isSessionOnly = sessionImportedPubs.some((p) => p.id === id) && !publications.some((p) => p.id === id);
+    if (isSessionOnly) {
+      setSessionImportedPubs((prev) => prev.filter((p) => p.id !== id));
+      if (selectedPub?.id === id) setSelectedPub(null);
+      setNotificationMsg('Artigo removido da sessão atual.');
+      setTimeout(() => setNotificationMsg(null), 3500);
+      return;
+    }
     try {
       await AcademicService.deletePublication(id);
       if (selectedPub?.id === id) setSelectedPub(null);
       setNotificationMsg('Publicação excluída com sucesso do Cloud Firestore.');
       setTimeout(() => setNotificationMsg(null), 3500);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Erro ao excluir:', err);
+      setErrorMsg(err?.message || 'Sem permissão ou falha ao excluir publicação do Firebase.');
     }
   };
 
@@ -546,13 +639,43 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
           )}
 
           <button
+            type="button"
+            onClick={() => setImporterModalState({ open: true, initialTab: 'repos' })}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs transition-colors"
+            title="Buscar e importar artigos reais do SciELO, OpenAlex, Crossref, Europe PMC, DOAJ e arXiv"
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>Importar SciELO & Bases</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setImporterModalState({ open: true, initialTab: 'scholar' })}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors"
+            title="Importar via URL do Google Acadêmico, BibTeX (.bib), RIS, CSV ou DOI"
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>Google Acadêmico</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAlertsModalOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
+            title="Configurar alertas de pesquisa científica"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            <span>Alertas</span>
+          </button>
+
+          <button
             onClick={handleSyncFirebase}
             disabled={isSyncing}
-            className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors shadow-xs disabled:opacity-50"
+            className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shadow-xs disabled:opacity-50"
             title="Importar e sincronizar publicações diretamente do Cloud Firestore"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-blue-600' : ''}`} />
-            <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar com Firebase'}</span>
+            <span>{isSyncing ? 'Sincronizando...' : 'Sincronizar Firebase'}</span>
           </button>
 
           {onNavigateToAntiplagio && (
@@ -562,18 +685,18 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
               title="Abrir Ferramenta Antiplágio & Análise de TCC (Normas ABNT)"
             >
               <Sparkles className="w-3.5 h-3.5 text-purple-600" />
-              <span>Antiplágio & TCC (ABNT)</span>
+              <span>Antiplágio & TCC</span>
             </button>
           )}
 
           {onNavigateToWz507Importer && (
             <button
               onClick={onNavigateToWz507Importer}
-              className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition-colors shadow-xs"
-              title="Importar artigos em tempo real (SciELO, OpenAlex, Wikis) e adaptar via Gemini (WZ5.07)"
+              className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+              title="Adaptar artigos científicos e wikis externas para Wiki Markdown (WZ5.07)"
             >
-              <Globe className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Importar SciELO & Wikis (WZ5.07)</span>
+              <BookOpen className="w-3.5 h-3.5 text-emerald-600" />
+              <span>Adaptar para Wiki</span>
             </button>
           )}
 
@@ -582,7 +705,7 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
             className="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white shadow-xs transition-colors"
           >
             <Plus className="w-4 h-4" />
-            <span>Submeter Produção Científica</span>
+            <span>Submeter Produção</span>
           </button>
         </div>
       </div>
@@ -592,18 +715,18 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
         <div className="flex items-center gap-2.5">
           <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 font-mono font-medium text-[11px]">
             <Database className="w-3.5 h-3.5 text-blue-600" />
-            <span>Firebase Cloud Firestore</span>
+            <span>Cloud Firestore + SciELO & Google Acadêmico</span>
           </div>
           <span className="text-slate-600 dark:text-slate-400">
-            Repositório Estrito: <strong>Apenas trabalhos científicos reais gravados no Cloud Firestore</strong> são carregados.
+            Repositório integrado com leitor científico, busca booleana (<code>author:</code>, <code>intitle:</code>, <code>&quot;...&quot;</code>) e sincronização Firestore.
           </span>
         </div>
-        <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
           {lastSyncTime && (
             <span>Última sincronização: <strong>{lastSyncTime}</strong></span>
           )}
-          <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">
-            {publications.length} produções ativas
+          <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">
+            {allCatalogPublications.length} produções no catálogo
           </span>
         </div>
       </div>
@@ -613,6 +736,18 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
         <div className="mt-4 p-3.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-300 dark:border-blue-800 text-blue-800 dark:text-blue-200 text-xs font-medium flex items-center gap-2 animate-in fade-in">
           <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
           <span>{notificationMsg}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="mt-4 p-3.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs font-medium flex items-center justify-between gap-2 animate-in fade-in">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button type="button" onClick={() => setErrorMsg(null)} className="text-rose-600 hover:text-rose-800">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
@@ -643,6 +778,18 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
         </button>
 
         <button
+          onClick={() => { setActiveTab('metricas'); setSelectedPub(null); }}
+          className={`pb-3 pt-1 border-b-2 flex items-center gap-2 whitespace-nowrap transition-colors ${
+            activeTab === 'metricas'
+              ? 'border-blue-600 text-blue-700 dark:text-blue-400 font-bold'
+              : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+          }`}
+        >
+          <TrendingUp className="w-4 h-4" />
+          <span>Métricas & Periódicos (SciELO / Global)</span>
+        </button>
+
+        <button
           onClick={handleOpenNewSubmission}
           className={`pb-3 pt-1 border-b-2 flex items-center gap-2 whitespace-nowrap transition-colors ${
             activeTab === 'submissao'
@@ -668,7 +815,7 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Pesquisar artigos, teses, autores, universidade, DOI, resumo ou palavras-chave..."
+                placeholder='Pesquisar ("frase exata", author:nome, intitle:termo, -excluir, OR, DOI)...'
                 className="w-full pl-11 pr-24 py-3 text-sm rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:border-transparent text-slate-900 dark:text-slate-100 placeholder-slate-400"
               />
               {searchQuery && (
@@ -679,6 +826,38 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
                   Limpar
                 </button>
               )}
+            </div>
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+              <span>
+                Operadores Google Acadêmico ativos: <code>&quot;frase&quot;</code>, <code>-excluir</code>, <code>OR</code>, <code>author:</code>, <code>intitle:</code>
+              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setImporterModalState({ open: true, initialTab: 'advanced' })}
+                  className="text-blue-700 dark:text-blue-400 font-semibold hover:underline"
+                >
+                  Busca Avançada & SciELO Integrado
+                </button>
+                <a
+                  href={buildScieloExternalSearchUrl(searchQuery || 'ciência')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline inline-flex items-center gap-1"
+                >
+                  <span>Consultar no SciELO.org</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+                <a
+                  href={buildGoogleScholarExternalSearchUrl(searchQuery || 'pesquisa')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-blue-700 dark:text-blue-400 font-semibold hover:underline inline-flex items-center gap-1"
+                >
+                  <span>Consultar no Google Acadêmico</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
             </div>
 
             {/* Filtros Avançados */}
@@ -786,374 +965,69 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
             </div>
           </div>
 
-          {/* Listagem de Resultados ou Item Selecionado */}
+          {/* Listagem de Resultados ou Leitor Científico Completo */}
           {selectedPub ? (
-            /* DETALHES DE UMA PUBLICAÇÃO SELECIONADA */
-            <div className="mt-6 p-6 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm animate-in fade-in">
-              <button
-                onClick={() => setSelectedPub(null)}
-                className="flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 hover:underline mb-4 font-semibold"
-              >
-                ← Voltar para lista de publicações
-              </button>
-
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="flex-1 min-w-[300px]">
-                  <div className="flex flex-wrap items-center gap-2 mb-2">
-                    <span className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${PUBLICATION_TYPE_LABELS[selectedPub.tipo].badgeColor}`}>
-                      {PUBLICATION_TYPE_LABELS[selectedPub.tipo].icon} {PUBLICATION_TYPE_LABELS[selectedPub.tipo].label}
-                    </span>
-                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                      Ano: {selectedPub.anoPublicacao}
-                    </span>
-                    {selectedPub.statusAcesso === 'open_access' && (
-                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
-                        <Globe className="w-3 h-3" /> Acesso Aberto
-                      </span>
-                    )}
-                  </div>
-
-                  <h2 className="text-xl sm:text-2xl font-serif font-bold text-slate-900 dark:text-slate-50 leading-snug">
-                    {selectedPub.titulo}
-                  </h2>
-                  {selectedPub.subtitulo && (
-                    <p className="text-base text-slate-600 dark:text-slate-300 font-serif italic mt-1">
-                      {selectedPub.subtitulo}
-                    </p>
-                  )}
-
-                  {/* Autores */}
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
-                    <Users className="w-4 h-4 text-blue-600 shrink-0" />
-                    <span className="font-semibold">Autores:</span>
-                    {selectedPub.autores.map((a, idx) => (
-                      <span key={idx} className="inline-flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded">
-                        <strong>{a.nome}</strong>
-                        {a.filiacao && <span className="text-slate-500 dark:text-slate-400">({a.filiacao})</span>}
-                        {a.orcid && (
-                          <a
-                            href={`https://orcid.org/${a.orcid}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-[10px] text-emerald-600 font-mono hover:underline ml-0.5"
-                            title={`ORCID: ${a.orcid}`}
-                          >
-                            [ORCID]
-                          </a>
-                        )}
-                      </span>
-                    ))}
-                  </div>
-
-                  {/* Instituição / Veículo */}
-                  <div className="mt-2 text-xs text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-x-4 gap-y-1">
-                    {selectedPub.universidadeOuInstituicao && (
-                      <span className="flex items-center gap-1">
-                        <Building className="w-3.5 h-3.5 text-slate-500" />
-                        <strong>Instituição:</strong> {selectedPub.universidadeOuInstituicao}
-                      </span>
-                    )}
-                    {selectedPub.periodicoOuEvento && (
-                      <span className="flex items-center gap-1">
-                        <BookOpen className="w-3.5 h-3.5 text-slate-500" />
-                        <strong>Veículo:</strong> {selectedPub.periodicoOuEvento}
-                        {selectedPub.volume && `, v. ${selectedPub.volume}`}
-                        {selectedPub.fasciculo && `, n. ${selectedPub.fasciculo}`}
-                        {selectedPub.paginas && `, p. ${selectedPub.paginas}`}
-                      </span>
-                    )}
-                    {selectedPub.doi && (
-                      <span className="flex items-center gap-1 font-mono text-blue-600 dark:text-blue-400">
-                        <LinkIcon className="w-3.5 h-3.5" />
-                        DOI:{' '}
-                        <a
-                          href={`https://doi.org/${selectedPub.doi}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="hover:underline"
-                        >
-                          {selectedPub.doi}
-                        </a>
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Botões de Ação Acadêmica */}
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={() => setCitationModalPub(selectedPub)}
-                    className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-300 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 flex items-center gap-1.5"
-                  >
-                    <QuoteIcon className="w-3.5 h-3.5" />
-                    <span>Citar (ABNT / BibTeX / APA)</span>
-                  </button>
-
-                  <button
-                    onClick={() => setCiteActionPub(selectedPub)}
-                    className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-200 flex items-center gap-1.5"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Registrar Citação Recebida</span>
-                  </button>
-
-                  {selectedPub.pdfUrl && (
-                    <a
-                      href={selectedPub.pdfUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Manuscrito em PDF</span>
-                    </a>
-                  )}
-
-                  <button
-                    onClick={() => handleEditSubmission(selectedPub)}
-                    className="p-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300"
-                    title="Editar publicação"
-                  >
-                    <Edit3 className="w-4 h-4" />
-                  </button>
-
-                  <button
-                    onClick={() => handleDeletePublication(selectedPub.id)}
-                    className="p-2 text-xs rounded-lg border border-rose-300 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600"
-                    title="Excluir do repositório"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Resumo / Abstract */}
-              <div className="mt-6 pt-6 border-t border-slate-200 dark:border-slate-800">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wide flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-blue-600" />
-                  Resumo / Abstract
-                </h3>
-                <p className="mt-2 text-sm text-slate-700 dark:text-slate-300 leading-relaxed font-serif whitespace-pre-line">
-                  {selectedPub.resumo}
-                </p>
-
-                {selectedPub.resumoIngles && (
-                  <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800">
-                    <h4 className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                      Abstract (English)
-                    </h4>
-                    <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed font-serif italic">
-                      {selectedPub.resumoIngles}
-                    </p>
-                  </div>
-                )}
-
-                {/* Comitê de Ética em Pesquisa com Seres Humanos (CEP / CONEP) */}
-                {selectedPub.comiteEtica && selectedPub.comiteEtica.statusEtica !== 'nao_se_aplica' && (
-                  <div className="mt-4">
-                    <ResearchEthicsBadge info={selectedPub.comiteEtica} variant="card" />
-                  </div>
-                )}
-
-                {/* Palavras-chave */}
-                {selectedPub.palavrasChave.length > 0 && (
-                  <div className="mt-4 flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-400">Palavras-chave:</span>
-                    {selectedPub.palavrasChave.map((kw, i) => (
-                      <span key={i} className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                        {kw}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Seção de Métricas & Vínculo com Verbete da Enciclopédia */}
-              <div className="mt-6 p-4 rounded-lg bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-between gap-4 text-xs">
-                <div className="flex items-center gap-4">
-                  <div className="flex items-center gap-1.5">
-                    <Award className="w-4 h-4 text-amber-500" />
-                    <span>Total de Citações: <strong>{selectedPub.totalCitacoes}</strong></span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Tag className="w-4 h-4 text-blue-500" />
-                    <span>Área: <strong>{selectedPub.areaConhecimentoCnpq}</strong></span>
-                  </div>
-                  {selectedPub.licenca && (
-                    <div className="flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                      <span>Licença: <strong>{selectedPub.licenca}</strong></span>
-                    </div>
-                  )}
-                </div>
-
-                {selectedPub.artigoWikiVinculadoTitulo && onNavigateToArticle && (
-                  <button
-                    onClick={() => onNavigateToArticle(selectedPub.artigoWikiVinculadoTitulo!)}
-                    className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-                  >
-                    <span>Ver Verbete Enciclopédico: <strong>{selectedPub.artigoWikiVinculadoTitulo}</strong></span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              {/* Lista de Citações Recebidas */}
-              {selectedPub.citacoesLista && selectedPub.citacoesLista.length > 0 && (
-                <div className="mt-6 pt-6 border-t border-slate-200 dark:border-slate-800">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <Award className="w-4 h-4 text-amber-500" />
-                    Trabalhos que citam esta publicação ({selectedPub.citacoesLista.length})
-                  </h3>
-                  <div className="mt-3 space-y-2">
-                    {selectedPub.citacoesLista.map((cit, idx) => (
-                      <div key={idx} className="p-2.5 rounded-md bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-xs">
-                        <div className="font-semibold text-slate-800 dark:text-slate-200">{cit.titulo}</div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          {cit.autores && <span>{cit.autores} • </span>}
-                          <span>{cit.veiculo} ({cit.ano})</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Seção de Pareceres e Avaliação por Pares Aberta */}
-              <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                    <MessageSquare className="w-4 h-4 text-blue-600" />
-                    Avaliação por Pares Aberta & Pareceres Acadêmicos ({peerReviews.length})
-                  </h3>
-                  <button
-                    onClick={() => setShowReviewForm(!showReviewForm)}
-                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 hover:bg-blue-100"
-                  >
-                    {showReviewForm ? 'Cancelar Parecer' : '+ Emitir Parecer Científico'}
-                  </button>
-                </div>
-
-                {/* Formulário de Novo Parecer */}
-                {showReviewForm && (
-                  <form onSubmit={handleSavePeerReview} className="mt-4 p-4 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3 text-xs">
-                    <div>
-                      <label className="block font-semibold mb-1">Título do Parecer</label>
-                      <input
-                        type="text"
-                        value={newReviewTitle}
-                        onChange={(e) => setNewReviewTitle(e.target.value)}
-                        placeholder="Ex: Análise crítica sobre a metodologia e rigor amostral..."
-                        className="w-full p-2 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700"
-                      />
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block font-semibold mb-1">Recomendação / Decisão Editorial</label>
-                        <select
-                          value={newReviewDecision}
-                          onChange={(e: any) => setNewReviewDecision(e.target.value)}
-                          className="w-full p-2 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700"
-                        >
-                          <option value="recomendado">Recomendado para Publicação e Uso</option>
-                          <option value="aceito_sem_restricoes">Aceito sem Restrições</option>
-                          <option value="aceito_com_revisoes_menores">Aceito com Revisões Menores</option>
-                          <option value="necessita_revisao_maior">Necessita Revisão Maior</option>
-                          <option value="rejeitado">Não Recomendado</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block font-semibold mb-1">Nota Geral de Rigor e Qualidade (1 a 5)</label>
-                        <select
-                          value={reviewRating}
-                          onChange={(e) => setReviewRating(Number(e.target.value))}
-                          className="w-full p-2 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700"
-                        >
-                          <option value={5}>⭐⭐⭐⭐⭐ (5/5) - Excelente / Padrão Internacional</option>
-                          <option value={4}>⭐⭐⭐⭐ (4/5) - Muito Bom / Consistente</option>
-                          <option value={3}>⭐⭐⭐ (3/5) - Bom / Satisfatório</option>
-                          <option value={2}>⭐⭐ (2/5) - Regular / Falhas Metodológicas</option>
-                          <option value={1}>⭐ (1/5) - Insuficiente</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div>
-                      <label className="block font-semibold mb-1">Texto do Parecer Crítico</label>
-                      <textarea
-                        rows={4}
-                        value={newReviewText}
-                        onChange={(e) => setNewReviewText(e.target.value)}
-                        placeholder="Descreva seu parecer acadêmico: pontos fortes, metodologia empregada, reprodutibilidade dos dados e conclusões..."
-                        className="w-full p-2 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-serif"
-                      />
-                    </div>
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowReviewForm(false)}
-                        className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="submit"
-                        className="px-4 py-1.5 rounded bg-blue-700 text-white font-semibold"
-                      >
-                        Gravar Parecer no Firebase
-                      </button>
-                    </div>
-                  </form>
-                )}
-
-                {/* Lista de Pareceres */}
-                <div className="mt-4 space-y-3">
-                  {peerReviews.length === 0 ? (
-                    <p className="text-xs text-slate-500 italic">Nenhum parecer emitido ainda para esta obra.</p>
-                  ) : (
-                    peerReviews.map((rev) => (
-                      <div key={rev.id} className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/60 text-xs">
-                        <div className="flex items-center justify-between">
-                          <div className="font-semibold text-slate-900 dark:text-slate-100">{rev.tituloParecer}</div>
-                          <span className="text-[11px] font-semibold text-emerald-600">
-                            Nota: {rev.notaRigorMetodologico}/5
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                          Por <strong>{rev.reviewerName}</strong> ({rev.reviewerFiliacao || 'Revisor'}) • {new Date(rev.createdAt).toLocaleDateString()}
-                        </div>
-                        <p className="mt-2 text-slate-700 dark:text-slate-300 leading-relaxed font-serif whitespace-pre-line">
-                          {rev.parecerTexto}
-                        </p>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            </div>
+            <AcademicArticleReader
+              publication={selectedPub}
+              allPublications={allCatalogPublications}
+              currentUser={currentUser}
+              peerReviews={peerReviews}
+              showReviewForm={showReviewForm}
+              setShowReviewForm={setShowReviewForm}
+              newReviewTitle={newReviewTitle}
+              setNewReviewTitle={setNewReviewTitle}
+              newReviewText={newReviewText}
+              setNewReviewText={setNewReviewText}
+              newReviewDecision={newReviewDecision}
+              setNewReviewDecision={setNewReviewDecision}
+              reviewRating={reviewRating}
+              setReviewRating={setReviewRating}
+              onSavePeerReview={handleSavePeerReview}
+              onBack={() => setSelectedPub(null)}
+              onOpenPublication={(pub) => setSelectedPub(pub)}
+              onOpenCitationsModal={(pub) => setCitationModalPub(pub)}
+              onOpenRegisterCitationModal={(pub) => setCiteActionPub(pub)}
+              onEditPublication={handleEditSubmission}
+              onDeletePublication={handleDeletePublication}
+              onSelectAuthor={(authorName) => setAuthorModalName(authorName)}
+              onFilterByKeyword={(kw) => {
+                setSearchQuery(kw);
+                setSelectedPub(null);
+              }}
+              onNavigateToArticle={onNavigateToArticle}
+            />
           ) : (
-            /* LISTAGEM GERAL DE PUBLICAÇÕES (Estilo Google Acadêmico) */
+            /* LISTAGEM GERAL DE PUBLICAÇÕES (Estilo Google Acadêmico / SciELO) */
             <div className="mt-6 space-y-4">
               {loading ? (
                 <div className="text-center py-16 text-slate-500">
                   <div className="animate-spin w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full mx-auto mb-3" />
                   <p className="text-xs">Consultando repositório acadêmico no Cloud Firestore...</p>
                 </div>
-              ) : publications.length === 0 ? (
+              ) : allCatalogPublications.length === 0 ? (
                 <div className="text-center py-16 rounded-xl border border-dashed border-blue-300 dark:border-blue-800/60 bg-blue-50/20 dark:bg-blue-950/10 p-8">
                   <GraduationCap className="w-12 h-12 text-blue-600/70 mx-auto mb-3" />
                   <h3 className="text-base font-serif font-bold text-slate-900 dark:text-slate-100">
-                    Nenhuma produção científica cadastrada no Cloud Firestore ainda
+                    Nenhuma produção científica no repositório ainda
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-2 max-w-lg mx-auto leading-relaxed">
-                    O Wiki Universitário está operando em <strong>sincronização estrita com o Firebase</strong> (sem dados fictícios). Cadastre o primeiro artigo, tese, dissertação ou preprint abaixo.
+                    Importe artigos reais diretamente do <strong>SciELO</strong> e <strong>Google Acadêmico</strong> ou submeta uma produção científica para o Cloud Firestore.
                   </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setImporterModalState({ open: true, initialTab: 'repos' })}
+                      className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-emerald-700 text-white hover:bg-emerald-800 shadow-xs flex items-center gap-2"
+                    >
+                      <Globe className="w-4 h-4" />
+                      <span>Importar do SciELO & Bases Científicas</span>
+                    </button>
                     <button
                       onClick={handleOpenNewSubmission}
                       className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-blue-700 text-white hover:bg-blue-800 shadow-xs flex items-center gap-2"
                     >
                       <Plus className="w-4 h-4" />
-                      <span>Submeter Primeiro Trabalho Acadêmico</span>
+                      <span>Submeter Trabalho Acadêmico</span>
                     </button>
                     <button
                       onClick={handleSyncFirebase}
@@ -1180,6 +1054,7 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
               ) : (
                 filteredPublications.map((pub) => {
                   const typeInfo = PUBLICATION_TYPE_LABELS[pub.tipo];
+                  const pdfHref = sanitizeExternalAcademicUrl(pub.pdfUrl);
                   return (
                     <div
                       key={pub.id}
@@ -1187,18 +1062,28 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
                     >
                       <div className="flex flex-col md:flex-row md:items-start justify-between gap-2">
                         <div className="flex-1">
-                          {/* Badges do Trabalho */}
-                          <div className="flex flex-wrap items-center gap-2 mb-1.5">
-                            <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${typeInfo.badgeColor}`}>
-                              {typeInfo.icon} {typeInfo.label}
+                          {/* Metadados em linha limpa */}
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold text-slate-700 dark:text-slate-300">
+                              {typeInfo.label}
                             </span>
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                              {pub.anoPublicacao}
-                            </span>
+                            <span>·</span>
+                            <span className="font-mono tabular-nums">{pub.anoPublicacao}</span>
+                            {pub.fonteRepositorio && (
+                              <>
+                                <span>·</span>
+                                <span className="font-mono text-blue-700 dark:text-blue-400 font-medium">
+                                  {pub.fonteRepositorio}
+                                </span>
+                              </>
+                            )}
                             {pub.statusAcesso === 'open_access' && (
-                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
-                                <Globe className="w-2.5 h-2.5" /> PDF Aberto
-                              </span>
+                              <>
+                                <span>·</span>
+                                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+                                  <Globe className="w-3 h-3" /> Acesso Aberto
+                                </span>
+                              </>
                             )}
                             <ResearchEthicsBadge info={pub.comiteEtica} variant="badge" />
                           </div>
@@ -1212,24 +1097,28 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
                             {pub.subtitulo && <span className="text-slate-600 dark:text-slate-300 font-normal">: {pub.subtitulo}</span>}
                           </h3>
 
-                          {/* Linha de Autores & Veículo (Verde estilo Google Acadêmico) */}
-                          <div className="text-xs text-emerald-800 dark:text-emerald-400 mt-1 font-medium leading-relaxed">
-                            <span>
-                              {pub.autores.map((a) => a.nome).join(', ')}
-                            </span>
-                            {' - '}
+                          {/* Autores clicáveis & Veículo */}
+                          <div className="text-xs text-emerald-800 dark:text-emerald-400 mt-1 font-medium leading-relaxed flex flex-wrap items-center gap-x-1">
+                            {pub.autores.map((a, idx) => (
+                              <React.Fragment key={idx}>
+                                <button
+                                  type="button"
+                                  onClick={() => setAuthorModalName(a.nome)}
+                                  className="hover:underline text-left font-medium"
+                                  title={`Abrir perfil bibliométrico de ${a.nome}`}
+                                >
+                                  {a.nome}
+                                </button>
+                                {idx < pub.autores.length - 1 && <span>,</span>}
+                              </React.Fragment>
+                            ))}
+                            <span className="text-slate-500 dark:text-slate-400 mx-1">—</span>
                             <span className="text-slate-600 dark:text-slate-400 italic">
                               {pub.periodicoOuEvento || pub.universidadeOuInstituicao || 'Repositório Acadêmico'}
                             </span>
-                            {', '}
-                            <span className="text-slate-600 dark:text-slate-400">
-                              {pub.anoPublicacao}
+                            <span className="text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                              ({pub.anoPublicacao})
                             </span>
-                            {pub.universidadeOuInstituicao && pub.periodicoOuEvento && (
-                              <span className="text-slate-500 dark:text-slate-500 text-[11px]">
-                                {' '}• {pub.universidadeOuInstituicao}
-                              </span>
-                            )}
                           </div>
 
                           {/* Resumo truncado */}
@@ -1240,8 +1129,8 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
                           {/* Rodapé de Ações Acadêmicas */}
                           <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
                             <button
-                              onClick={() => { setSelectedPub(pub); }}
-                              className="font-semibold text-slate-700 dark:text-slate-300 hover:text-blue-600 flex items-center gap-1"
+                              onClick={() => setSelectedPub(pub)}
+                              className="font-semibold text-slate-700 dark:text-slate-300 hover:text-blue-600 flex items-center gap-1 tabular-nums"
                             >
                               <Award className="w-3.5 h-3.5 text-amber-500" />
                               <span>Citado por {pub.totalCitacoes}</span>
@@ -1252,24 +1141,33 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
                               className="text-blue-600 dark:text-blue-400 hover:underline font-semibold flex items-center gap-1"
                             >
                               <QuoteIcon className="w-3.5 h-3.5" />
-                              <span>Citar (ABNT / BibTeX)</span>
+                              <span>Citar</span>
                             </button>
 
-                            {pub.pdfUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setQuickViewPub(pub)}
+                              className="text-slate-700 dark:text-slate-300 hover:text-blue-600 font-semibold flex items-center gap-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Visão Rápida</span>
+                            </button>
+
+                            {pdfHref && (
                               <a
-                                href={pub.pdfUrl}
+                                href={pdfHref}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="text-emerald-600 dark:text-emerald-400 font-semibold hover:underline flex items-center gap-1"
                               >
                                 <Download className="w-3.5 h-3.5" />
-                                <span>[PDF] Manuscrito</span>
+                                <span>[PDF]</span>
                               </a>
                             )}
 
                             {pub.doi && (
                               <a
-                                href={`https://doi.org/${pub.doi}`}
+                                href={`https://doi.org/${encodeURIComponent(pub.doi)}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="text-slate-500 dark:text-slate-400 hover:text-blue-600 font-mono text-[11px]"
@@ -1280,9 +1178,9 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
 
                             <button
                               onClick={() => setSelectedPub(pub)}
-                              className="ml-auto text-xs text-slate-500 hover:text-blue-600 flex items-center gap-1"
+                              className="ml-auto text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline flex items-center gap-1"
                             >
-                              <span>Ver Ficha Completa</span>
+                              <span>Ler Artigo Completo</span>
                               <ArrowRight className="w-3.5 h-3.5" />
                             </button>
                           </div>
@@ -1372,23 +1270,229 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
                     )}
                   </div>
 
-                  <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                    <span className="text-slate-500">{prof.totalPublicacoes} publicações indexadas</span>
-                    <button
-                      onClick={() => {
-                        setSearchQuery(prof.nome);
-                        setActiveTab('repositorio');
-                      }}
-                      className="text-blue-600 dark:text-blue-400 font-semibold hover:underline flex items-center gap-1"
-                    >
-                      <span>Ver Trabalhos</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                  <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs gap-2 flex-wrap">
+                    <span className="text-slate-500 tabular-nums">{prof.totalPublicacoes} publicações no catálogo</span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setAuthorModalName(prof.nome)}
+                        className="text-emerald-700 dark:text-emerald-400 font-semibold hover:underline"
+                      >
+                        Perfil Completo &amp; OpenAlex
+                      </button>
+                      <button
+                        onClick={() => {
+                          setSearchQuery(prof.nome);
+                          setActiveTab('repositorio');
+                        }}
+                        className="text-blue-600 dark:text-blue-400 font-semibold hover:underline flex items-center gap-1"
+                      >
+                        <span>Filtrar Obras</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* ABA: MÉTRICAS & RANKING DE PERIÓDICOS (SciELO BRASIL / GLOBAL)            */}
+      {/* ========================================================================= */}
+      {activeTab === 'metricas' && (
+        <div className="mt-6 space-y-6">
+          {/* Resumo Bibliométrico do Acervo Local */}
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Produções no Catálogo
+              </div>
+              <div className="text-2xl font-bold text-slate-900 dark:text-slate-50 mt-1 tabular-nums">
+                {allCatalogPublications.length}
+              </div>
+            </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Citações Somadas
+              </div>
+              <div className="text-2xl font-bold text-blue-700 dark:text-blue-400 mt-1 tabular-nums">
+                {allCatalogPublications
+                  .reduce((sum, p) => sum + (p.totalCitacoes || 0), 0)
+                  .toLocaleString('pt-BR')}
+              </div>
+            </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Acesso Aberto
+              </div>
+              <div className="text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">
+                {
+                  allCatalogPublications.filter(
+                    (p) => p.statusAcesso === 'open_access' || p.statusAcesso === 'green_open_access'
+                  ).length
+                }
+              </div>
+            </div>
+            <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Pesquisadores Indexados
+              </div>
+              <div className="text-2xl font-bold text-slate-900 dark:text-slate-50 mt-1 tabular-nums">
+                {researcherProfiles.length}
+              </div>
+            </div>
+          </div>
+
+          {/* Ranking de Periódicos Científicos (OpenAlex / SciELO) */}
+          <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-serif font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <TrendingUp className="w-5 h-5 text-blue-600" />
+                  Ranking de Periódicos Científicos (Índice h &amp; Impacto)
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Consulte revistas científicas do Brasil / SciELO ou internacionais por Índice h, média de citações em 2 anos e volume indexado.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg border border-slate-300 dark:border-slate-700 overflow-hidden text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVenueCountry('BR');
+                      handleLoadVenues('BR', venueQuery);
+                    }}
+                    className={`px-3 py-1.5 font-semibold transition-colors ${
+                      venueCountry === 'BR'
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    Brasil / SciELO
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVenueCountry('all');
+                      handleLoadVenues('all', venueQuery);
+                    }}
+                    className={`px-3 py-1.5 font-semibold border-l border-slate-300 dark:border-slate-700 transition-colors ${
+                      venueCountry === 'all'
+                        ? 'bg-blue-700 text-white'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    Global
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={venueQuery}
+                    onChange={(e) => setVenueQuery(e.target.value)}
+                    placeholder="Filtrar revista ou tema..."
+                    className="px-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleLoadVenues(venueCountry, venueQuery)}
+                    disabled={loadingVenues}
+                    className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50"
+                  >
+                    {loadingVenues ? 'Buscando...' : 'Atualizar'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {venuesError && (
+              <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200 text-xs">
+                {venuesError}
+              </div>
+            )}
+
+            {loadingVenues ? (
+              <div className="py-10 text-center text-xs text-slate-500">
+                <RefreshCw className="w-6 h-6 animate-spin text-blue-600 mx-auto mb-2" />
+                <span>Consultando métricas de periódicos...</span>
+              </div>
+            ) : venues.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                Nenhum periódico encontrado para este filtro.
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 uppercase text-[11px]">
+                    <tr>
+                      <th className="py-2.5 px-3 font-semibold">#</th>
+                      <th className="py-2.5 px-3 font-semibold">Periódico Científico</th>
+                      <th className="py-2.5 px-3 font-semibold">Editora / País</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Índice h</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Fator 2 anos</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Artigos</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Citações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {venues.map((v, idx) => {
+                      const homeHref = sanitizeExternalAcademicUrl(v.homepageUrl);
+                      return (
+                        <tr key={v.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-2.5 px-3 font-mono text-slate-500 tabular-nums">
+                            {idx + 1}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-serif font-semibold text-slate-900 dark:text-slate-100">
+                              {homeHref ? (
+                                <a
+                                  href={homeHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-blue-700 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                                >
+                                  <span>{v.displayName}</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              ) : (
+                                v.displayName
+                              )}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {v.issn ? `ISSN ${v.issn}` : 'ISSN n/d'}
+                              {v.isOa ? ' · Acesso Aberto' : ''}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">
+                            {v.publisher}
+                            {v.countryCode ? ` (${v.countryCode})` : ''}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-bold text-blue-700 dark:text-blue-400 tabular-nums">
+                            {v.hIndex}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            {v.impactFactor2yr.toFixed(2)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                            {v.worksCount.toLocaleString('pt-BR')}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums">
+                            {v.citedByCount.toLocaleString('pt-BR')}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1955,6 +2059,56 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* ========================================================================= */}
+      {/* MODAIS INTEGRADOS WZ6.09 (SciELO, Google Acadêmico, Visão Rápida, Autor)  */}
+      {/* ========================================================================= */}
+      <AcademicDatabaseImporterModal
+        isOpen={importerModalState.open}
+        initialTab={importerModalState.initialTab}
+        onClose={() => setImporterModalState((prev) => ({ ...prev, open: false }))}
+        currentUser={currentUser}
+        existingPublications={allCatalogPublications}
+        onAddToSessionCatalog={handleAddToSessionCatalog}
+        onFirestoreImported={(count) => {
+          setNotificationMsg(`${count} publicação(ões) científica(s) gravada(s) no Cloud Firestore!`);
+          setTimeout(() => setNotificationMsg(null), 4000);
+        }}
+      />
+
+      <AcademicQuickViewModal
+        publication={quickViewPub}
+        onClose={() => setQuickViewPub(null)}
+        onOpenFullReader={(pub) => {
+          setSelectedPub(pub);
+          setActiveTab('repositorio');
+        }}
+        onOpenCitationsModal={(pub) => setCitationModalPub(pub)}
+        onSelectAuthor={(name) => setAuthorModalName(name)}
+      />
+
+      <AcademicAuthorProfileModal
+        authorName={authorModalName}
+        localPublications={allCatalogPublications}
+        onClose={() => setAuthorModalName(null)}
+        onSelectAuthor={(name) => setAuthorModalName(name)}
+        onOpenPublication={(pub) => {
+          setSelectedPub(pub);
+          setActiveTab('repositorio');
+        }}
+        onImportGlobalWork={handleImportSingleGlobalWork}
+      />
+
+      <AcademicResearchAlertsModal
+        isOpen={alertsModalOpen}
+        onClose={() => setAlertsModalOpen(false)}
+        localPublications={allCatalogPublications}
+        onRunQuery={(queryText) => {
+          setSearchQuery(queryText);
+          setActiveTab('repositorio');
+          setSelectedPub(null);
+        }}
+      />
     </div>
   );
 };

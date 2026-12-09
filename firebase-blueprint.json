@@ -281,7 +281,7 @@
     },
     "AcademicPublication": {
       "title": "AcademicPublication",
-      "description": "Publicações científicas, teses, dissertações, artigos, preprints e anais do Wiki Universitário / Google Acadêmico",
+      "description": "Publicações científicas, teses, dissertações, artigos, preprints e anais do Wiki Universitário / SciELO / Google Acadêmico",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -292,6 +292,13 @@
         "statusAcesso": { "type": "string" },
         "statusRevisao": { "type": "string" },
         "totalCitacoes": { "type": "number" },
+        "fonteRepositorio": { "type": "string" },
+        "openAlexId": { "type": "string" },
+        "citadoPorUrl": { "type": "string" },
+        "idioma": { "type": "string" },
+        "pdfUrl": { "type": "string" },
+        "repositorioUrl": { "type": "string" },
+        "conteudoCompletoHtml": { "type": "string" },
         "dataCriacao": { "type": "string" }
       },
       "required": ["id", "tipo", "titulo", "anoPublicacao", "resumo", "statusAcesso", "statusRevisao", "dataCriacao"]

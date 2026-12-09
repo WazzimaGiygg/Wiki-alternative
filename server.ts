@@ -4002,6 +4002,510 @@ Responda APENAS com o texto final em Wiki Markdown, sem blocos \`\`\` e sem come
   }
 });
 
+// =============================================================
+// 7. Rotas Update WZ6.09 — Google Acadêmico, Detecção citation_* & arXiv
+// Portado da Biblioteca Científica WazzimaGiygg Acadêmico
+// =============================================================
+interface AcademicDetectedMetaItem {
+  title: string;
+  description: string;
+  authors: string[];
+  journal?: string;
+  doi?: string;
+  pdfUrl?: string;
+  originalUrl: string;
+  year?: string;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  language?: string;
+  keywords?: string[];
+  citedByCount?: number;
+  sourceKind: string;
+}
+
+async function fetchPublicAcademicHtml(
+  initialUrl: string
+): Promise<{ finalUrl: string; html: string; status: number }> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop < 4; hop += 1) {
+    if (!isSafePublicHttpUrl(currentUrl)) {
+      throw new Error('URL bloqueada pela política anti-SSRF (apenas endereços públicos HTTP/HTTPS são permitidos).');
+    }
+    const parsed = new URL(currentUrl);
+    const records = await dns.promises.lookup(parsed.hostname, { all: true });
+    if (!records || records.length === 0 || records.some((r) => isPrivateResolvedIp(r.address))) {
+      throw new Error('O domínio aponta para um endereço de rede privado/reservado.');
+    }
+
+    const response = await fetch(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(8500),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; WikiWorldWeb-Academico/6.09)',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+      },
+    });
+
+    if (response.status >= 300 && response.status < 400) {
+      const loc = response.headers.get('location');
+      if (!loc) throw new Error('Redirecionamento inválido do servidor remoto.');
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
+    }
+
+    const contentType = (response.headers.get('content-type') || '').toLowerCase();
+    if (contentType && !contentType.includes('html') && !contentType.includes('xml') && !contentType.includes('text')) {
+      return { finalUrl: currentUrl, html: '', status: response.status };
+    }
+
+    const html = (await response.text()).slice(0, 1200000);
+    return { finalUrl: currentUrl, html, status: response.status };
+  }
+  throw new Error('Limite de redirecionamentos excedido.');
+}
+
+function stripAcademicTags(html: string): string {
+  return decodeHtmlEntitiesBasic(html.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+}
+
+function extractAcademicMetaTags(html: string): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  const metaRegex = /<meta\s+([^>]{1,600})>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = metaRegex.exec(html)) !== null) {
+    const attrs = match[1];
+    const nameMatch = /(?:name|property)\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    const contentMatch = /content\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    const rawKey = (nameMatch?.[1] || nameMatch?.[2] || '').trim().toLowerCase();
+    const rawVal = decodeHtmlEntitiesBasic(contentMatch?.[1] || contentMatch?.[2] || '').trim();
+    if (rawKey && rawVal) {
+      const list = map.get(rawKey) || [];
+      list.push(rawVal);
+      map.set(rawKey, list);
+    }
+  }
+  return map;
+}
+
+function parseScholarProfileRowsHtml(html: string, baseUrl: string): AcademicDetectedMetaItem[] {
+  const items: AcademicDetectedMetaItem[] = [];
+  const rowRegex = /<tr[^>]*class="[^"]*gsc_a_tr[^"]*"[^>]*>([\s\S]*?)<\/tr>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = rowRegex.exec(html)) !== null && items.length < 30) {
+    const rowHtml = match[1];
+    const titleLinkMatch =
+      /<a[^>]*href="([^"]*)"[^>]*class="[^"]*gsc_a_at[^"]*"[^>]*>([\s\S]*?)<\/a>/i.exec(rowHtml) ||
+      /<a[^>]*class="[^"]*gsc_a_at[^"]*"[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/i.exec(rowHtml);
+    if (!titleLinkMatch) continue;
+    const href = decodeHtmlEntitiesBasic(titleLinkMatch[1]);
+    const title = stripAcademicTags(titleLinkMatch[2]);
+    if (!title) continue;
+
+    const grayMatches = Array.from(
+      rowHtml.matchAll(/<div[^>]*class="[^"]*gs_gray[^"]*"[^>]*>([\s\S]*?)<\/div>/gi)
+    );
+    const authorsRaw = grayMatches[0] ? stripAcademicTags(grayMatches[0][1]) : '';
+    const journalRaw = grayMatches[1] ? stripAcademicTags(grayMatches[1][1]) : '';
+    const authors = authorsRaw ? authorsRaw.split(',').map((a) => a.trim()).filter(Boolean) : [];
+    const citesMatch = /<a[^>]*class="[^"]*gsc_a_ac[^"]*"[^>]*>(\d+)<\/a>/i.exec(rowHtml);
+    const yearMatch = /<span[^>]*class="[^"]*gsc_a_h[^"]*"[^>]*>(\d{4})<\/span>/i.exec(rowHtml);
+
+    let fullLink = baseUrl;
+    try {
+      fullLink = new URL(href, baseUrl).toString();
+    } catch {
+      fullLink = baseUrl;
+    }
+
+    items.push({
+      title,
+      description: journalRaw
+        ? `Publicação listada no perfil do Google Acadêmico (${journalRaw}).`
+        : 'Artigo detectado em perfil do Google Acadêmico.',
+      authors,
+      journal: journalRaw || 'Google Acadêmico',
+      originalUrl: fullLink,
+      year: yearMatch?.[1],
+      citedByCount: citesMatch ? Number(citesMatch[1]) : undefined,
+      sourceKind: 'Google Acadêmico (Perfil)',
+    });
+  }
+  return items;
+}
+
+function parseScholarSearchCardsHtml(html: string, baseUrl: string): AcademicDetectedMetaItem[] {
+  const items: AcademicDetectedMetaItem[] = [];
+  const cardRegex =
+    /<div[^>]*class="[^"]*gs_r\b[^"]*gs_or\b[^"]*"[^>]*>([\s\S]*?)(?=<div[^>]*class="[^"]*gs_r\b[^"]*gs_or\b|<div[^>]*id="gs_res_ccl_bot"|<\/body>)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = cardRegex.exec(html)) !== null && items.length < 20) {
+    const outerBlock = match[1];
+    const titleMatch = /<h3[^>]*class="[^"]*gs_rt[^"]*"[^>]*>([\s\S]*?)<\/h3>/i.exec(outerBlock);
+    if (!titleMatch) continue;
+    const hrefMatch = /href="([^"]+)"/i.exec(titleMatch[1]);
+    const title = stripAcademicTags(titleMatch[1]).replace(/^\[(?:PDF|HTML|BOOK|LIVRO|CITATION|CITAÇÃO)\]\s*/i, '');
+    if (!title) continue;
+
+    const authorMetaMatch = /<div[^>]*class="[^"]*gs_a[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(outerBlock);
+    const snippetMatch = /<div[^>]*class="[^"]*gs_rs[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(outerBlock);
+    const pdfHrefMatch = /<div[^>]*class="[^"]*gs_or_ggsm[^"]*"[^>]*>[\s\S]*?<a[^>]*href="([^"]+)"/i.exec(outerBlock);
+    const citedByMatch = /(?:Citado por|Cited by)\s+(\d+)/i.exec(stripAcademicTags(outerBlock));
+
+    const metaText = authorMetaMatch ? stripAcademicTags(authorMetaMatch[1]) : '';
+    const segments = metaText.split(' - ');
+    const authors = (segments[0] || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s && s !== '...' && s !== '…');
+    const yearMatch = /\b(18\d{2}|19\d{2}|20\d{2})\b/.exec(metaText);
+
+    let fullUrl = baseUrl;
+    if (hrefMatch?.[1]) {
+      try {
+        fullUrl = new URL(decodeHtmlEntitiesBasic(hrefMatch[1]), baseUrl).toString();
+      } catch {
+        fullUrl = baseUrl;
+      }
+    }
+
+    let pdfUrl: string | undefined;
+    if (pdfHrefMatch?.[1]) {
+      try {
+        pdfUrl = new URL(decodeHtmlEntitiesBasic(pdfHrefMatch[1]), baseUrl).toString();
+      } catch {
+        pdfUrl = undefined;
+      }
+    }
+
+    items.push({
+      title,
+      description: snippetMatch ? stripAcademicTags(snippetMatch[1]) : '',
+      authors,
+      journal: segments[1]?.trim() || 'Google Acadêmico',
+      originalUrl: fullUrl,
+      pdfUrl,
+      year: yearMatch?.[1],
+      citedByCount: citedByMatch ? Number(citedByMatch[1]) : undefined,
+      sourceKind: 'Google Acadêmico',
+    });
+  }
+  return items;
+}
+
+function buildAcademicMetaItem(
+  meta: Map<string, string[]>,
+  html: string,
+  finalUrl: string
+): AcademicDetectedMetaItem | null {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  const rawTitle =
+    meta.get('citation_title')?.[0] ||
+    meta.get('dc.title')?.[0] ||
+    meta.get('og:title')?.[0] ||
+    (titleMatch ? stripAcademicTags(titleMatch[1]) : '');
+  const title = rawTitle.trim();
+  if (!title || /sorry|captcha|robot|just a moment/i.test(title)) return null;
+
+  const authors = [
+    ...(meta.get('citation_author') || []),
+    ...(meta.get('dc.creator') || []),
+    ...(meta.get('author') || []),
+  ]
+    .map((a) => a.trim())
+    .filter((a, idx, arr) => Boolean(a) && arr.indexOf(a) === idx);
+
+  const description =
+    meta.get('citation_abstract')?.[0] ||
+    meta.get('dc.description')?.[0] ||
+    meta.get('description')?.[0] ||
+    meta.get('og:description')?.[0] ||
+    '';
+
+  const rawDate =
+    meta.get('citation_publication_date')?.[0] ||
+    meta.get('citation_date')?.[0] ||
+    meta.get('dc.date')?.[0] ||
+    '';
+  const yearMatch = /\b(19\d{2}|20\d{2})\b/.exec(rawDate);
+
+  const rawDoi =
+    meta.get('citation_doi')?.[0] ||
+    meta.get('dc.identifier')?.find((v) => /10\.\d{4,9}\//.test(v)) ||
+    '';
+  const doiMatch = /(10\.\d{4,9}\/[^\s"<>]+)/i.exec(rawDoi || html.slice(0, 40000));
+  const firstPage = meta.get('citation_firstpage')?.[0];
+  const lastPage = meta.get('citation_lastpage')?.[0];
+  const pages = firstPage && lastPage ? `${firstPage}-${lastPage}` : firstPage || undefined;
+  const keywordsRaw = (meta.get('citation_keywords') || meta.get('keywords') || []).join(',');
+  const keywords = keywordsRaw.split(/[;,]/).map((k) => k.trim()).filter(Boolean).slice(0, 8);
+  const hasCitationTags = Boolean(meta.get('citation_title')?.[0] || meta.get('dc.title')?.[0]);
+
+  return {
+    title,
+    description,
+    authors,
+    journal:
+      meta.get('citation_journal_title')?.[0] ||
+      meta.get('citation_conference_title')?.[0] ||
+      meta.get('dc.publisher')?.[0] ||
+      meta.get('og:site_name')?.[0],
+    doi: doiMatch?.[1]?.replace(/[.,;)\]]+$/, ''),
+    pdfUrl: meta.get('citation_pdf_url')?.[0],
+    originalUrl: finalUrl,
+    year: yearMatch?.[1],
+    volume: meta.get('citation_volume')?.[0],
+    issue: meta.get('citation_issue')?.[0],
+    pages,
+    language: meta.get('citation_language')?.[0] || meta.get('dc.language')?.[0],
+    keywords,
+    sourceKind: hasCitationTags
+      ? 'Google Acadêmico (Metadados citation_*)'
+      : 'Página Científica Detectada',
+  };
+}
+
+app.post('/api/academic/scholar/detect-url', async (req: Request, res: Response) => {
+  const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+  if (!rawUrl || rawUrl.length > 2048) {
+    return res.status(400).json({ error: 'URL inválida para detecção.' });
+  }
+
+  let parsedInput: URL;
+  try {
+    parsedInput = new URL(rawUrl);
+  } catch {
+    return res.status(400).json({ error: 'Formato de URL inválido.' });
+  }
+
+  const isScholarHost = /(^|\.)scholar\.google\./i.test(parsedInput.hostname);
+  const extractedParams = {
+    query:
+      parsedInput.searchParams.get('q') ||
+      parsedInput.searchParams.get('as_q') ||
+      parsedInput.searchParams.get('as_epq') ||
+      '',
+    author: parsedInput.searchParams.get('as_sauthors') || '',
+    yearStart: parsedInput.searchParams.get('as_ylo') || '',
+    yearEnd: parsedInput.searchParams.get('as_yhi') || '',
+  };
+
+  try {
+    const { finalUrl, html, status } = await fetchPublicAcademicHtml(rawUrl);
+    const blockedByCaptcha =
+      status === 429 ||
+      status === 403 ||
+      /sorry\/index|not a robot|gs_captcha_ccl|recaptcha/i.test(html);
+
+    if (!html || blockedByCaptcha) {
+      return res.json({
+        finalUrl,
+        isScholarHost,
+        blockedByCaptcha: true,
+        extractedParams,
+        items: [],
+      });
+    }
+
+    const items: AcademicDetectedMetaItem[] = [];
+    if (isScholarHost) {
+      if (parsedInput.pathname.includes('/citations')) {
+        items.push(...parseScholarProfileRowsHtml(html, finalUrl));
+      }
+      if (items.length === 0) {
+        items.push(...parseScholarSearchCardsHtml(html, finalUrl));
+      }
+    }
+
+    if (items.length === 0) {
+      const meta = extractAcademicMetaTags(html);
+      const single = buildAcademicMetaItem(meta, html, finalUrl);
+      if (single) items.push(single);
+    }
+
+    return res.json({
+      finalUrl,
+      isScholarHost,
+      blockedByCaptcha: false,
+      extractedParams,
+      items,
+    });
+  } catch (err: any) {
+    return res.status(422).json({
+      error: err?.message || 'Falha ao consultar URL informada.',
+      isScholarHost,
+      extractedParams,
+      items: [],
+    });
+  }
+});
+
+app.post('/api/academic/scholar/search', async (req: Request, res: Response) => {
+  const rawQuery = typeof req.body?.queryText === 'string' ? req.body.queryText.trim().slice(0, 300) : '';
+  const scope =
+    req.body?.scope === 'title' || req.body?.scope === 'author' || req.body?.scope === 'abstract'
+      ? req.body.scope
+      : 'all';
+  const languageFilter =
+    req.body?.languageFilter === 'pt-BR' ||
+    req.body?.languageFilter === 'en-US' ||
+    req.body?.languageFilter === 'es-ES'
+      ? req.body.languageFilter
+      : 'all';
+  const yearStart = typeof req.body?.yearStart === 'string' && /^\d{4}$/.test(req.body.yearStart.trim()) ? req.body.yearStart.trim() : '';
+  const yearEnd = typeof req.body?.yearEnd === 'string' && /^\d{4}$/.test(req.body.yearEnd.trim()) ? req.body.yearEnd.trim() : '';
+  const sortBy = req.body?.sortBy === 'recent' ? 'recent' : 'relevance';
+  const rawPage = Number(req.body?.page);
+  const page = Number.isInteger(rawPage) && rawPage >= 1 && rawPage <= 20 ? rawPage : 1;
+
+  const effectiveTerm = rawQuery || 'ciência pesquisa acadêmica';
+  let scopedTerm = effectiveTerm;
+  if (scope === 'title' && !/intitle:/i.test(scopedTerm)) {
+    scopedTerm = `intitle:${scopedTerm}`;
+  } else if (scope === 'author' && !/author:/i.test(scopedTerm)) {
+    scopedTerm = `author:"${scopedTerm.replace(/"/g, '')}"`;
+  }
+
+  const scholarUrl = new URL('https://scholar.google.com/scholar');
+  scholarUrl.searchParams.set('q', scopedTerm);
+  scholarUrl.searchParams.set(
+    'hl',
+    languageFilter === 'en-US' ? 'en' : languageFilter === 'es-ES' ? 'es' : 'pt-BR'
+  );
+  if (yearStart) scholarUrl.searchParams.set('as_ylo', yearStart);
+  if (yearEnd) scholarUrl.searchParams.set('as_yhi', yearEnd);
+  if (sortBy === 'recent') scholarUrl.searchParams.set('scisbd', '1');
+  if (page > 1) scholarUrl.searchParams.set('start', String((page - 1) * 10));
+
+  try {
+    const { html, status } = await fetchPublicAcademicHtml(scholarUrl.toString());
+    const blockedByCaptcha =
+      status === 429 ||
+      status === 403 ||
+      !html ||
+      /sorry\/index|not a robot|gs_captcha_ccl|recaptcha/i.test(html);
+
+    if (blockedByCaptcha) {
+      return res.json({
+        blockedByCaptcha: true,
+        scholarSearchUrl: scholarUrl.toString(),
+        items: [],
+      });
+    }
+
+    const items = parseScholarSearchCardsHtml(html, scholarUrl.toString());
+    return res.json({
+      blockedByCaptcha: items.length === 0,
+      scholarSearchUrl: scholarUrl.toString(),
+      items,
+    });
+  } catch {
+    return res.json({
+      blockedByCaptcha: true,
+      scholarSearchUrl: scholarUrl.toString(),
+      items: [],
+    });
+  }
+});
+
+app.post('/api/academic/repos/arxiv', async (req: Request, res: Response) => {
+  const rawQuery = typeof req.body?.queryText === 'string' ? req.body.queryText.trim().slice(0, 240) : '';
+  const scope =
+    req.body?.scope === 'title' || req.body?.scope === 'author' || req.body?.scope === 'abstract'
+      ? req.body.scope
+      : 'all';
+  const sortBy = req.body?.sortBy === 'recent' ? 'submittedDate' : 'relevance';
+  const rawPage = Number(req.body?.page);
+  const page = Number.isInteger(rawPage) && rawPage >= 1 && rawPage <= 20 ? rawPage : 1;
+  const rawPerPage = Number(req.body?.perPage);
+  const perPage = Number.isInteger(rawPerPage) && rawPerPage >= 1 && rawPerPage <= 25 ? rawPerPage : 10;
+
+  const cleanTerm = (rawQuery || 'machine learning quantum physics').replace(/[()"]/g, ' ').trim();
+  const fieldPrefix =
+    scope === 'title' ? 'ti:' : scope === 'author' ? 'au:' : scope === 'abstract' ? 'abs:' : 'all:';
+  const searchExpr = cleanTerm
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 8)
+    .map((t: string) => `${fieldPrefix}${t}`)
+    .join(' AND ');
+
+  const arxivUrl = new URL('https://export.arxiv.org/api/query');
+  arxivUrl.searchParams.set('search_query', searchExpr || 'all:science');
+  arxivUrl.searchParams.set('start', String((page - 1) * perPage));
+  arxivUrl.searchParams.set('max_results', String(perPage));
+  arxivUrl.searchParams.set('sortBy', sortBy);
+  arxivUrl.searchParams.set('sortOrder', 'descending');
+
+  try {
+    const { html: xml } = await fetchPublicAcademicHtml(arxivUrl.toString());
+    if (!xml) {
+      return res.json({ totalCount: 0, items: [] });
+    }
+
+    const totalMatch = /<opensearch:totalResults[^>]*>(\d+)<\/opensearch:totalResults>/i.exec(xml);
+    const totalCount = totalMatch ? Number(totalMatch[1]) : 0;
+
+    const items: Array<{
+      id: string;
+      title: string;
+      summary: string;
+      authors: string[];
+      published: string;
+      landingUrl: string;
+      pdfUrl?: string;
+      doi?: string;
+      category?: string;
+    }> = [];
+
+    const entryRegex = /<entry>([\s\S]*?)<\/entry>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = entryRegex.exec(xml)) !== null) {
+      const entryXml = m[1];
+      const rawId = /<id>([\s\S]*?)<\/id>/i.exec(entryXml)?.[1]?.trim() || '';
+      const arxivId = rawId.replace(/^https?:\/\/arxiv\.org\/abs\//i, '');
+      const title = stripAcademicTags(/<title>([\s\S]*?)<\/title>/i.exec(entryXml)?.[1] || '');
+      const summary = stripAcademicTags(/<summary>([\s\S]*?)<\/summary>/i.exec(entryXml)?.[1] || '');
+      const published = /<published>([\s\S]*?)<\/published>/i.exec(entryXml)?.[1]?.trim() || '';
+      const doi = /<arxiv:doi[^>]*>([\s\S]*?)<\/arxiv:doi>/i.exec(entryXml)?.[1]?.trim();
+      const catMatch = /<arxiv:primary_category[^>]*term="([^"]+)"/i.exec(entryXml);
+
+      const authors: string[] = [];
+      const authorRegex = /<author>\s*<name>([\s\S]*?)<\/name>/gi;
+      let am: RegExpExecArray | null;
+      while ((am = authorRegex.exec(entryXml)) !== null) {
+        const aName = stripAcademicTags(am[1]);
+        if (aName) authors.push(aName);
+      }
+
+      const pdfMatch = /<link[^>]*title="pdf"[^>]*href="([^"]+)"/i.exec(entryXml);
+      if (title) {
+        items.push({
+          id: arxivId || title,
+          title,
+          summary,
+          authors,
+          published,
+          landingUrl: rawId || `https://arxiv.org/abs/${arxivId}`,
+          pdfUrl: pdfMatch?.[1] || (arxivId ? `https://arxiv.org/pdf/${arxivId}.pdf` : undefined),
+          doi,
+          category: catMatch?.[1],
+        });
+      }
+    }
+
+    return res.json({ totalCount: totalCount || items.length, items });
+  } catch (err: any) {
+    return res.status(502).json({
+      error: err?.message || 'Erro ao consultar arXiv.',
+      totalCount: 0,
+      items: [],
+    });
+  }
+});
+
 // -------------------------------------------------------------
 // Servidor Vite / Estático
 // -------------------------------------------------------------

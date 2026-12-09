@@ -35,6 +35,37 @@ export const INITIAL_PAGES: WikiPage[] = [];
 export const INITIAL_ARTICLES: WikiArticle[] = [];
 export const INITIAL_SYSTEM_UPDATES: SystemUpdateEntry[] = [
   {
+    id: 'upd-wz6-09',
+    version: 'WZ6.09',
+    title: 'Ciclo de Updates WZ6.09 — Integração SciELO, Google Acadêmico e Leitor Científico',
+    date: '2026-12-11',
+    category: 'feature',
+    author: 'Conselho de Burocratas & Engenharia WikiWorldWeb',
+    authorRole: 'Ciclo WZ6.09 (Biblioteca Científica WazzimaGiygg Acadêmico)',
+    summary:
+      'Ciclo WZ6.09 traz para o Wiki Universitário a suíte completa da Biblioteca Científica WazzimaGiygg Acadêmico: importação em tempo real via SciELO e 9 repositórios científicos, detector universal do Google Acadêmico (BibTeX, RIS, CSV, URLs e DOIs), leitor acadêmico completo com referências Crossref, perfis de pesquisadores com Índice-h, alertas de pesquisa e ranking de periódicos.',
+    highlights: [
+      'WZ6.09.1G8.01: Importação de funcionalidades completas de importar artigos e visualizar artigos acadêmicos no padrão da Biblioteca Científica WazzimaGiygg Acadêmico (Visão Rápida, Leitor Científico com sumário automático, leitura focada, escala tipográfica, impressão PDF e bibliografia Crossref interativa).',
+      'WZ6.09.IK.01: Integração direta de SciELO (FapUNIFESP / América Latina e Lusofonia) e Google Acadêmico no Wiki Universitário: busca booleana com operadores ("", -, OR, author:, intitle:, source:), busca avançada estruturada, detector automático de BibTeX/RIS/CSV/URLs, perfis bibliométricos (h-index, i10-index, coautores), "Citado por" e ranking de periódicos Brasil/SciELO vs Global.',
+      'WZ6.09.7D.01: Consolidação e registro oficial do ciclo de updates versão WZ6.09 com persistência sincronizada ao Cloud Firestore (academic_publications).'
+    ],
+    badge: 'Ciclo WZ6.09',
+    affectedComponents: [
+      'AcademicCatalogView',
+      'AcademicDatabaseImporterModal',
+      'AcademicArticleReader',
+      'AcademicAuthorProfileModal',
+      'AcademicResearchAlertsModal',
+      'academicRepoService',
+      'googleScholarImportService',
+      'scholarQuery',
+      'academicService',
+      'server.ts'
+    ],
+    commitHash: 'wz609rel',
+    isLatest: true,
+  },
+  {
     id: 'upd-wz5-07-wikiworldweb',
     version: 'WZ5.07',
     title: 'Update WZ5.07 do WikiWorldWeb',
@@ -64,7 +95,7 @@ export const INITIAL_SYSTEM_UPDATES: SystemUpdateEntry[] = [
       'server.ts'
     ],
     commitHash: 'wz507rel',
-    isLatest: true,
+    isLatest: false,
   },
   {
     id: 'upd-4-1-1-d6-6',
