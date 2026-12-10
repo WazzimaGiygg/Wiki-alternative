@@ -802,6 +802,15 @@ export class BotAgentService {
       const criticalVandalism = vFindings.find((f) => f.severity === 'critical');
       if (criticalVandalism && config.bots['anti-vandalism']?.autoFix) {
         this.saveFindings(allFindings);
+        const authorRef: Partial<WikiArticle> = {
+          ...previousArticle,
+          ...modifiedArticle,
+          autor: previousArticle?.autor || modifiedArticle.autor || user?.displayName || user?.username,
+          autorUid: previousArticle?.autorUid || modifiedArticle.autorUid || user?.uid,
+          autorEmail: previousArticle?.autorEmail || modifiedArticle.autorEmail || user?.email,
+          historico: previousArticle?.historico || modifiedArticle.historico,
+        };
+        this.notifyArticleAuthorsFromFindings(allFindings, [authorRef], user).catch(() => {});
         return {
           canSave: false,
           rejectionReason: `Edição rejeitada pelo WikiBot-AntiVandalismo: ${criticalVandalism.summary}`,
@@ -842,11 +851,177 @@ export class BotAgentService {
 
     this.saveFindings(allFindings);
 
+    if (allFindings.length > 0) {
+      const authorRef: Partial<WikiArticle> = {
+        ...previousArticle,
+        ...modifiedArticle,
+        autor: previousArticle?.autor || modifiedArticle.autor || user?.displayName || user?.username,
+        autorUid: previousArticle?.autorUid || modifiedArticle.autorUid || user?.uid,
+        autorEmail: previousArticle?.autorEmail || modifiedArticle.autorEmail || user?.email,
+        historico: previousArticle?.historico || modifiedArticle.historico,
+      };
+      this.notifyArticleAuthorsFromFindings(allFindings, [authorRef], user).catch((err) => {
+        console.warn('[BotAgentService] Falha não bloqueante ao postar aviso de bot no User_talk:', err);
+      });
+    }
+
     return {
       canSave: true,
       sanitizedArticle: modifiedArticle,
       findings: allFindings,
     };
+  }
+
+  /**
+   * Formata o aviso de bot usando a pré-definição oficial {{Aviso-bot|...}}
+   */
+  static formatBotWarningWikitext(finding: BotFinding, botUser?: WikiBotUser): string {
+    const sanitizeParam = (v?: string | null): string =>
+      String(v ?? '')
+        .replace(/\{\{/g, '[')
+        .replace(/\}\}/g, ']')
+        .replace(/\|/g, '&#124;')
+        .replace(/[\r\n]+/g, ' ')
+        .trim();
+
+    const botName = sanitizeParam(botUser?.username || `WikiBot-${finding.botId}`);
+    const severityLabel =
+      finding.severity === 'critical'
+        ? 'crítico'
+        : finding.severity === 'warning'
+        ? 'aviso'
+        : 'informativo';
+    const actionLabelMap: Record<string, string> = {
+      flagged: 'Sinalizado para revisão editorial',
+      notified: 'Autor e moderação notificados',
+      reverted: 'Edição bloqueada / revertida automaticamente',
+      categorized: 'Categoria aplicada automaticamente',
+      sanitized: 'Dados sensíveis sanitizados conforme LGPD',
+      warned: 'Advertência registrada no histórico',
+      quarantined: 'Artigo marcado em quarentena',
+    };
+    const amboxTipo =
+      finding.severity === 'critical'
+        ? 'exclusao'
+        : finding.botId === 'lgpd-moderator'
+        ? 'protecao'
+        : finding.botId === 'categorization'
+        ? 'noticia'
+        : 'bot';
+    const icon =
+      finding.botId === 'anti-vandalism'
+        ? '🛡️'
+        : finding.botId === 'lgpd-moderator'
+        ? '🔐'
+        : finding.botId === 'citation-verifier'
+        ? '📚'
+        : finding.botId === 'broken-links'
+        ? '🔗'
+        : finding.botId === 'categorization'
+        ? '🏷️'
+        : '🤖';
+
+    const formattedDate = new Date(finding.timestamp || Date.now()).toLocaleString('pt-BR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+
+    const parts = [
+      `bot=${botName}`,
+      `artigo=${sanitizeParam(finding.articleTitle || 'Artigo')}`,
+      `severidade=${severityLabel}`,
+      `ocorrencia=${sanitizeParam(finding.summary)}`,
+      ...(finding.details ? [`detalhes=${sanitizeParam(finding.details)}`] : []),
+      ...(finding.actionTaken
+        ? [`acao=${sanitizeParam(actionLabelMap[finding.actionTaken] || finding.actionTaken)}`]
+        : []),
+      ...(finding.suggestedAction ? [`sugestao=${sanitizeParam(finding.suggestedAction)}`] : []),
+      `ambox_tipo=${amboxTipo}`,
+      `icone=${icon}`,
+      `data=${sanitizeParam(formattedDate)}`,
+    ];
+
+    return `{{Aviso-bot|${parts.join('|')}}}`;
+  }
+
+  /**
+   * Insere avisos de bots na página de discussão (User_talk) do autor de cada artigo afetado
+   */
+  static async notifyArticleAuthorsFromFindings(
+    findings: BotFinding[],
+    articlesPool: Array<Partial<WikiArticle>> = [],
+    fallbackUser?: UserProfile | null
+  ): Promise<number> {
+    if (!findings || findings.length === 0) return 0;
+
+    const botUsers = this.getBotUsers();
+    const articleById = new Map<string, Partial<WikiArticle>>();
+    const articleByTitle = new Map<string, Partial<WikiArticle>>();
+
+    for (const art of articlesPool) {
+      if (art?.id) articleById.set(art.id, art);
+      if (art?.titulo) articleByTitle.set(art.titulo.toLowerCase().trim(), art);
+    }
+
+    let postedCount = 0;
+    const processedInBatch = new Set<string>();
+
+    for (const finding of findings) {
+      const batchKey = `${finding.botId}:${finding.articleId || finding.articleTitle}:${finding.issueType}`;
+      if (processedInBatch.has(batchKey)) continue;
+      processedInBatch.add(batchKey);
+
+      const matchedArticle =
+        (finding.articleId ? articleById.get(finding.articleId) : undefined) ||
+        (finding.articleTitle ? articleByTitle.get(finding.articleTitle.toLowerCase().trim()) : undefined) ||
+        (articlesPool.length === 1 ? articlesPool[0] : undefined);
+
+      const targetArticle: Partial<WikiArticle> & { titulo: string } = {
+        ...matchedArticle,
+        id: matchedArticle?.id || (finding.articleId !== 'temp' ? finding.articleId : undefined),
+        titulo: matchedArticle?.titulo || finding.articleTitle || 'Artigo',
+        autor: matchedArticle?.autor || fallbackUser?.displayName || fallbackUser?.username || 'Autor WikiWorldWeb',
+        autorUid: matchedArticle?.autorUid || fallbackUser?.uid,
+        autorEmail: matchedArticle?.autorEmail || fallbackUser?.email,
+      };
+
+      const botUser = botUsers.find((b) => b.botId === finding.botId);
+      const botUsername = botUser?.username || `WikiBot-${finding.botId}`;
+      const wikitext = this.formatBotWarningWikitext(finding, botUser);
+      const dedupKey = `bot:${finding.botId}:${targetArticle.id || targetArticle.titulo}:${finding.issueType}`;
+
+      try {
+        const target = await StorageService.resolveArticleAuthorTarget(targetArticle);
+        const beforeIds = new Set(
+          StorageService.getUserTalkMessages(target.uid).map((m) => m.id)
+        );
+
+        const postedMsg = await StorageService.postWarningToAuthorTalkPage({
+          article: targetArticle,
+          targetUid: target.uid,
+          targetUsername: target.username,
+          titulo: `🤖 Aviso de Bot (${botUsername}): ${targetArticle.titulo}`,
+          conteudo: wikitext,
+          tipo: 'aviso_bot',
+          senderName: botUsername,
+          senderRole: 'bot',
+          isBotNotice: true,
+          botId: finding.botId,
+          templateName: 'Aviso-bot',
+          changeType: finding.issueType,
+          dedupKey,
+          dedupWindowMs: 10 * 60 * 1000,
+        });
+
+        if (postedMsg && !beforeIds.has(postedMsg.id)) {
+          postedCount++;
+        }
+      } catch (err) {
+        console.warn('[BotAgentService] Erro ao inserir aviso de bot na discussão do autor:', err);
+      }
+    }
+
+    return postedCount;
   }
 
   /**
@@ -933,6 +1108,13 @@ export class BotAgentService {
     const criticalCount = filteredFindings.filter((f) => f.severity === 'critical').length;
     const warningCount = filteredFindings.filter((f) => f.severity === 'warning').length;
 
+    this.saveFindings(filteredFindings);
+
+    const talkWarningsPostedCount = await this.notifyArticleAuthorsFromFindings(
+      filteredFindings,
+      targetArticles
+    );
+
     const summary: BotScanSummary = {
       scanId: `scan-${Date.now()}`,
       startedAt,
@@ -942,10 +1124,9 @@ export class BotAgentService {
       criticalIssuesCount: criticalCount,
       warningsCount: warningCount,
       actionsTakenCount: filteredFindings.filter((f) => f.actionTaken && f.actionTaken !== 'flagged').length,
+      talkWarningsPostedCount,
       findings: filteredFindings,
     };
-
-    this.saveFindings(filteredFindings);
 
     return summary;
   }

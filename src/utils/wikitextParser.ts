@@ -1725,10 +1725,38 @@ function renderGallery(galleryContent: string, caption?: string, inlineMap?: Map
 }
 
 function renderWarningNotice(content: string, inlineMap?: Map<string, string>): string {
+  const { named, positional } = splitTemplateParams(content);
+  const title = named.titulo || named.title || 'Aviso Editorial';
+  const body =
+    named.texto ||
+    named.text ||
+    named.mensagem ||
+    named.conteudo ||
+    named.content ||
+    positional.join(' | ').trim() ||
+    content.trim();
+  const article = named.artigo || named.article || '';
+  const editor = named.editor || named.autor || named.bot || '';
+  const dataParam = named.data || named.date || '';
+  const icon = named.icone || named.icon || '⚠️';
+
+  const metaParts: string[] = [];
+  if (article) metaParts.push(`Artigo: [[${article}]]`);
+  if (editor) metaParts.push(`Responsável: '''${editor}'''`);
+  if (dataParam) metaParts.push(`Data: ${dataParam}`);
+  const metaHtml =
+    metaParts.length > 0
+      ? `<div class="mt-1.5 text-[11px] opacity-85 font-sans">${formatInline(metaParts.join(' • '), inlineMap)}</div>`
+      : '';
+
   return `
-    <div class="my-3.5 p-3.5 rounded-lg border-l-4 border-amber-500 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5 shadow-xs not-prose">
-      <span class="text-amber-600 dark:text-amber-400 text-base font-bold flex-shrink-0">⚠️</span>
-      <div class="flex-1 leading-relaxed text-justify"><strong>Aviso Editorial:</strong> ${formatInline(content.trim(), inlineMap)}</div>
+    <div role="note" class="wiki-warning-notice my-3.5 p-3.5 rounded-lg border border-amber-300 dark:border-amber-800/80 border-l-4 border-l-amber-500 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5 shadow-xs not-prose">
+      <span class="text-amber-600 dark:text-amber-400 text-base font-bold flex-shrink-0 select-none" aria-hidden="true">${escapeHtml(icon)}</span>
+      <div class="flex-1 min-w-0 leading-relaxed break-words">
+        <div class="font-bold text-amber-950 dark:text-amber-100">${formatInline(title, inlineMap)}</div>
+        ${body ? `<div class="mt-0.5 text-justify">${formatInline(body, inlineMap)}</div>` : ''}
+        ${metaHtml}
+      </div>
     </div>
   `;
 }
@@ -1997,6 +2025,18 @@ function renderAmbox(kind: string, body: string, inlineMap?: Map<string, string>
       titleColor: 'text-slate-900 dark:text-slate-100',
       icon: '🔒',
     },
+    aviso: {
+      border: 'border-l-amber-500 border-amber-300 dark:border-amber-800/80',
+      bg: 'bg-amber-50/90 dark:bg-amber-950/35',
+      titleColor: 'text-amber-950 dark:text-amber-200',
+      icon: '⚠️',
+    },
+    bot: {
+      border: 'border-l-indigo-500 border-indigo-300 dark:border-indigo-800/80',
+      bg: 'bg-indigo-50/85 dark:bg-indigo-950/35',
+      titleColor: 'text-indigo-950 dark:text-indigo-200',
+      icon: '🤖',
+    },
   };
 
   let style = stylesByType.conteudo;
@@ -2063,6 +2103,8 @@ function renderAmbox(kind: string, body: string, inlineMap?: Map<string, string>
     else if (tipoNorm === 'fusao' || tipoNorm === 'move' || tipoNorm === 'merge') style = stylesByType.fusao;
     else if (tipoNorm === 'exclusao' || tipoNorm === 'delete' || tipoNorm === 'speedy') style = stylesByType.exclusao;
     else if (tipoNorm === 'protecao' || tipoNorm === 'protection') style = stylesByType.protecao;
+    else if (tipoNorm === 'aviso' || tipoNorm === 'warning' || tipoNorm === 'alerta') style = stylesByType.aviso;
+    else if (tipoNorm === 'bot' || tipoNorm === 'automacao') style = stylesByType.bot;
     else style = stylesByType.conteudo;
 
     icon = named.icone || named.icon || style.icon;
@@ -2076,13 +2118,14 @@ function renderAmbox(kind: string, body: string, inlineMap?: Map<string, string>
   const extraDate = dataParam
     ? `<span class="ml-1.5 text-[10px] font-mono opacity-75">(${escapeHtml(dataParam)})</span>`
     : '';
+  const formattedMessage = message ? formatInline(message, inlineMap).replace(/\n+/g, '<br />') : '';
 
   return `
     <div role="note" class="wiki-ambox my-3.5 p-3 sm:p-3.5 rounded-lg border border-l-4 ${style.border} ${style.bg} text-xs flex items-start gap-2.5 sm:gap-3 shadow-xs not-prose font-sans">
       <span class="text-lg leading-none flex-shrink-0 mt-0.5 select-none" aria-hidden="true">${escapeHtml(icon)}</span>
       <div class="flex-1 min-w-0 leading-relaxed text-slate-700 dark:text-slate-300 break-words">
         <div class="font-bold ${style.titleColor}">${formatInline(title, inlineMap)}${extraDate}</div>
-        ${message ? `<div class="mt-0.5 text-justify">${formatInline(message, inlineMap)}</div>` : ''}
+        ${formattedMessage ? `<div class="mt-0.5 text-justify">${formattedMessage}</div>` : ''}
         ${extraMotivo}
       </div>
     </div>

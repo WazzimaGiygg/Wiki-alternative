@@ -263,6 +263,29 @@ export class VersionService {
       targetVersionNumber
     );
 
+    try {
+      const { StorageService } = await import('./storageService');
+      const articles = await StorageService.getArticles();
+      const rawId = pageId.replace(/^main:/i, '');
+      const matchedArticle = articles.find(
+        (a) => a.id === rawId || a.id === pageId || a.titulo === pageId
+      );
+      if (matchedArticle) {
+        await StorageService.notifyArticleChangeToAuthorTalkPage({
+          article: matchedArticle,
+          changeType: 'reversão',
+          editorName: userName || 'Colaborador',
+          summary: revertReason,
+          version: newVersion.versionNumber,
+          amboxType: 'aviso',
+          icon: '↩️',
+          dedupKey: `change:${matchedArticle.id}:v${newVersion.versionNumber}:reversão`,
+        });
+      }
+    } catch (err) {
+      console.warn('[VersionService] Aviso não bloqueante ao notificar autor da reversão:', err);
+    }
+
     console.info(`[VersionService] Página "${pageId}" revertida com sucesso para o estado da versão #${targetVersionNumber}.`);
     return newVersion;
   }

@@ -1023,6 +1023,10 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
           categoria,
           idioma,
           descricao: finalDescricao,
+          autor: initialArticle?.autor || user?.displayName || user?.username,
+          autorUid: initialArticle?.autorUid || user?.uid,
+          autorEmail: initialArticle?.autorEmail || user?.email,
+          historico: initialArticle?.historico,
         },
         initialArticle || null,
         user || null

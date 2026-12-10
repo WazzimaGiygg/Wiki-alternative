@@ -138,7 +138,12 @@ export const BotAgentDashboard: React.FC<BotAgentDashboardProps> = ({
       const summary = await BotAgentService.runScan(articles, condition);
       setLastScanSummary(summary);
       setFindings(BotAgentService.getFindings());
-      showToast(`Varredura concluída: ${summary.articlesScanned} artigos analisados, ${summary.findingsCount} ocorrências.`);
+      const talkInfo = summary.talkWarningsPostedCount
+        ? ` (${summary.talkWarningsPostedCount} aviso(s) inserido(s) nas páginas de discussão dos autores)`
+        : '';
+      showToast(
+        `Varredura concluída: ${summary.articlesScanned} artigos analisados, ${summary.findingsCount} ocorrências${talkInfo}.`
+      );
     } catch (err) {
       console.error('Erro na varredura:', err);
     } finally {

@@ -102,6 +102,7 @@ import {
   TalkThread,
   TalkReply,
   UserTalkMessage,
+  UserTalkMessageType,
   UserAuditLog,
   UserActivityLogEntry,
   SystemUpdateEntry,
@@ -1281,6 +1282,45 @@ export const StorageService = {
       }).catch(() => {});
     } catch (_) {}
 
+    // Inserir aviso de alteração na página de discussão do autor usando pré-definição {{Aviso-alteração}}
+    const isSilentCuratedHydration =
+      existingIndex === -1 && !editSummary && Boolean(articleData.id?.startsWith('curated-'));
+    if (!isSilentCuratedHydration) {
+      const editorDisplay =
+        effectiveUser.displayName ||
+        effectiveUser.username ||
+        effectiveUser.email?.split('@')[0] ||
+        'Colaborador';
+      const summaryText =
+        editSummary || (existingIndex >= 0 ? 'Edição no artigo' : 'Criação do artigo');
+      const isRevert = /revers[aã]o|revert/i.test(summaryText);
+      const changeKind =
+        existingIndex === -1
+          ? 'criação'
+          : isRevert
+          ? 'reversão'
+          : isMinor
+          ? 'edição menor'
+          : 'edição';
+      const deltaVal =
+        existingIndex >= 0
+          ? articleData.descricao.length - (articles[existingIndex]?.descricao?.length || 0)
+          : articleData.descricao.length;
+      this.notifyArticleChangeToAuthorTalkPage({
+        article,
+        changeType: changeKind,
+        editorName: editorDisplay,
+        editorEmail: effectiveUser.email,
+        editorRole: effectiveUser.role || 'editor',
+        summary: summaryText,
+        version: article.versao || 1,
+        deltaBytes: deltaVal,
+        dedupKey: `change:${article.id}:v${article.versao || 1}:${changeKind}`,
+      }).catch((err) => {
+        console.warn('[StorageService] Falha não bloqueante ao notificar autor no User_talk:', err);
+      });
+    }
+
     return article;
   },
 
@@ -1310,6 +1350,26 @@ export const StorageService = {
         console.warn('Firestore delete sync error:', e);
       }
     }
+
+    this.notifyArticleChangeToAuthorTalkPage({
+      article,
+      changeType: 'exclusão',
+      editorName:
+        effectiveUser?.displayName ||
+        effectiveUser?.username ||
+        effectiveUser?.email?.split('@')[0] ||
+        'Moderação',
+      editorEmail: effectiveUser?.email,
+      editorRole: effectiveUser?.role || 'moderador',
+      summary: 'Artigo removido do acervo enciclopédico.',
+      version: article.versao,
+      amboxType: 'exclusao',
+      icon: '🗑️',
+      dedupKey: `delete:${article.id}`,
+    }).catch((err) => {
+      console.warn('[StorageService] Falha não bloqueante ao notificar exclusão no User_talk:', err);
+    });
+
     return true;
   },
 
@@ -1361,6 +1421,21 @@ export const StorageService = {
       }
     }
 
+    this.notifyArticleChangeToAuthorTalkPage({
+      article: updatedArt,
+      changeType: 'proteção administrativa',
+      editorName: moderator.displayName || moderator.username || 'Moderação',
+      editorEmail: moderator.email,
+      editorRole: moderator.role || 'moderador',
+      summary: updatedArt.lockReason || 'Artigo protegido contra edições de usuários comuns.',
+      version: updatedArt.versao,
+      amboxType: 'protecao',
+      icon: '🔒',
+      dedupKey: `lock:${updatedArt.id}:${updatedArt.lockedAt}`,
+    }).catch((err) => {
+      console.warn('[StorageService] Falha não bloqueante ao notificar proteção no User_talk:', err);
+    });
+
     return updatedArt;
   },
 
@@ -1411,6 +1486,21 @@ export const StorageService = {
         console.warn('[StorageService] Erro ao sincronizar desbloqueio do artigo no Firestore:', e);
       }
     }
+
+    this.notifyArticleChangeToAuthorTalkPage({
+      article: updatedArt,
+      changeType: 'desbloqueio administrativo',
+      editorName: moderator.displayName || moderator.username || 'Moderação',
+      editorEmail: moderator.email,
+      editorRole: moderator.role || 'moderador',
+      summary: 'Proteção de edição removida pela moderação.',
+      version: updatedArt.versao,
+      amboxType: 'noticia',
+      icon: '🔓',
+      dedupKey: `unlock:${updatedArt.id}:${Date.now()}`,
+    }).catch((err) => {
+      console.warn('[StorageService] Falha não bloqueante ao notificar desbloqueio no User_talk:', err);
+    });
 
     return updatedArt;
   },
@@ -2656,6 +2746,40 @@ export const StorageService = {
       });
     } catch (notifErr) {
       console.warn('Erro ao disparar notificação de modificação recente:', notifErr);
+    }
+
+    // Garante aviso na página de discussão do autor para registros diretos de modificação em artigo
+    if (
+      fullEntry.articleId &&
+      (fullEntry.type === 'edit_article' ||
+        fullEntry.type === 'minor_edit' ||
+        fullEntry.type === 'new_article')
+    ) {
+      this.getArticles()
+        .then((arts) => {
+          const targetArt = arts.find((a) => a.id === fullEntry.articleId);
+          if (!targetArt) return;
+          const changeTypeLabel =
+            fullEntry.type === 'new_article'
+              ? 'criação'
+              : /revers[aã]o|revert/i.test(fullEntry.resumo || '')
+              ? 'reversão'
+              : fullEntry.type === 'minor_edit'
+              ? 'edição menor'
+              : 'edição';
+          return this.notifyArticleChangeToAuthorTalkPage({
+            article: targetArt,
+            changeType: changeTypeLabel,
+            editorName: fullEntry.autor || 'Colaborador',
+            editorEmail: fullEntry.autorEmail,
+            summary: fullEntry.resumo || 'Modificação registrada no histórico recente.',
+            version: fullEntry.versao || targetArt.versao || 1,
+            deltaBytes: fullEntry.deltaBytes,
+            dedupKey: `change:${targetArt.id}:v${fullEntry.versao || targetArt.versao || 1}:${changeTypeLabel}`,
+            dedupWindowMs: 120000,
+          });
+        })
+        .catch(() => {});
     }
 
     if (firebaseActive && db) {
@@ -5129,14 +5253,23 @@ export const StorageService = {
         const remote: UserTalkMessage[] = [];
         snap.forEach((d) => remote.push(d.data() as UserTalkMessage));
         if (remote.length > 0) {
-          remote.sort((a, b) => new Date(b.data).getTime() - new Date(a.data).getTime());
-          return remote;
+          const byId = new Map<string, UserTalkMessage>();
+          for (const item of remote) {
+            if (item?.id) byId.set(item.id, item);
+          }
+          for (const item of filtered) {
+            if (item?.id && !byId.has(item.id)) byId.set(item.id, item);
+          }
+          const merged = Array.from(byId.values());
+          merged.sort((a, b) => new Date(b.data).getTime() - new Date(a.data).getTime());
+          return merged;
         }
       } catch (err) {
         console.warn('[StorageService] Erro ao carregar user_talk_messages do Firestore:', err);
       }
     }
 
+    filtered.sort((a, b) => new Date(b.data).getTime() - new Date(a.data).getTime());
     return filtered;
   },
 
@@ -5167,13 +5300,259 @@ export const StorageService = {
     }
   },
 
+  async resolveArticleAuthorTarget(
+    article?: Partial<WikiArticle> | null
+  ): Promise<{ uid: string; username: string }> {
+    const history = Array.isArray(article?.historico) ? article!.historico! : [];
+    const earliestHistory = history.length > 0 ? history[history.length - 1] : undefined;
+
+    const candidateUid = article?.autorUid || earliestHistory?.autorUid || '';
+    const candidateEmail = article?.autorEmail || earliestHistory?.autorEmail || '';
+    const candidateName =
+      article?.autor || earliestHistory?.autor || 'Autor WikiWorldWeb';
+
+    const lookupCandidates = [candidateUid, candidateEmail, candidateName].filter(
+      (v): v is string => Boolean(v && v.trim())
+    );
+
+    for (const ident of lookupCandidates) {
+      try {
+        const profile = await this.getUserProfile(ident);
+        if (profile) {
+          return {
+            uid: profile.uid,
+            username: profile.displayName || profile.username || candidateName,
+          };
+        }
+      } catch {
+        // tenta próximo identificador
+      }
+    }
+
+    const cleanName = candidateName.trim() || 'Autor WikiWorldWeb';
+    const normalizedSlug = cleanName
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'autor';
+    const fallbackUid =
+      candidateUid && candidateUid !== 'anon' ? candidateUid : `user-${normalizedSlug}`;
+
+    try {
+      const ensured = await this.ensureUserPage({
+        uid: fallbackUid,
+        displayName: cleanName,
+        username: cleanName.replace(/\s+/g, '_'),
+        email: candidateEmail || `${normalizedSlug}@comunidade.wikiworldweb.org`,
+        role: 'editor',
+        isGuest: false,
+        isBanned: false,
+        createdAt: new Date().toISOString(),
+      });
+      return {
+        uid: ensured.uid,
+        username: ensured.displayName || ensured.username || cleanName,
+      };
+    } catch {
+      return { uid: fallbackUid, username: cleanName };
+    }
+  },
+
+  async postWarningToAuthorTalkPage(params: {
+    article?: Partial<WikiArticle> | null;
+    targetUid?: string;
+    targetUsername?: string;
+    titulo: string;
+    conteudo: string;
+    tipo: UserTalkMessageType;
+    senderName: string;
+    senderEmail?: string;
+    senderRole?: UserRole | 'bot' | 'sistema';
+    isBotNotice?: boolean;
+    botId?: string;
+    templateName?: string;
+    changeType?: string;
+    dedupKey?: string;
+    dedupWindowMs?: number;
+  }): Promise<UserTalkMessage | null> {
+    initializeLocalStorage();
+
+    let resolvedTargetUid = params.targetUid || '';
+    let resolvedTargetUsername = params.targetUsername || '';
+    if (!resolvedTargetUid || !resolvedTargetUsername) {
+      const target = await this.resolveArticleAuthorTarget(params.article);
+      resolvedTargetUid = resolvedTargetUid || target.uid;
+      resolvedTargetUsername = resolvedTargetUsername || target.username;
+    }
+
+    if (!resolvedTargetUid) return null;
+
+    const raw = localStorage.getItem(STORAGE_KEYS.USER_TALK_MESSAGES);
+    const messages: UserTalkMessage[] = raw ? JSON.parse(raw) : [];
+
+    // Deduplicação para evitar avisos repetidos da mesma ocorrência ou gatilho duplo
+    if (params.dedupKey) {
+      const windowMs = params.dedupWindowMs ?? 60 * 60 * 1000;
+      const nowMs = Date.now();
+      const duplicate = messages.find(
+        (m) =>
+          m &&
+          m.dedupKey === params.dedupKey &&
+          m.targetUserUid === resolvedTargetUid &&
+          nowMs - new Date(m.data).getTime() < windowMs
+      );
+      if (duplicate) {
+        return duplicate;
+      }
+    }
+
+    const currentUser = this.getCurrentUser();
+    let firebaseAuthUid = auth?.currentUser?.uid;
+    if (firebaseActive && db && !firebaseAuthUid) {
+      try {
+        await ensureFirebaseAuth();
+        firebaseAuthUid = getAuthSafe()?.currentUser?.uid || auth?.currentUser?.uid;
+      } catch {
+        // segue offline localmente
+      }
+    }
+
+    const newMessage: UserTalkMessage = {
+      id: `utalk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      targetUserUid: resolvedTargetUid,
+      targetUsername: resolvedTargetUsername,
+      ...(firebaseAuthUid ? { senderUid: firebaseAuthUid } : {}),
+      senderName: params.senderName,
+      ...(params.senderEmail
+        ? { senderEmail: params.senderEmail }
+        : currentUser?.email
+        ? { senderEmail: currentUser.email }
+        : {}),
+      senderRole: params.senderRole || (params.isBotNotice ? 'bot' : 'sistema'),
+      titulo: params.titulo.trim(),
+      conteudo: params.conteudo.trim(),
+      tipo: params.tipo,
+      data: new Date().toISOString(),
+      status: 'aberto',
+      respostas: [],
+      ...(params.isBotNotice ? { isBotNotice: true } : {}),
+      ...(params.botId ? { botId: params.botId } : {}),
+      ...(params.article?.id ? { articleId: params.article.id } : {}),
+      ...(params.article?.titulo ? { articleTitle: params.article.titulo } : {}),
+      ...(params.templateName ? { templateName: params.templateName } : {}),
+      ...(params.changeType ? { changeType: params.changeType } : {}),
+      ...(params.dedupKey ? { dedupKey: params.dedupKey } : {}),
+    };
+
+    messages.unshift(newMessage);
+    localStorage.setItem(STORAGE_KEYS.USER_TALK_MESSAGES, JSON.stringify(messages.slice(0, 800)));
+
+    if (typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(
+          new CustomEvent('wikizero:user-talk-updated', {
+            detail: {
+              targetUserUid: resolvedTargetUid,
+              targetUsername: resolvedTargetUsername,
+              message: newMessage,
+            },
+          })
+        );
+      } catch {
+        // ignora em SSR/Node
+      }
+    }
+
+    if (firebaseActive && db && firebaseAuthUid) {
+      try {
+        await setDoc(doc(db, 'user_talk_messages', newMessage.id), newMessage);
+      } catch (err) {
+        console.warn('[StorageService] Erro ao sincronizar aviso automático no Firestore user_talk_messages:', err);
+      }
+    }
+
+    return newMessage;
+  },
+
+  async notifyArticleChangeToAuthorTalkPage(params: {
+    article: Partial<WikiArticle> & { titulo: string; id?: string };
+    changeType: string;
+    editorName: string;
+    editorEmail?: string;
+    editorRole?: UserRole | 'bot' | 'sistema';
+    summary?: string;
+    version?: number;
+    deltaBytes?: number;
+    amboxType?: string;
+    icon?: string;
+    dedupKey?: string;
+    dedupWindowMs?: number;
+  }): Promise<UserTalkMessage | null> {
+    const sanitizeParam = (v?: string | number | null): string =>
+      String(v ?? '')
+        .replace(/\{\{/g, '[')
+        .replace(/\}\}/g, ']')
+        .replace(/\|/g, '&#124;')
+        .replace(/[\r\n]+/g, ' ')
+        .trim();
+
+    const safeTitle = sanitizeParam(params.article.titulo) || 'Artigo';
+    const safeType = sanitizeParam(params.changeType) || 'edição';
+    const safeEditor = sanitizeParam(params.editorName) || 'Colaborador';
+    const safeSummary = sanitizeParam(params.summary || 'Alteração registrada no verbete.');
+    const formattedDate = new Date().toLocaleString('pt-BR', {
+      dateStyle: 'short',
+      timeStyle: 'short',
+    });
+    const deltaStr =
+      typeof params.deltaBytes === 'number'
+        ? `${params.deltaBytes >= 0 ? '+' : ''}${params.deltaBytes} bytes`
+        : '';
+
+    const tplParts = [
+      `artigo=${safeTitle}`,
+      `tipo=${safeType}`,
+      `editor=${safeEditor}`,
+      `resumo=${safeSummary}`,
+      ...(params.version ? [`versão=${params.version}`] : []),
+      ...(deltaStr ? [`delta=${sanitizeParam(deltaStr)}`] : []),
+      ...(params.amboxType ? [`ambox_tipo=${sanitizeParam(params.amboxType)}`] : []),
+      ...(params.icon ? [`icone=${sanitizeParam(params.icon)}`] : []),
+      `data=${sanitizeParam(formattedDate)}`,
+    ];
+
+    const conteudo = `{{Aviso-alteração|${tplParts.join('|')}}}`;
+    const titulo = `📝 Notificação de Alteração (${params.changeType}): ${params.article.titulo}`;
+
+    return this.postWarningToAuthorTalkPage({
+      article: params.article,
+      titulo,
+      conteudo,
+      tipo: 'aviso_alteracao',
+      senderName: params.editorName,
+      senderEmail: params.editorEmail,
+      senderRole: params.editorRole || 'editor',
+      templateName: 'Aviso-alteração',
+      changeType: params.changeType,
+      dedupKey: params.dedupKey,
+      dedupWindowMs: params.dedupWindowMs ?? 30000,
+    });
+  },
+
   async addUserTalkMessage(
     targetUid: string,
     targetUsername: string,
     msg: {
       titulo: string;
       conteudo: string;
-      tipo: 'geral' | 'aviso_admin' | 'barnstar' | 'duvida' | 'boas_vindas';
+      tipo: UserTalkMessageType;
+      isBotNotice?: boolean;
+      botId?: string;
+      articleId?: string;
+      articleTitle?: string;
+      templateName?: string;
+      changeType?: string;
     },
     sender: UserProfile | null
   ): Promise<UserTalkMessage> {
@@ -5203,10 +5582,28 @@ export const StorageService = {
       data: new Date().toISOString(),
       status: 'aberto',
       respostas: [],
+      ...(msg.isBotNotice ? { isBotNotice: true } : {}),
+      ...(msg.botId ? { botId: msg.botId } : {}),
+      ...(msg.articleId ? { articleId: msg.articleId } : {}),
+      ...(msg.articleTitle ? { articleTitle: msg.articleTitle } : {}),
+      ...(msg.templateName ? { templateName: msg.templateName } : {}),
+      ...(msg.changeType ? { changeType: msg.changeType } : {}),
     };
 
     messages.unshift(newMessage);
     localStorage.setItem(STORAGE_KEYS.USER_TALK_MESSAGES, JSON.stringify(messages));
+
+    if (typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(
+          new CustomEvent('wikizero:user-talk-updated', {
+            detail: { targetUserUid: targetUid, targetUsername, message: newMessage },
+          })
+        );
+      } catch {
+        // ignore
+      }
+    }
 
     if (firebaseActive && db) {
       try {

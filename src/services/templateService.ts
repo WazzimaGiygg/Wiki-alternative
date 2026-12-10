@@ -163,6 +163,28 @@ const BASE_SEED_TEMPLATES: WikiTemplate[] = [
     createdAt: '2025-01-01T00:00:00.000Z',
     updatedAt: '2025-01-01T00:00:00.000Z',
   },
+  {
+    id: 'tpl-aviso-alteracao',
+    name: 'Aviso-alteração',
+    description: 'Pré-definição oficial de aviso inserida na página de discussão do autor quando um artigo sofre alteração, reversão, proteção ou exclusão.',
+    content: `<noinclude>Uso: <code>{{Aviso-alteração|artigo=Nome do Artigo|tipo=edição|editor=Nome do Editor|resumo=Resumo da alteração|versão=2|delta=+120 bytes|data=10/12/2026}}</code></noinclude><includeonly>{{Ambox|tipo={{{ambox_tipo|noticia}}}|icone={{{icone|📝}}}|título=Aviso de Alteração em Artigo: [[{{{artigo|{{{1|Artigo}}}}}}]]|texto=O artigo '''[[{{{artigo|{{{1|Artigo}}}}}}]]''' recebeu uma alteração do tipo '''{{{tipo|edição}}}''' realizada por '''[[Usuário:{{{editor|Sistema}}}|{{{editor|Sistema}}}]]'''.{{#if:{{{resumo|}}}|<br />'''Resumo registrado:''' {{{resumo}}}}}{{#if:{{{versao|{{{versão|}}}}}}|<br />'''Revisão:''' v{{{versao|{{{versão|}}}}}}{{#if:{{{delta|}}}| ({{{delta}}})}}|{{#if:{{{delta|}}}|<br />'''Variação:''' {{{delta}}}}}}}|motivo={{{motivo|}}}|data={{{data|}}}}}</includeonly>`,
+    parameters: ['artigo', '1', 'tipo', 'editor', 'resumo', 'versão', 'versao', 'delta', 'motivo', 'data', 'icone', 'ambox_tipo'],
+    category: 'Avisos',
+    authorName: 'Sistema WikiWorldWeb',
+    createdAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+  },
+  {
+    id: 'tpl-aviso-bot',
+    name: 'Aviso-bot',
+    description: 'Pré-definição oficial de aviso automático inserida por robôs na página de discussão do autor do artigo.',
+    content: `<noinclude>Uso: <code>{{Aviso-bot|bot=WikiBot-Citações|artigo=Nome do Artigo|severidade=aviso|ocorrencia=Falta de referências|detalhes=Descrição técnica|acao=Sinalizado para revisão|data=10/12/2026}}</code></noinclude><includeonly>{{Ambox|tipo={{{ambox_tipo|aviso}}}|icone={{{icone|🤖}}}|título=Aviso Automatizado ({{{bot|WikiBot}}}) — [[{{{artigo|{{{1|Artigo}}}}}}]]|texto=O robô '''{{{bot|WikiBot}}}''' detectou uma ocorrência de severidade '''{{{severidade|aviso}}}''' no artigo '''[[{{{artigo|{{{1|Artigo}}}}}}]]'''.<br />'''Ocorrência:''' {{{ocorrencia|{{{ocorrência|{{{2|Revisão automatizada recomendada}}}}}}}}}{{#if:{{{detalhes|}}}|<br />'''Detalhes:''' {{{detalhes}}}}}{{#if:{{{acao|{{{ação|}}}}}}|<br />'''Ação executada:''' {{{acao|{{{ação|}}}}}}}}{{#if:{{{sugestao|{{{sugestão|}}}}}}|<br />'''Recomendação:''' {{{sugestao|{{{sugestão|}}}}}}}}|motivo={{{motivo|}}}|data={{{data|}}}}}</includeonly>`,
+    parameters: ['bot', 'artigo', '1', 'severidade', 'ocorrencia', 'ocorrência', '2', 'detalhes', 'acao', 'ação', 'sugestao', 'sugestão', 'motivo', 'data', 'icone', 'ambox_tipo'],
+    category: 'Avisos',
+    authorName: 'Sistema WikiWorldWeb',
+    createdAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+  },
 ];
 
 function computeSeedKey(rawName: string): string {

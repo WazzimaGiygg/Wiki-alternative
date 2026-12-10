@@ -81,6 +81,7 @@ export interface BotScanSummary {
   criticalIssuesCount: number;
   warningsCount: number;
   actionsTakenCount: number;
+  talkWarningsPostedCount?: number;
   findings: BotFinding[];
 }
 

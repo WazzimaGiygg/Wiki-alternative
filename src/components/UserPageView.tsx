@@ -46,6 +46,7 @@ import {
   BookOpen,
   Eye,
   LayoutTemplate,
+  Bot,
 } from 'lucide-react';
 import {
   UserProfile,
@@ -60,9 +61,11 @@ import {
   TalkReply,
   DailyEditLimitStatus,
   ReadLaterBookmark,
+  WikiTemplate,
 } from '../types';
 import { parseWikitext } from '../utils/wikitextParser';
 import { StorageService } from '../services/storageService';
+import { TemplateService } from '../services/templateService';
 import { buildUidPermalink } from '../utils/urlRouter';
 import { sanitizeHtml } from '../utils/sanitizeHtml';
 import { InfoboxTutorialModal, InfoboxModalTab } from './InfoboxTutorialModal';
@@ -129,6 +132,9 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
 
   // User Talk State
   const [talkMessages, setTalkMessages] = useState<UserTalkMessage[]>([]);
+  const [customTemplates, setCustomTemplates] = useState<WikiTemplate[]>(() =>
+    TemplateService.getCachedTemplatesSync()
+  );
   const [showNewTopicModal, setShowNewTopicModal] = useState(false);
   const [newTopicTitle, setNewTopicTitle] = useState('');
   const [newTopicContent, setNewTopicContent] = useState('');
@@ -356,16 +362,65 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
     setTimeout(() => setBookmarkFeedback(null), 3500);
   };
 
-  // Real-time synchronization for user talk messages
+  // Sync MediaWiki warning/custom templates for Bio and User_talk rendering
+  useEffect(() => {
+    let mounted = true;
+    const unsubscribe = TemplateService.subscribe((tpls) => {
+      if (mounted) setCustomTemplates(tpls);
+    });
+    TemplateService.refreshFromFirestore()
+      .then((tpls) => {
+        if (mounted) setCustomTemplates(tpls);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
+
+  // Real-time synchronization for user talk messages (Firestore + local events)
   useEffect(() => {
     if (!userProfile?.uid) return;
     const unsubscribe = StorageService.subscribeToUserTalkMessages(userProfile.uid, (remoteMsgs) => {
-      if (remoteMsgs && remoteMsgs.length > 0) {
-        setTalkMessages(remoteMsgs);
+      if (Array.isArray(remoteMsgs)) {
+        const localMsgs = StorageService.getUserTalkMessages(userProfile.uid);
+        const byId = new Map<string, UserTalkMessage>();
+        for (const m of remoteMsgs) {
+          if (m?.id) byId.set(m.id, m);
+        }
+        for (const m of localMsgs) {
+          if (m?.id && !byId.has(m.id)) byId.set(m.id, m);
+        }
+        const merged = Array.from(byId.values()).sort(
+          (a, b) => new Date(b.data).getTime() - new Date(a.data).getTime()
+        );
+        if (merged.length > 0) {
+          setTalkMessages(merged);
+        }
       }
     });
-    return () => unsubscribe();
-  }, [userProfile?.uid]);
+
+    const handleLocalTalkUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ targetUserUid?: string; targetUsername?: string }>).detail;
+      const matchesTarget =
+        !detail ||
+        detail.targetUserUid === userProfile.uid ||
+        detail.targetUsername?.toLowerCase() === userProfile.displayName?.toLowerCase() ||
+        detail.targetUsername?.toLowerCase() === userProfile.username?.toLowerCase();
+      if (matchesTarget) {
+        StorageService.fetchUserTalkMessages(userProfile.uid)
+          .then((msgs) => setTalkMessages(msgs))
+          .catch(() => {});
+      }
+    };
+
+    window.addEventListener('wikizero:user-talk-updated', handleLocalTalkUpdated);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('wikizero:user-talk-updated', handleLocalTalkUpdated);
+    };
+  }, [userProfile?.uid, userProfile?.displayName, userProfile?.username]);
 
   // Sincronização em tempo real de remoção de foto sob LGPD
   useEffect(() => {
@@ -403,8 +458,33 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
     const effectiveWikitext = hasInfoboxInWikitext(rawBio)
       ? rawBio
       : `${buildDefaultUserInfoboxWikitext(userProfile)}\n\n${rawBio || `= ${userProfile.displayName || userProfile.username} =\nEditor(a) da enciclopédia WikiWorldWeb.`}`;
-    return parseWikitext(effectiveWikitext);
-  }, [userProfile]);
+    return parseWikitext(effectiveWikitext, undefined, undefined, customTemplates);
+  }, [userProfile, customTemplates]);
+
+  const renderTalkWikitextHtml = (rawContent: string): string => {
+    if (!rawContent) return '';
+    const parsed = parseWikitext(rawContent, undefined, undefined, customTemplates);
+    return sanitizeHtml(parsed.html);
+  };
+
+  const handleTalkWikiLinkClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const anchor = (e.target as HTMLElement | null)?.closest('a[data-wiki-target]') as HTMLAnchorElement | null;
+    if (!anchor) return;
+    const rawTarget = (anchor.getAttribute('data-wiki-target') || '').trim();
+    if (!rawTarget) return;
+    e.preventDefault();
+    if (/^(?:User|Usu[aá]rio|Usuario)\s*:/i.test(rawTarget)) {
+      onNavigateToUser(rawTarget.replace(/^(?:User|Usu[aá]rio|Usuario)\s*:/i, '').trim());
+      return;
+    }
+    const norm = rawTarget.toLowerCase().replace(/_/g, ' ').trim();
+    const matched = allArticles.find(
+      (a) => a.titulo.toLowerCase().trim() === norm || a.id.toLowerCase() === norm
+    );
+    if (matched) {
+      onNavigateToArticle(matched.id);
+    }
+  };
 
   // Read Later Bookmarks Filtered Memo
   const filteredBookmarks = useMemo(() => {
@@ -715,7 +795,16 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
   const filteredTalkMessages = useMemo(() => {
     const safeTalkMessages = Array.isArray(talkMessages) ? talkMessages : [];
     if (talkFilter === 'todos') return safeTalkMessages;
-    if (talkFilter === 'aviso') return safeTalkMessages.filter((m) => m?.tipo === 'aviso_admin');
+    if (talkFilter === 'aviso') {
+      return safeTalkMessages.filter(
+        (m) =>
+          m?.tipo === 'aviso_admin' ||
+          m?.tipo === 'aviso_alteracao' ||
+          m?.tipo === 'aviso_bot'
+      );
+    }
+    if (talkFilter === 'aviso_alteracao') return safeTalkMessages.filter((m) => m?.tipo === 'aviso_alteracao');
+    if (talkFilter === 'aviso_bot') return safeTalkMessages.filter((m) => m?.tipo === 'aviso_bot' || m?.isBotNotice);
     if (talkFilter === 'barnstar') return safeTalkMessages.filter((m) => m?.tipo === 'barnstar');
     if (talkFilter === 'duvida') return safeTalkMessages.filter((m) => m?.tipo === 'duvida');
     if (talkFilter === 'aberto') return safeTalkMessages.filter((m) => m && (m.status === 'aberto' || m.status === 'em_discussao'));
@@ -1617,7 +1706,9 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
             {[
               { id: 'todos', label: 'Todos' },
               { id: 'aberto', label: 'Em Aberto' },
-              { id: 'aviso', label: '⚠️ Avisos Oficiais' },
+              { id: 'aviso', label: '⚠️ Todos os Avisos' },
+              { id: 'aviso_alteracao', label: '📝 Alterações em Artigos' },
+              { id: 'aviso_bot', label: '🤖 Avisos de Bots' },
               { id: 'barnstar', label: '⭐ Condecorações' },
               { id: 'duvida', label: '❓ Dúvidas' },
             ].map((tab) => (
@@ -1661,6 +1752,10 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                   className={`bg-white dark:bg-slate-900 border rounded-lg overflow-hidden shadow-xs ${
                     msg.tipo === 'aviso_admin'
                       ? 'border-amber-300 dark:border-amber-800/80 bg-amber-50/10'
+                      : msg.tipo === 'aviso_bot' || msg.isBotNotice
+                      ? 'border-indigo-300 dark:border-indigo-800/80 bg-indigo-50/10'
+                      : msg.tipo === 'aviso_alteracao'
+                      ? 'border-blue-300 dark:border-blue-800/80 bg-blue-50/10'
                       : msg.tipo === 'barnstar'
                       ? 'border-amber-300 dark:border-amber-800/80 bg-amber-50/10'
                       : 'border-slate-200 dark:border-slate-800'
@@ -1668,10 +1763,22 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                 >
                   {/* Top Header do Tópico */}
                   <div className="p-4 border-b border-slate-100 dark:border-slate-800/60 bg-slate-50/80 dark:bg-slate-800/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       {msg.tipo === 'aviso_admin' && (
                         <span className="p-1 rounded bg-red-100 dark:bg-red-950/60 text-red-600 border border-red-200 dark:border-red-800">
                           <AlertTriangle size={13} />
+                        </span>
+                      )}
+                      {(msg.tipo === 'aviso_bot' || msg.isBotNotice) && (
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 inline-flex items-center gap-1 text-[10px] font-bold">
+                          <Bot size={12} />
+                          <span>Aviso de Bot</span>
+                        </span>
+                      )}
+                      {msg.tipo === 'aviso_alteracao' && (
+                        <span className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 inline-flex items-center gap-1 text-[10px] font-bold">
+                          <FileText size={12} />
+                          <span>Alteração em Artigo</span>
                         </span>
                       )}
                       {msg.tipo === 'barnstar' && (
@@ -1682,9 +1789,24 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                       <h3 className="text-sm font-serif-heading font-bold text-slate-900 dark:text-white">
                         {msg.titulo}
                       </h3>
+                      {msg.templateName && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                          {`{{${msg.templateName}}}`}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2">
+                      {msg.articleId && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigateToArticle(msg.articleId!)}
+                          className="px-2 py-0.5 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 text-[10px] rounded font-semibold text-blue-700 dark:text-blue-300 inline-flex items-center gap-1"
+                        >
+                          <ExternalLink size={10} />
+                          <span>Ver Artigo</span>
+                        </button>
+                      )}
                       <span
                         className={`text-[10px] font-bold font-mono px-2 py-0.5 rounded border uppercase ${
                           msg.status === 'resolvido'
@@ -1710,11 +1832,13 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                     </div>
                   </div>
 
-                  {/* Corpo da Mensagem Original */}
+                  {/* Corpo da Mensagem Original (renderiza wikitexto e pré-definições de aviso) */}
                   <div className="p-4 sm:p-5">
-                    <div className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                      {msg.conteudo}
-                    </div>
+                    <div
+                      onClick={handleTalkWikiLinkClick}
+                      className="wiki-rendered-content wiki-talk-content font-wiki-body text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed"
+                      dangerouslySetInnerHTML={{ __html: renderTalkWikitextHtml(msg.conteudo) }}
+                    />
 
                     {/* Assinatura do Autor */}
                     <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono">
@@ -1746,9 +1870,11 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                             key={rep.id}
                             className="bg-slate-50 dark:bg-slate-800/50 p-3 rounded border border-slate-200 dark:border-slate-700/60 text-xs"
                           >
-                            <div className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
-                              {rep.conteudo}
-                            </div>
+                            <div
+                              onClick={handleTalkWikiLinkClick}
+                              className="wiki-rendered-content wiki-talk-content text-slate-800 dark:text-slate-200"
+                              dangerouslySetInnerHTML={{ __html: renderTalkWikitextHtml(rep.conteudo) }}
+                            />
                             <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400 font-mono">
                               <div className="flex items-center gap-1.5">
                                 <button
@@ -3001,6 +3127,8 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                   <option value="geral">💬 Mensagem Geral / Colaboração</option>
                   <option value="duvida">❓ Dúvida sobre Edição / Referências</option>
                   <option value="boas_vindas">👋 Boas-Vindas à Comunidade</option>
+                  <option value="aviso_alteracao">📝 Aviso de Alteração em Artigo</option>
+                  {isAdminOrMod && <option value="aviso_bot">🤖 Aviso de Bot / Manutenção</option>}
                   {isAdminOrMod && <option value="aviso_admin">⚠️ Aviso Administrativo Formal</option>}
                 </select>
               </div>
@@ -3020,15 +3148,61 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Conteúdo da Mensagem:
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Conteúdo da Mensagem (suporta Wikitexto e pré-definições de aviso):
+                  </label>
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      {
+                        label: '+ {{Aviso}}',
+                        type: 'aviso_admin' as UserTalkMessage['tipo'],
+                        snippet:
+                          '{{Aviso|título=Aviso Editorial|texto=Descreva aqui a orientação ao autor.|artigo=Título do Artigo}}',
+                      },
+                      {
+                        label: '+ {{Aviso-alteração}}',
+                        type: 'aviso_alteracao' as UserTalkMessage['tipo'],
+                        snippet:
+                          '{{Aviso-alteração|artigo=Título do Artigo|tipo=edição|editor=' +
+                          (currentUser?.displayName || currentUser?.username || 'Editor') +
+                          '|resumo=Atualização realizada}}',
+                      },
+                      {
+                        label: '+ {{Aviso-bot}}',
+                        type: 'aviso_bot' as UserTalkMessage['tipo'],
+                        snippet:
+                          '{{Aviso-bot|bot=WikiBot-Qualidade|artigo=Título do Artigo|severidade=aviso|ocorrencia=Verificação automática|detalhes=Descreva os ajustes recomendados}}',
+                      },
+                      {
+                        label: '+ {{Ambox}}',
+                        type: 'aviso_admin' as UserTalkMessage['tipo'],
+                        snippet:
+                          '{{Ambox|tipo=aviso|título=Aviso da Comunidade|texto=Mensagem em formato MediaWiki Ambox.}}',
+                      },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          setNewTopicType(preset.type);
+                          setNewTopicContent((prev) =>
+                            prev.trim() ? `${prev.trim()}\n\n${preset.snippet}` : preset.snippet
+                          );
+                        }}
+                        className="px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[10px] font-mono font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-100 transition"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <textarea
                   value={newTopicContent}
                   onChange={(e) => setNewTopicContent(e.target.value)}
                   rows={6}
                   required
-                  placeholder="Escreva seu recado com clareza. Você pode usar formatação Wikitext."
+                  placeholder="Escreva seu recado com clareza. Você pode usar formatação Wikitext e pré-definições como {{Aviso-alteração|...}} ou {{Aviso|...}}."
                   className="w-full p-3 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 font-sans"
                 />
               </div>

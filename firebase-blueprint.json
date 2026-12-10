@@ -158,15 +158,26 @@
     },
     "UserTalkMessage": {
       "title": "UserTalkMessage",
-      "description": "Mensagens públicas na página de discussão de um usuário",
+      "description": "Mensagens públicas, avisos de alterações em artigos e avisos de bots na página de discussão do usuário",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "targetUserUid": { "type": "string" },
+        "targetUsername": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderRole": { "type": "string" },
         "titulo": { "type": "string" },
         "conteudo": { "type": "string" },
-        "senderName": { "type": "string" },
-        "data": { "type": "string" }
+        "tipo": { "type": "string", "enum": ["geral", "aviso_admin", "aviso_alteracao", "aviso_bot", "barnstar", "duvida", "boas_vindas"] },
+        "data": { "type": "string" },
+        "status": { "type": "string" },
+        "isBotNotice": { "type": "boolean" },
+        "botId": { "type": "string" },
+        "articleId": { "type": "string" },
+        "articleTitle": { "type": "string" },
+        "templateName": { "type": "string" },
+        "changeType": { "type": "string" }
       },
       "required": ["id", "targetUserUid", "titulo", "conteudo", "data"]
     },

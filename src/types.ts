@@ -35,6 +35,7 @@ export interface ArticleHistoryItem {
   data: string;
   autor: string;
   autorEmail?: string;
+  autorUid?: string;
   resumo: string;
   tamanho: number;
   deltaBytes?: number;
@@ -197,6 +198,15 @@ export interface DailyEditLimitStatus {
   resetTimeMessage: string; // Mensagem informativa sobre a renovação à meia-noite
 }
 
+export type UserTalkMessageType =
+  | 'geral'
+  | 'aviso_admin'
+  | 'aviso_alteracao'
+  | 'aviso_bot'
+  | 'barnstar'
+  | 'duvida'
+  | 'boas_vindas';
+
 export interface UserTalkMessage {
   id: string;
   targetUserUid: string;
@@ -204,13 +214,21 @@ export interface UserTalkMessage {
   senderUid?: string;
   senderName: string;
   senderEmail?: string;
-  senderRole?: UserRole;
+  senderRole?: UserRole | 'bot' | 'sistema';
   titulo: string;
   conteudo: string;
-  tipo: 'geral' | 'aviso_admin' | 'barnstar' | 'duvida' | 'boas_vindas';
+  tipo: UserTalkMessageType;
   data: string;
   status: 'aberto' | 'em_discussao' | 'resolvido' | 'arquivado';
   respostas: TalkReply[];
+  // Metadados opcionais para avisos automáticos de alteração e bots
+  isBotNotice?: boolean;
+  botId?: string;
+  articleId?: string;
+  articleTitle?: string;
+  templateName?: string;
+  changeType?: string;
+  dedupKey?: string;
 }
 
 export interface UserAuditLog {
