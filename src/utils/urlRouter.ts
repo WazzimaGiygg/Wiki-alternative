@@ -169,6 +169,10 @@ export function getFriendlyUidLabel(uid: string | null | undefined): string {
       Upload: 'Carregar Arquivo',
       Bots: 'Agente de BOTS & Robôs',
       BotAgent: 'Agente de BOTS',
+      BotIrregularidades: 'Auditoria Manual de Bots',
+      BotAudit: 'Auditoria Manual de Bots',
+      AuditoriaBots: 'Auditoria Manual de Bots',
+      VerificadorBots: 'Auditoria Manual de Bots',
       AntiPlagio: 'Antiplágio & TCC (ABNT)',
       TCC: 'Análise de TCC (ABNT)',
       Wz507Importer: 'Importador Científico & Wikis (WZ5.07)',
@@ -377,6 +381,9 @@ export function getCanonicalUid(
 
     case 'wz507-importer':
       return 'Special:Wz507Importer';
+
+    case 'bot-audit':
+      return 'Special:BotIrregularidades';
 
     case 'create-page':
       return 'Special:CreatePage';
@@ -853,6 +860,14 @@ export function resolveNavigationUid(
     'bots': { view: 'tools', initialTab: 'bot-agent' },
     'bot-agent': { view: 'tools', initialTab: 'bot-agent' },
     'robos': { view: 'tools', initialTab: 'bot-agent' },
+    'special:botirregularidades': { view: 'bot-audit' },
+    'special:botaudit': { view: 'bot-audit' },
+    'special:auditoriabots': { view: 'bot-audit' },
+    'special:verificadorbots': { view: 'bot-audit' },
+    'bot-irregularidades': { view: 'bot-audit' },
+    'bot-audit': { view: 'bot-audit' },
+    'auditoria-bots': { view: 'bot-audit' },
+    'verificador-bots': { view: 'bot-audit' },
 
     // Antiplágio & Analisador de TCC (4.1.1.8P.5 & 4.1.1.RW.5)
     'special:antiplagio': { view: 'antiplagio' },

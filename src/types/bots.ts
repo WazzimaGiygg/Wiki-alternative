@@ -126,3 +126,53 @@ export interface UserAbuseRecord {
     severity: BotSeverity;
   }>;
 }
+
+export interface IrregularityPredefinitionRule {
+  id: string;
+  issueType: string;
+  botId: WikiBotId;
+  templateName: string;
+  familyKey: string;
+  aliases: string[];
+  amboxKeywords: string[];
+  placement: 'top' | 'bottom';
+  label: string;
+}
+
+export interface ManualIrregularityFinding {
+  finding: BotFinding;
+  rule: IrregularityPredefinitionRule;
+  proposedTemplateWikitext: string;
+  alreadyHasNotice: boolean;
+  matchedExistingTemplate?: string;
+}
+
+export interface ManualArticleAuditResult {
+  articleId: string;
+  articleTitle: string;
+  pageUid: string;
+  categoria?: string;
+  autor?: string;
+  versao?: number;
+  isLocked: boolean;
+  lockReason?: string;
+  isLockedForCurrentUser: boolean;
+  auditedAt: string;
+  botsExecuted: WikiBotId[];
+  irregularities: ManualIrregularityFinding[];
+  missingCount: number;
+  alreadyCoveredCount: number;
+}
+
+export interface ApplyIrregularityNoticesResult {
+  articleId: string;
+  articleTitle: string;
+  updated: boolean;
+  insertedTemplates: string[];
+  skippedAlreadyPresent: string[];
+  previewBefore: string;
+  previewAfter: string;
+  talkWarningsPostedCount: number;
+  error?: string;
+}
+

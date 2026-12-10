@@ -54,6 +54,7 @@ interface BotAgentDashboardProps {
   currentUser?: UserProfile | null;
   onOpenArticle?: (id: string) => void;
   onOpenEditor?: (title?: string) => void;
+  onOpenManualAudit?: () => void;
 }
 
 export const BotAgentDashboard: React.FC<BotAgentDashboardProps> = ({
@@ -62,6 +63,7 @@ export const BotAgentDashboard: React.FC<BotAgentDashboardProps> = ({
   currentUser,
   onOpenArticle,
   onOpenEditor,
+  onOpenManualAudit,
 }) => {
   const [activeTab, setActiveTab] = useState<'overview' | 'scanner' | 'bot-users' | 'lgpd' | 'abuse' | 'logs'>('overview');
 
@@ -212,7 +214,18 @@ export const BotAgentDashboard: React.FC<BotAgentDashboardProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenManualAudit && (
+            <button
+              id="btn-bot-dashboard-open-manual-audit"
+              type="button"
+              onClick={onOpenManualAudit}
+              className="px-3.5 py-2 rounded-xl font-bold text-xs flex items-center gap-2 transition cursor-pointer bg-indigo-500 hover:bg-indigo-600 text-white shadow-md shadow-indigo-500/20"
+            >
+              <ShieldCheck size={14} />
+              <span>Auditoria Manual & Avisos</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleToggleGlobal}
@@ -423,24 +436,36 @@ export const BotAgentDashboard: React.FC<BotAgentDashboardProps> = ({
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={handleRunScan}
-                disabled={isScanning}
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 flex items-center gap-2 transition disabled:opacity-50 cursor-pointer"
-              >
-                {isScanning ? (
-                  <>
-                    <Loader2 size={14} className="animate-spin" />
-                    <span>Executando Varredura...</span>
-                  </>
-                ) : (
-                  <>
-                    <Play size={14} />
-                    <span>Iniciar Varredura Agora</span>
-                  </>
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenManualAudit && (
+                  <button
+                    type="button"
+                    onClick={onOpenManualAudit}
+                    className="px-3.5 py-2 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <ShieldCheck size={14} />
+                    <span>Página Avançada (Inserir Avisos)</span>
+                  </button>
                 )}
-              </button>
+                <button
+                  type="button"
+                  onClick={handleRunScan}
+                  disabled={isScanning}
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 flex items-center gap-2 transition disabled:opacity-50 cursor-pointer"
+                >
+                  {isScanning ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>Executando Varredura...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play size={14} />
+                      <span>Iniciar Varredura Agora</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             {/* Condições de busca */}

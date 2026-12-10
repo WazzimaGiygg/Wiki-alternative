@@ -63,6 +63,7 @@ interface ToolsViewProps {
   articles?: WikiArticle[];
   pages?: WikiPage[];
   onSelectArticle?: (id: string) => void;
+  onOpenBotAudit?: () => void;
 }
 
 export type ToolTab = 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'gemini-assistant' | 'gemini-api-key' | 'bot-agent' | 'anti-plagio' | string;
@@ -447,6 +448,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   articles,
   pages,
   onSelectArticle,
+  onOpenBotAudit,
 }) => {
   const [activeTab, setActiveTab] = useState<ToolTab>(initialTab);
 
@@ -1061,6 +1063,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             currentUser={currentUser}
             onOpenArticle={onSelectArticle}
             onOpenEditor={onOpenEditor}
+            onOpenManualAudit={onOpenBotAudit}
           />
         ) : (
           <DeactivatedToolNotice

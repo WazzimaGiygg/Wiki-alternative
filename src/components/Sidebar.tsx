@@ -51,6 +51,7 @@ import {
   Flame,
   Megaphone,
   Braces,
+  Bot,
 } from 'lucide-react';
 import { ViewMode, DeviceMode, AppTheme } from '../types';
 import { useLanguage } from '../context/LanguageContext';
@@ -501,6 +502,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
             </button>
+
+            {ExtensionManager.isBotAgentEnabled() && (
+              <button
+                id="btn-sidebar-bot-audit"
+                onClick={() => onNavigate('bot-audit')}
+                title="Verificação Manual de Irregularidades por Bots & Pré-definições de Aviso (Special:BotIrregularidades)"
+                className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded text-xs transition ${
+                  currentView === 'bot-audit'
+                    ? 'bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 font-bold border border-slate-200 dark:border-slate-700 shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                }`}
+              >
+                <Bot size={15} className="text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
+                {!isCollapsed && (
+                  <div className="flex items-center justify-between w-full truncate">
+                    <span className="truncate">Auditoria Manual de Bots</span>
+                    <span className="text-[8px] bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-mono font-bold px-1 rounded-xs">
+                      BOTS
+                    </span>
+                  </div>
+                )}
+              </button>
+            )}
 
             <button
               id="btn-sidebar-about-wikiworldweb"

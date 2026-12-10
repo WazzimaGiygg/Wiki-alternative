@@ -15,8 +15,12 @@ import {
   UserAbuseRecord,
   BotSeverity,
   BotActionTaken,
+  IrregularityPredefinitionRule,
+  ManualIrregularityFinding,
+  ManualArticleAuditResult,
+  ApplyIrregularityNoticesResult,
 } from '../types/bots';
-import { WikiArticle, UserProfile } from '../types';
+import { WikiArticle, WikiPage, UserProfile } from '../types';
 import { StorageService } from './storageService';
 import { getDbSafe } from './firebase';
 import { collection, doc, getDocs, setDoc, query, limit } from 'firebase/firestore';
@@ -1165,5 +1169,727 @@ export class BotAgentService {
    */
   static clearFindings(): void {
     localStorage.removeItem(BOT_FINDINGS_KEY);
+  }
+
+  /**
+   * =========================================================================
+   * AUDITORIA MANUAL AVANÇADA & INSERÇÃO DE PRÉ-DEFINIÇÕES DE AVISO NA PÁGINA
+   * =========================================================================
+   */
+  static readonly IRREGULARITY_PREDEFINITION_RULES: IrregularityPredefinitionRule[] = [
+    {
+      id: 'rule-ausencia-fontes',
+      issueType: 'ausencia_de_fontes',
+      botId: 'citation-verifier',
+      templateName: 'Sem-fontes',
+      familyKey: 'citations-missing',
+      aliases: [
+        'sem fontes',
+        'mais fontes',
+        'carece de fontes',
+        'sem referencias',
+        'sem fonte',
+        'citacao necessaria',
+      ],
+      amboxKeywords: ['nao cita fontes', 'sem fontes', 'carece de fontes', 'fontes confiaveis', 'adicionar citacoes'],
+      placement: 'top',
+      label: 'Ausência de fontes verificáveis',
+    },
+    {
+      id: 'rule-fonte-suspeita',
+      issueType: 'fonte_suspeita',
+      botId: 'citation-verifier',
+      templateName: 'Mais fontes',
+      familyKey: 'citations-suspicious',
+      aliases: ['mais fontes', 'sem fontes', 'fonte suspeita', 'fontes suspeitas', 'carece de fontes'],
+      amboxKeywords: ['fontes adicionais', 'dominio suspeito', 'substituir por fonte', 'fontes suspeitas'],
+      placement: 'top',
+      label: 'Fonte com domínio suspeito ou de teste',
+    },
+    {
+      id: 'rule-artigo-curto',
+      issueType: 'artigo_muito_curto',
+      botId: 'quality-audit',
+      templateName: 'Esboço',
+      familyKey: 'quality-stub',
+      aliases: ['esboco', 'stub', 'artigo curto', 'minimo'],
+      amboxKeywords: ['esboco', 'muito curto', 'expandir este artigo'],
+      placement: 'bottom',
+      label: 'Artigo em esboço / conteúdo insuficiente',
+    },
+    {
+      id: 'rule-falta-secoes',
+      issueType: 'falta_de_secoes',
+      botId: 'quality-audit',
+      templateName: 'Revisão',
+      familyKey: 'quality-revision',
+      aliases: ['revisao', 'reciclagem', 'carece de revisao', 'wikificacao', 'contextualizar'],
+      amboxKeywords: ['revisao editorial', 'necessita de revisao', 'divisao em secoes', 'wikificacao', 'formatacao'],
+      placement: 'top',
+      label: 'Falta de estruturação / revisão editorial',
+    },
+    {
+      id: 'rule-sintaxe-incompleta',
+      issueType: 'sintaxe_incompleta',
+      botId: 'quality-audit',
+      templateName: 'Revisão',
+      familyKey: 'quality-revision',
+      aliases: ['revisao', 'reciclagem', 'carece de revisao', 'wikificacao'],
+      amboxKeywords: ['revisao editorial', 'necessita de revisao', 'sintaxe', 'wikitexto'],
+      placement: 'top',
+      label: 'Erro de sintaxe de wikitexto ou referências',
+    },
+    {
+      id: 'rule-categoria-ausente',
+      issueType: 'categoria_ausente',
+      botId: 'categorization',
+      templateName: 'Sem-categoria',
+      familyKey: 'categorization-missing',
+      aliases: ['sem categoria', 'categorizar', 'sem cat', 'uncategorized'],
+      amboxKeywords: ['sem categoria', 'categorizacao', 'necessita de categorizacao'],
+      placement: 'top',
+      label: 'Artigo sem categoria temática',
+    },
+    {
+      id: 'rule-link-inseguro',
+      issueType: 'link_http_inseguro',
+      botId: 'broken-links',
+      templateName: 'Links-quebrados',
+      familyKey: 'broken-links',
+      aliases: ['links quebrados', 'link quebrado', 'ligacao inativa', 'link inativo', 'dead link'],
+      amboxKeywords: ['links externos', 'links quebrados', 'link quebrado', 'protocolo http', 'url'],
+      placement: 'top',
+      label: 'Link externo HTTP não criptografado',
+    },
+    {
+      id: 'rule-link-pontuacao',
+      issueType: 'link_com_pontuacao',
+      botId: 'broken-links',
+      templateName: 'Links-quebrados',
+      familyKey: 'broken-links',
+      aliases: ['links quebrados', 'link quebrado', 'ligacao inativa', 'link inativo', 'dead link'],
+      amboxKeywords: ['links externos', 'links quebrados', 'link quebrado', 'pontuacao', 'url'],
+      placement: 'top',
+      label: 'Link externo com pontuação anexada',
+    },
+    {
+      id: 'rule-vandalismo-flood',
+      issueType: 'flood_de_caracteres',
+      botId: 'anti-vandalism',
+      templateName: 'Aviso-vandalismo',
+      familyKey: 'vandalism',
+      aliases: ['aviso vandalismo', 'revisao vandalismo', 'vandalismo', 'revisao'],
+      amboxKeywords: ['vandalismo', 'integridade', 'repeticao anomala', 'texto de teste'],
+      placement: 'top',
+      label: 'Suspeita de spam / flood de caracteres',
+    },
+    {
+      id: 'rule-vandalismo-remocao',
+      issueType: 'remocao_massiva',
+      botId: 'anti-vandalism',
+      templateName: 'Aviso-vandalismo',
+      familyKey: 'vandalism',
+      aliases: ['aviso vandalismo', 'revisao vandalismo', 'vandalismo', 'revisao'],
+      amboxKeywords: ['vandalismo', 'esvaziamento', 'integridade'],
+      placement: 'top',
+      label: 'Suspeita de esvaziamento de conteúdo',
+    },
+    {
+      id: 'rule-lgpd-cpf',
+      issueType: 'cpf_detectado',
+      botId: 'lgpd-moderator',
+      templateName: 'Alerta-LGPD',
+      familyKey: 'lgpd',
+      aliases: ['alerta lgpd', 'lgpd', 'dados pessoais'],
+      amboxKeywords: ['lgpd', '13.709', 'dados pessoais', 'dado pessoal'],
+      placement: 'top',
+      label: 'Exposição potencial de CPF (LGPD)',
+    },
+    {
+      id: 'rule-lgpd-cnpj',
+      issueType: 'cnpj_detectado',
+      botId: 'lgpd-moderator',
+      templateName: 'Alerta-LGPD',
+      familyKey: 'lgpd',
+      aliases: ['alerta lgpd', 'lgpd', 'dados pessoais'],
+      amboxKeywords: ['lgpd', '13.709', 'dados pessoais', 'cnpj'],
+      placement: 'top',
+      label: 'Registro de CNPJ detectado (LGPD)',
+    },
+    {
+      id: 'rule-lgpd-cartao',
+      issueType: 'cartao_credito_detectado',
+      botId: 'lgpd-moderator',
+      templateName: 'Alerta-LGPD',
+      familyKey: 'lgpd',
+      aliases: ['alerta lgpd', 'lgpd', 'dados pessoais'],
+      amboxKeywords: ['lgpd', '13.709', 'cartao', 'dado financeiro'],
+      placement: 'top',
+      label: 'Exposição potencial de cartão bancário (LGPD)',
+    },
+    {
+      id: 'rule-lgpd-email',
+      issueType: 'email_privado_detectado',
+      botId: 'lgpd-moderator',
+      templateName: 'Alerta-LGPD',
+      familyKey: 'lgpd',
+      aliases: ['alerta lgpd', 'lgpd', 'dados pessoais'],
+      amboxKeywords: ['lgpd', '13.709', 'e-mail pessoal', 'dados pessoais'],
+      placement: 'top',
+      label: 'Exposição de e-mail pessoal (LGPD)',
+    },
+  ];
+
+  private static normalizeTemplateToken(raw: string): string {
+    return (raw || '')
+      .replace(/^:\s*/, '')
+      .replace(/^(?:predefini[çc][ãa]o|template|mw)\s*:\s*/i, '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[-_\s]+/g, ' ')
+      .trim();
+  }
+
+  private static normalizePlainSearchText(raw: string): string {
+    return (raw || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /**
+   * Extrai todas as chamadas reais de pré-definições {{...}} presentes no wikitexto,
+   * ignorando exemplos protegidos em <nowiki>, <code>, <pre>, <syntaxhighlight> e comentários HTML.
+   */
+  static extractExistingTemplateCalls(wikitext: string): Array<{
+    raw: string;
+    rawName: string;
+    normalizedName: string;
+    normalizedBody: string;
+  }> {
+    if (!wikitext) return [];
+
+    const cleaned = wikitext
+      .replace(/<nowiki>[\s\S]*?<\/nowiki>/gi, ' ')
+      .replace(/<pre(?:\s+[^>]*)?>[\s\S]*?<\/pre>/gi, ' ')
+      .replace(/<code(?:\s+[^>]*)?>[\s\S]*?<\/code>/gi, ' ')
+      .replace(/<syntaxhighlight(?:\s+[^>]*)?>[\s\S]*?<\/syntaxhighlight>/gi, ' ')
+      .replace(/<!--[\s\S]*?-->/g, ' ');
+
+    const calls: Array<{
+      raw: string;
+      rawName: string;
+      normalizedName: string;
+      normalizedBody: string;
+    }> = [];
+
+    let i = 0;
+    while (i < cleaned.length) {
+      if (cleaned[i] === '{' && cleaned[i + 1] === '{') {
+        if (cleaned[i + 2] === '{') {
+          i += 3;
+          continue;
+        }
+        let depth = 1;
+        let j = i + 2;
+        while (j < cleaned.length && depth > 0) {
+          if (cleaned[j] === '{' && cleaned[j + 1] === '{') {
+            depth++;
+            j += 2;
+          } else if (cleaned[j] === '}' && cleaned[j + 1] === '}') {
+            depth--;
+            j += 2;
+          } else {
+            j++;
+          }
+        }
+        if (depth === 0) {
+          const raw = cleaned.slice(i, j);
+          const inner = cleaned.slice(i + 2, j - 2).trim();
+          const pipeIdx = inner.indexOf('|');
+          const rawName = (pipeIdx === -1 ? inner : inner.slice(0, pipeIdx)).trim();
+          const body = pipeIdx === -1 ? '' : inner.slice(pipeIdx + 1);
+          calls.push({
+            raw,
+            rawName,
+            normalizedName: this.normalizeTemplateToken(rawName),
+            normalizedBody: this.normalizePlainSearchText(body),
+          });
+          i = j;
+          continue;
+        }
+      }
+      i++;
+    }
+
+    return calls;
+  }
+
+  static getRuleForFinding(finding: BotFinding): IrregularityPredefinitionRule {
+    const exact = this.IRREGULARITY_PREDEFINITION_RULES.find(
+      (r) => r.issueType === finding.issueType && r.botId === finding.botId
+    );
+    if (exact) return exact;
+
+    const byIssue = this.IRREGULARITY_PREDEFINITION_RULES.find((r) => r.issueType === finding.issueType);
+    if (byIssue) return byIssue;
+
+    return {
+      id: `rule-generic-${finding.botId}`,
+      issueType: finding.issueType,
+      botId: finding.botId,
+      templateName: 'Revisão',
+      familyKey: `generic-${finding.botId}-${finding.issueType}`,
+      aliases: ['revisao', 'aviso', 'ambox'],
+      amboxKeywords: [this.normalizePlainSearchText(finding.summary)],
+      placement: 'top',
+      label: finding.summary,
+    };
+  }
+
+  /**
+   * Verifica se o wikitexto da página já contém uma pré-definição de aviso equivalente à irregularidade.
+   */
+  static hasExistingIrregularityNotice(
+    wikitext: string,
+    rule: IrregularityPredefinitionRule
+  ): { alreadyHasNotice: boolean; matchedTemplate?: string } {
+    const calls = this.extractExistingTemplateCalls(wikitext);
+    const normalizedAliases = new Set(rule.aliases.map((a) => this.normalizeTemplateToken(a)));
+    normalizedAliases.add(this.normalizeTemplateToken(rule.templateName));
+
+    for (const call of calls) {
+      if (normalizedAliases.has(call.normalizedName)) {
+        return { alreadyHasNotice: true, matchedTemplate: call.raw };
+      }
+      if (['ambox', 'aviso', 'alerta', 'warning', 'nota'].includes(call.normalizedName)) {
+        const hasKeyword = rule.amboxKeywords.some((kw) => {
+          const normKw = this.normalizePlainSearchText(kw);
+          return normKw.length >= 3 && call.normalizedBody.includes(normKw);
+        });
+        if (hasKeyword) {
+          return { alreadyHasNotice: true, matchedTemplate: call.raw };
+        }
+      }
+    }
+
+    return { alreadyHasNotice: false };
+  }
+
+  private static sanitizeTemplateArg(value: string): string {
+    return (value || '')
+      .replace(/\{\{/g, '[')
+      .replace(/\}\}/g, ']')
+      .replace(/\|/g, '&#124;')
+      .replace(/[\r\n]+/g, ' ')
+      .trim();
+  }
+
+  private static formatMonthYearPtBr(date = new Date()): string {
+    const months = [
+      'Janeiro',
+      'Fevereiro',
+      'Março',
+      'Abril',
+      'Maio',
+      'Junho',
+      'Julho',
+      'Agosto',
+      'Setembro',
+      'Outubro',
+      'Novembro',
+      'Dezembro',
+    ];
+    return `${months[date.getMonth()]} de ${date.getFullYear()}`;
+  }
+
+  /**
+   * Gera a marcação Wikitext da pré-definição de aviso adequada para uma irregularidade detectada.
+   */
+  static buildProposedPredefinitionForFinding(
+    finding: BotFinding,
+    rule: IrregularityPredefinitionRule,
+    options?: { suggestedCategory?: string; articleCategory?: string }
+  ): string {
+    const dateLabel = this.formatMonthYearPtBr();
+    const motivo = this.sanitizeTemplateArg(finding.summary);
+
+    if (rule.templateName === 'Esboço') {
+      const catArg =
+        options?.articleCategory && options.articleCategory !== 'Geral'
+          ? this.sanitizeTemplateArg(options.articleCategory)
+          : '';
+      return catArg ? `{{Esboço|${catArg}}}` : '{{Esboço}}';
+    }
+
+    if (rule.templateName === 'Sem-categoria') {
+      const sug = options?.suggestedCategory ? `|sugestao=${this.sanitizeTemplateArg(options.suggestedCategory)}` : '';
+      return `{{Sem-categoria${sug}|motivo=${motivo}|data=${dateLabel}}}`;
+    }
+
+    return `{{${rule.templateName}|motivo=${motivo}|data=${dateLabel}}}`;
+  }
+
+  /**
+   * Executa a verificação manual avançada sobre um conjunto de artigos e bots selecionados,
+   * identificando quais irregularidades já possuem pré-definição na página e quais precisam de inserção.
+   */
+  static inspectArticlesManual(
+    articles: WikiArticle[],
+    options: {
+      selectedBots: WikiBotId[];
+      minSeverity?: BotSeverity;
+      pages?: WikiPage[];
+      currentUser?: UserProfile | null;
+      query?: string;
+      categoryFilter?: string;
+      pageUidFilter?: string;
+    }
+  ): ManualArticleAuditResult[] {
+    const {
+      selectedBots,
+      minSeverity = 'info',
+      pages = [],
+      currentUser = null,
+      query = '',
+      categoryFilter = 'all',
+      pageUidFilter = 'all',
+    } = options;
+
+    const severityRank: Record<BotSeverity, number> = { info: 1, warning: 2, critical: 3 };
+    const minRank = severityRank[minSeverity] || 1;
+    const isModOrAdmin = currentUser?.role === 'admin' || currentUser?.role === 'moderador';
+    const pageByUid = new Map<string, WikiPage>(pages.map((p) => [p.uid.toLowerCase(), p]));
+
+    let targets = [...articles];
+    if (query.trim()) {
+      const q = this.normalizePlainSearchText(query);
+      targets = targets.filter(
+        (a) =>
+          this.normalizePlainSearchText(a.titulo).includes(q) ||
+          this.normalizePlainSearchText(a.descricao || '').includes(q) ||
+          this.normalizePlainSearchText(a.categoria || '').includes(q)
+      );
+    }
+    if (categoryFilter && categoryFilter !== 'all') {
+      targets = targets.filter((a) => (a.categoria || 'Geral') === categoryFilter);
+    }
+    if (pageUidFilter && pageUidFilter !== 'all') {
+      targets = targets.filter((a) => a.pageUid === pageUidFilter);
+    }
+
+    const auditedAt = new Date().toISOString();
+
+    return targets.map((article) => {
+      const rawFindings: BotFinding[] = [];
+      let suggestedCategory: string | undefined;
+
+      if (selectedBots.includes('citation-verifier')) {
+        rawFindings.push(...this.inspectCitations(article));
+      }
+
+      if (selectedBots.includes('anti-vandalism')) {
+        rawFindings.push(...this.inspectVandalism(article, null));
+      }
+
+      if (selectedBots.includes('categorization')) {
+        const catRes = this.inspectCategorization(article);
+        suggestedCategory = catRes.suggestedCategory;
+        if (catRes.findings.length > 0) {
+          rawFindings.push(...catRes.findings);
+        } else {
+          const hasInlineCat = /\[\[:?(?:Categoria|Category):[^\]]+\]\]/i.test(article.descricao || '');
+          const currentCat = (article.categoria || '').trim();
+          if ((!currentCat || currentCat === 'Geral') && !hasInlineCat) {
+            rawFindings.push({
+              id: `cat-missing-${article.id}-${Date.now()}`,
+              botId: 'categorization',
+              articleId: article.id,
+              articleTitle: article.titulo,
+              pageUid: article.pageUid,
+              severity: 'info',
+              issueType: 'categoria_ausente',
+              summary: 'Artigo classificado apenas como "Geral" e sem [[Categoria:...]] explícita.',
+              details: 'Recomenda-se atribuir uma categoria temática ou inserir ligação de categoria no rodapé.',
+              suggestedAction: 'Definir categoria temática específica para facilitar a indexação.',
+              actionTaken: 'flagged',
+              timestamp: auditedAt,
+            });
+          }
+        }
+      }
+
+      if (selectedBots.includes('quality-audit')) {
+        const qRes = this.inspectQuality(article);
+        rawFindings.push(...qRes.findings);
+
+        // Checagem adicional de integridade de sintaxe em modo manual
+        const desc = article.descricao || '';
+        const openBraces = (desc.match(/\{\{/g) || []).length;
+        const closeBraces = (desc.match(/\}\}/g) || []).length;
+        const openRefs = (desc.match(/<ref(?:\s+[^>/]*)?>/gi) || []).length;
+        const closeRefs = (desc.match(/<\/ref>/gi) || []).length;
+        if (openBraces !== closeBraces || openRefs !== closeRefs) {
+          rawFindings.push({
+            id: `qual-syntax-${article.id}-${Date.now()}`,
+            botId: 'quality-audit',
+            articleId: article.id,
+            articleTitle: article.titulo,
+            pageUid: article.pageUid,
+            severity: 'warning',
+            issueType: 'sintaxe_incompleta',
+            summary: `Possível marcação desbalanceada (${openBraces} "{{" vs ${closeBraces} "}}"; ${openRefs} "<ref>" vs ${closeRefs} "</ref>").`,
+            details: 'Chaves de pré-definição ou tags <ref> abertas podem comprometer a renderização da página.',
+            suggestedAction: 'Revisar fechamento de pré-definições e citações no editor wikitexto.',
+            actionTaken: 'flagged',
+            timestamp: auditedAt,
+          });
+        }
+      }
+
+      if (selectedBots.includes('broken-links')) {
+        rawFindings.push(...this.inspectBrokenLinks(article));
+      }
+
+      if (selectedBots.includes('lgpd-moderator')) {
+        const lgpdRes = this.inspectLgpd(article);
+        rawFindings.push(...lgpdRes.findings);
+      }
+
+      const filteredFindings = rawFindings.filter((f) => (severityRank[f.severity] || 1) >= minRank);
+
+      const irregularities: ManualIrregularityFinding[] = filteredFindings.map((finding) => {
+        const rule = this.getRuleForFinding(finding);
+        const check = this.hasExistingIrregularityNotice(article.descricao || '', rule);
+        const proposedTemplateWikitext = this.buildProposedPredefinitionForFinding(finding, rule, {
+          suggestedCategory,
+          articleCategory: article.categoria,
+        });
+        return {
+          finding,
+          rule,
+          proposedTemplateWikitext,
+          alreadyHasNotice: check.alreadyHasNotice,
+          matchedExistingTemplate: check.matchedTemplate,
+        };
+      });
+
+      const targetPage = pageByUid.get((article.pageUid || '').toLowerCase());
+      const isArticleLocked = !!article.isLocked || article.protectionLevel === 'moderators_only';
+      const isPageLocked = !!targetPage?.isLocked;
+      const isLocked = isArticleLocked || isPageLocked;
+      const isLockedForCurrentUser = isLocked && !isModOrAdmin;
+      const lockReason = isArticleLocked
+        ? article.lockReason || 'Artigo protegido pela moderação'
+        : isPageLocked
+        ? targetPage?.lockReason || `Coleção "${targetPage?.titulo}" protegida pela moderação`
+        : undefined;
+
+      return {
+        articleId: article.id,
+        articleTitle: article.titulo,
+        pageUid: article.pageUid,
+        categoria: article.categoria,
+        autor: article.autor,
+        versao: article.versao || 1,
+        isLocked,
+        lockReason,
+        isLockedForCurrentUser,
+        auditedAt,
+        botsExecuted: selectedBots,
+        irregularities,
+        missingCount: irregularities.filter((item) => !item.alreadyHasNotice).length,
+        alreadyCoveredCount: irregularities.filter((item) => item.alreadyHasNotice).length,
+      };
+    });
+  }
+
+  /**
+   * Monta o novo conteúdo do artigo inserindo apenas as pré-definições de aviso faltantes,
+   * respeitando deduplicação por família de pré-definição e posicionamento limpo (topo ou rodapé).
+   */
+  static buildArticleWithInsertedNotices(
+    currentContent: string,
+    irregularities: ManualIrregularityFinding[]
+  ): {
+    updatedContent: string;
+    insertedTemplates: string[];
+    skippedAlreadyPresent: string[];
+  } {
+    const skippedAlreadyPresent: string[] = [];
+    const groupedByFamily = new Map<
+      string,
+      { rule: IrregularityPredefinitionRule; items: ManualIrregularityFinding[] }
+    >();
+
+    for (const item of irregularities) {
+      const recheck = this.hasExistingIrregularityNotice(currentContent, item.rule);
+      if (item.alreadyHasNotice || recheck.alreadyHasNotice) {
+        skippedAlreadyPresent.push(recheck.matchedTemplate || `{{${item.rule.templateName}}}`);
+        continue;
+      }
+      const existingGroup = groupedByFamily.get(item.rule.familyKey);
+      if (existingGroup) {
+        existingGroup.items.push(item);
+      } else {
+        groupedByFamily.set(item.rule.familyKey, { rule: item.rule, items: [item] });
+      }
+    }
+
+    const topTemplates: string[] = [];
+    const bottomTemplates: string[] = [];
+    const dateLabel = this.formatMonthYearPtBr();
+
+    groupedByFamily.forEach(({ rule, items }) => {
+      let templateTag = items[0].proposedTemplateWikitext;
+      if (items.length > 1 && rule.templateName !== 'Esboço') {
+        const distinctReasons = Array.from(
+          new Set(items.map((it) => this.sanitizeTemplateArg(it.finding.summary)))
+        ).slice(0, 3);
+        const combinedReason = distinctReasons.join(' • ');
+        templateTag = `{{${rule.templateName}|motivo=${combinedReason}|data=${dateLabel}}}`;
+      }
+
+      if (rule.placement === 'bottom') {
+        bottomTemplates.push(templateTag);
+      } else {
+        topTemplates.push(templateTag);
+      }
+    });
+
+    const insertedTemplates = [...topTemplates, ...bottomTemplates];
+    if (insertedTemplates.length === 0) {
+      return {
+        updatedContent: currentContent,
+        insertedTemplates: [],
+        skippedAlreadyPresent,
+      };
+    }
+
+    let nextContent = currentContent || '';
+
+    // 1. Inserção no topo (respeitando eventual linha #REDIRECIONAMENTO / #REDIRECT)
+    if (topTemplates.length > 0) {
+      const topBlock = topTemplates.join('\n');
+      const redirectMatch = nextContent.match(/^(\s*#(?:REDIRECIONAMENTO|REDIRECT)\s+\[\[[^\]]+\]\]\s*\n?)([\s\S]*)$/i);
+      if (redirectMatch) {
+        const redirectLine = redirectMatch[1].replace(/\s+$/, '');
+        const rest = redirectMatch[2].replace(/^\n+/, '');
+        nextContent = rest ? `${redirectLine}\n${topBlock}\n\n${rest}` : `${redirectLine}\n${topBlock}`;
+      } else {
+        const trimmedStart = nextContent.replace(/^\n+/, '');
+        nextContent = trimmedStart ? `${topBlock}\n\n${trimmedStart}` : topBlock;
+      }
+    }
+
+    // 2. Inserção no rodapé (ex: {{Esboço}} antes de categorias finais [[Categoria:...]])
+    if (bottomTemplates.length > 0) {
+      const bottomBlock = bottomTemplates.join('\n');
+      const trailingCatsMatch = nextContent.match(/([\s\S]*?)\n*((?:\[\[:?(?:Categoria|Category):[^\]]+\]\]\s*)+)$/i);
+      if (trailingCatsMatch && trailingCatsMatch[2].trim()) {
+        const bodyPart = trailingCatsMatch[1].replace(/\s+$/, '');
+        const catsPart = trailingCatsMatch[2].trim();
+        nextContent = bodyPart ? `${bodyPart}\n\n${bottomBlock}\n\n${catsPart}` : `${bottomBlock}\n\n${catsPart}`;
+      } else {
+        const trimmedEnd = nextContent.replace(/\s+$/, '');
+        nextContent = trimmedEnd ? `${trimmedEnd}\n\n${bottomBlock}` : bottomBlock;
+      }
+    }
+
+    return {
+      updatedContent: nextContent,
+      insertedTemplates,
+      skippedAlreadyPresent,
+    };
+  }
+
+  /**
+   * Aplica na página do artigo as pré-definições de aviso faltantes e registra histórico/aviso ao autor.
+   */
+  static async applyMissingIrregularityNotices(
+    article: WikiArticle,
+    irregularities: ManualIrregularityFinding[],
+    user?: UserProfile | null
+  ): Promise<ApplyIrregularityNoticesResult> {
+    const previewBefore = article.descricao || '';
+    const buildRes = this.buildArticleWithInsertedNotices(previewBefore, irregularities);
+
+    if (buildRes.insertedTemplates.length === 0) {
+      return {
+        articleId: article.id,
+        articleTitle: article.titulo,
+        updated: false,
+        insertedTemplates: [],
+        skippedAlreadyPresent: buildRes.skippedAlreadyPresent,
+        previewBefore,
+        previewAfter: previewBefore,
+        talkWarningsPostedCount: 0,
+      };
+    }
+
+    try {
+      const summaryTags = buildRes.insertedTemplates
+        .map((t) => t.match(/^\{\{([^|}]+)/)?.[1]?.trim() || t)
+        .join(', ');
+      const editSummary = `WikiBot (Auditoria Manual): Inserida(s) pré-definição(ões) de aviso (${summaryTags})`;
+
+      const saved = await StorageService.saveArticle(
+        {
+          id: article.id,
+          pageUid: article.pageUid,
+          titulo: article.titulo,
+          descricao: buildRes.updatedContent,
+          resumo: article.resumo,
+          categoria: article.categoria,
+          idioma: article.idioma,
+          tags: article.tags,
+        },
+        user,
+        editSummary,
+        true
+      );
+
+      // Registra achados executados no histórico dos bots e notifica autor via {{Aviso-bot}} se aplicável
+      const insertedFindings = irregularities
+        .filter((it) => !it.alreadyHasNotice)
+        .map((it) => ({
+          ...it.finding,
+          actionTaken: 'notified' as BotActionTaken,
+          details: `${it.finding.details || it.finding.summary} | Pré-definição inserida na página: ${it.proposedTemplateWikitext}`,
+        }));
+
+      this.saveFindings(insertedFindings);
+      const talkWarningsPostedCount = await this.notifyArticleAuthorsFromFindings(
+        insertedFindings,
+        [saved],
+        user
+      ).catch(() => 0);
+
+      return {
+        articleId: saved.id,
+        articleTitle: saved.titulo,
+        updated: true,
+        insertedTemplates: buildRes.insertedTemplates,
+        skippedAlreadyPresent: buildRes.skippedAlreadyPresent,
+        previewBefore,
+        previewAfter: saved.descricao,
+        talkWarningsPostedCount,
+      };
+    } catch (err: any) {
+      return {
+        articleId: article.id,
+        articleTitle: article.titulo,
+        updated: false,
+        insertedTemplates: [],
+        skippedAlreadyPresent: buildRes.skippedAlreadyPresent,
+        previewBefore,
+        previewAfter: previewBefore,
+        talkWarningsPostedCount: 0,
+        error: err?.message || 'Não foi possível salvar a pré-definição na página do artigo.',
+      };
+    }
   }
 }

@@ -283,6 +283,63 @@ const CORE_MEDIAWIKI_PREDEFINICOES: MediaWikiPredefinicao[] = [
       { name: 'data', description: 'Data e hora da notificação' },
     ],
   },
+  {
+    id: 'sem-categoria',
+    name: 'Sem-categoria',
+    aliases: ['Sem categoria', 'Categorizar'],
+    category: 'manutencao',
+    placement: 'block',
+    icon: '🏷️',
+    summary: 'Sinaliza que o verbete precisa ser classificado em uma categoria temática.',
+    snippet: '{{Sem-categoria|sugestao=Ciência & Tecnologia|data=Dezembro de 2026}}',
+    params: [
+      { name: 'sugestao', description: 'Categoria sugerida para o verbete' },
+      { name: 'motivo', description: 'Observação sobre a classificação ausente' },
+      { name: 'data', description: 'Data da marcação' },
+    ],
+  },
+  {
+    id: 'links-quebrados',
+    name: 'Links-quebrados',
+    aliases: ['Links quebrados', 'Link quebrado', 'Link-quebrado'],
+    category: 'manutencao',
+    placement: 'block',
+    icon: '🔗',
+    summary: 'Sinaliza URLs externas com protocolo HTTP inseguro, pontuação anexada ou erro de sintaxe.',
+    snippet: '{{Links-quebrados|motivo=Corrigir pontuação ou atualizar protocolo para HTTPS|data=Dezembro de 2026}}',
+    params: [
+      { name: 'motivo', description: 'Detalhe das URLs irregulares encontradas' },
+      { name: 'data', description: 'Data da marcação' },
+    ],
+  },
+  {
+    id: 'alerta-lgpd',
+    name: 'Alerta-LGPD',
+    aliases: ['Alerta LGPD'],
+    category: 'manutencao',
+    placement: 'block',
+    icon: '🔐',
+    summary: 'Alerta de revisão urgente por possível exposição de dados pessoais protegidos pela LGPD.',
+    snippet: '{{Alerta-LGPD|motivo=Possível dado pessoal ou e-mail privado exposto no verbete|data=Dezembro de 2026}}',
+    params: [
+      { name: 'motivo', description: 'Tipo de dado sensível detectado (mascarado)' },
+      { name: 'data', description: 'Data da marcação' },
+    ],
+  },
+  {
+    id: 'aviso-vandalismo',
+    name: 'Aviso-vandalismo',
+    aliases: ['Aviso vandalismo', 'Revisão-vandalismo'],
+    category: 'manutencao',
+    placement: 'block',
+    icon: '🛡️',
+    summary: 'Marca o artigo para verificação de integridade após detecção de flood de caracteres ou esvaziamento.',
+    snippet: '{{Aviso-vandalismo|motivo=Repetição anômala de caracteres ou texto de teste detectada|data=Dezembro de 2026}}',
+    params: [
+      { name: 'motivo', description: 'Padrão anômalo identificado pelo bot' },
+      { name: 'data', description: 'Data da marcação' },
+    ],
+  },
 
   // ── NAVEGAÇÃO & HATNOTES ────────────────────────────────────────────────────
   {

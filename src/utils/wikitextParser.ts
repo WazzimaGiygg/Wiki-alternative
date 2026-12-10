@@ -889,7 +889,20 @@ function parseTemplatesWithBalancedBraces(
           lowerName === 'fusão' ||
           lowerName === 'fusao' ||
           lowerName === 'evento atual' ||
-          lowerName === 'spoiler'
+          lowerName === 'spoiler' ||
+          lowerName === 'sem-categoria' ||
+          lowerName === 'sem categoria' ||
+          lowerName === 'categorizar' ||
+          lowerName === 'links-quebrados' ||
+          lowerName === 'links quebrados' ||
+          lowerName === 'link quebrado' ||
+          lowerName === 'link-quebrado' ||
+          lowerName === 'alerta-lgpd' ||
+          lowerName === 'alerta lgpd' ||
+          lowerName === 'aviso-vandalismo' ||
+          lowerName === 'aviso vandalismo' ||
+          lowerName === 'revisao-vandalismo' ||
+          lowerName === 'revisão-vandalismo'
         ) {
           replacement = handlers.onAmbox(lowerName, templateBody);
         } else if (
@@ -2092,6 +2105,39 @@ function renderAmbox(kind: string, body: string, inlineMap?: Map<string, string>
     icon = '🎬';
     title = 'Aviso sobre revelações do enredo (Spoiler).';
     message = 'O texto a seguir pode revelar detalhes importantes da trama ou do desfecho da obra.';
+  } else if (kind === 'sem-categoria' || kind === 'sem categoria' || kind === 'categorizar') {
+    style = stylesByType.estilo;
+    icon = '🏷️';
+    const sugestao = named.sugestao || named.categoria || positional[0] || '';
+    title = 'Este artigo necessita de categorização adequada.';
+    message = sugestao
+      ? `Ajude a organizar este verbete aplicando uma categoria específica (sugestão automática: '''${sugestao}''').`
+      : 'Este verbete ainda não possui uma categoria temática definida ou está classificado apenas como Geral.';
+  } else if (
+    kind === 'links-quebrados' ||
+    kind === 'links quebrados' ||
+    kind === 'link quebrado' ||
+    kind === 'link-quebrado'
+  ) {
+    style = stylesByType.estilo;
+    icon = '🔗';
+    title = 'Este artigo contém links externos com irregularidades.';
+    message = 'Foram identificados endereços HTTP não criptografados, sintaxe malformada ou pontuação anexada em URLs externas.';
+  } else if (kind === 'alerta-lgpd' || kind === 'alerta lgpd') {
+    style = stylesByType.protecao;
+    icon = '🔐';
+    title = 'Alerta de Conformidade LGPD (Lei nº 13.709/2018).';
+    message = 'Este verbete foi sinalizado por possível exposição de dados pessoais ou sensíveis e requer verificação editorial imediata.';
+  } else if (
+    kind === 'aviso-vandalismo' ||
+    kind === 'aviso vandalismo' ||
+    kind === 'revisao-vandalismo' ||
+    kind === 'revisão-vandalismo'
+  ) {
+    style = stylesByType.exclusao;
+    icon = '🛡️';
+    title = 'Alerta de Integridade & Verificação Anti-Vandalismo.';
+    message = 'Foram detectados padrões compatíveis com esvaziamento de conteúdo, texto de teste ou repetição anômala.';
   } else {
     // Generic {{Ambox|tipo=...|título=...|texto=...}}
     const tipoNorm = (named.tipo || named.type || 'conteudo')

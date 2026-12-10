@@ -98,6 +98,7 @@ interface SpecialPagesViewProps {
   onNavigateToAcademic?: () => void;
   onNavigateToNews?: () => void;
   onNavigateToAntiplagio?: () => void;
+  onNavigateToBotAudit?: () => void;
   onNavigateToAboutWikiWorldWeb?: (tab?: any) => void;
   onNavigateToCategory?: (categoryName: string) => void;
   initialTab?: 'all' | 'orphans' | 'watchlist' | 'stats' | 'stubs' | 'categories';
@@ -137,6 +138,7 @@ export const SpecialPagesView: React.FC<SpecialPagesViewProps> = ({
   onNavigateToAcademic,
   onNavigateToNews,
   onNavigateToAntiplagio,
+  onNavigateToBotAudit,
   onNavigateToAboutWikiWorldWeb,
   onNavigateToCategory,
   initialTab = 'all',
@@ -995,6 +997,31 @@ export const SpecialPagesView: React.FC<SpecialPagesViewProps> = ({
           </button>
         )}
 
+        {(onNavigateToBotAudit || onNavigateToTools) && (
+          <button
+            id="btn-specialpages-bot-audit"
+            onClick={() => (onNavigateToBotAudit ? onNavigateToBotAudit() : onNavigateToTools?.())}
+            className="p-3 rounded-lg border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/50 dark:bg-indigo-950/30 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40 text-left transition flex items-center gap-2.5 group cursor-pointer"
+          >
+            <div className="p-2 rounded-md bg-indigo-600 text-white shrink-0 shadow-2xs">
+              <Bot size={16} />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200 truncate group-hover:underline">
+                  Special:BotIrregularidades
+                </span>
+                <span className="text-[8px] px-1 py-0.2 rounded font-mono font-bold bg-indigo-600 text-white">
+                  AVISOS
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                Auditoria Manual de Bots & Inserção de Pré-definições
+              </div>
+            </div>
+          </button>
+        )}
+
         {(onNavigateToAntiplagio || onNavigateToTools) && (
           <button
             id="btn-specialpages-antiplagio"
@@ -1591,6 +1618,7 @@ export const SpecialPagesView: React.FC<SpecialPagesViewProps> = ({
           else if (view === 'academic' && onNavigateToAcademic) onNavigateToAcademic();
           else if (view === 'news' && onNavigateToNews) onNavigateToNews();
           else if (view === 'antiplagio' && onNavigateToAntiplagio) onNavigateToAntiplagio();
+          else if (view === 'bot-audit' && onNavigateToBotAudit) onNavigateToBotAudit();
           else if (view === 'arbitration' && onNavigateToArbitration) onNavigateToArbitration();
           else if (view === 'appearance' && onNavigateToAppearance) onNavigateToAppearance();
           else if (view === 'files-list' && onNavigateToFilesList) onNavigateToFilesList();

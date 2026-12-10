@@ -103,6 +103,11 @@ const Wz507ArticleImporterView = React.lazy(() =>
     default: m.Wz507ArticleImporterView,
   }))
 );
+const BotIrregularitiesAuditView = React.lazy(() =>
+  import('./components/BotIrregularitiesAuditView').then((m) => ({
+    default: m.BotIrregularitiesAuditView,
+  }))
+);
 const FirstVisitNewsPopupModal = React.lazy(() => import('./components/FirstVisitNewsPopupModal').then((m) => ({ default: m.FirstVisitNewsPopupModal })));
 const UserChatModal = React.lazy(() => import('./components/UserChatModal').then((m) => ({ default: m.UserChatModal })));
 const WikiGeneralHelpModal = React.lazy(() => import('./components/WikiGeneralHelpModal').then((m) => ({ default: m.WikiGeneralHelpModal })));
@@ -367,7 +372,7 @@ export default function App() {
   const [uploadInitialTargetName, setUploadInitialTargetName] = useState<string>('');
   const [ucocInitialTab, setUcocInitialTab] = useState<'principles' | 'new-report' | 'track' | 'cases'>('principles');
   const [ucocInitialProtocol, setUcocInitialProtocol] = useState<string>('');
-  const [toolsInitialTab, setToolsInitialTab] = useState<'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app'>('weather');
+  const [toolsInitialTab, setToolsInitialTab] = useState<'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio'>('weather');
   const [editingEthicsInitialTab, setEditingEthicsInitialTab] = useState<'principles' | 'lgpd' | 'gdpr' | 'free_expression' | 'bpv' | 'enforcement' | 'checklist'>('principles');
   const [firebaseEthicsInitialTab, setFirebaseEthicsInitialTab] = useState<'firebase_ethics' | 'firebase_terms' | 'no_wikimedia' | 'chronus_abuses' | 'checklist'>('firebase_ethics');
   const [realNamesLgpdInitialTab, setRealNamesLgpdInitialTab] = useState<'prohibition' | 'lgpd_alignment' | 'anonymization' | 'checklist'>('prohibition');
@@ -2209,6 +2214,7 @@ export default function App() {
               onNavigateToAcademic={() => handleNavigate('academic')}
               onNavigateToNews={() => handleNavigate('news')}
               onNavigateToAntiplagio={() => handleNavigate('antiplagio')}
+              onNavigateToBotAudit={() => handleNavigate('bot-audit')}
               onNavigateToAboutWikiWorldWeb={(tab) => {
                 if (tab) setAboutWikiWorldWebInitialTab(tab);
                 handleNavigate('about-wikiworldweb');
@@ -2262,6 +2268,7 @@ export default function App() {
               onNavigateToAcademic={() => handleNavigate('academic')}
               onNavigateToNews={() => handleNavigate('news')}
               onNavigateToAntiplagio={() => handleNavigate('antiplagio')}
+              onNavigateToBotAudit={() => handleNavigate('bot-audit')}
               onNavigateToAboutWikiWorldWeb={(tab) => {
                 if (tab) setAboutWikiWorldWebInitialTab(tab);
                 handleNavigate('about-wikiworldweb');
@@ -2713,6 +2720,7 @@ export default function App() {
               articles={allEncyclopediaArticles}
               pages={pages}
               onSelectArticle={handleSelectArticle}
+              onOpenBotAudit={() => handleNavigate('bot-audit')}
               onNavigateHome={() => handleNavigate('hub')}
               onNavigateToExtensions={() => handleNavigate('admin-extensions')}
               onOpenNotebook={handleOpenNotebookModal}
@@ -2880,6 +2888,44 @@ export default function App() {
                   setCurrentView('editor');
                 }}
                 onSelectArticle={handleSelectArticle}
+              />
+            </React.Suspense>
+          )}
+
+          {currentView === 'bot-audit' && (
+            <React.Suspense
+              fallback={
+                <div className="flex flex-col items-center justify-center min-h-[400px] space-y-3">
+                  <div className="w-8 h-8 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+                  <p className="text-xs text-slate-500 font-mono">
+                    Carregando Auditoria Manual de Bots & Pré-definições...
+                  </p>
+                </div>
+              }
+            >
+              <BotIrregularitiesAuditView
+                articles={allEncyclopediaArticles}
+                pages={pages}
+                currentUser={user}
+                onArticlesUpdated={async () => {
+                  const updatedArticles = await StorageService.getArticles();
+                  const updatedPages = await StorageService.getPages();
+                  setArticles(Array.isArray(updatedArticles) ? updatedArticles : []);
+                  setPages(Array.isArray(updatedPages) ? updatedPages : []);
+                }}
+                onSelectArticle={handleSelectArticle}
+                onOpenEditor={(articleToEdit) => {
+                  setSelectedArticleId(articleToEdit.id);
+                  setEditingArticle(articleToEdit);
+                  setSelectedPageUid(articleToEdit.pageUid);
+                  setCurrentView('editor');
+                }}
+                onNavigateToBotDashboard={() => {
+                  setToolsInitialTab('bot-agent');
+                  handleNavigate('tools');
+                }}
+                onNavigateBack={() => handleNavigate('hub')}
+                onLoginClick={handleLoginClick}
               />
             </React.Suspense>
           )}
