@@ -142,6 +142,8 @@ export interface UserProfile {
   isGeminiPremium?: boolean;
   geminiPlan?: 'free' | 'premium';
   geminiUsage?: UserGeminiUsage;
+  twoFactorEnabled?: boolean;
+  twoFactorEnrolledAt?: string;
   recentActivity?: UserActivityLogEntry[];
   // LGPD Art. 18, VI - Exclusão Definitiva de Conta e Anonimização
   accountDeletedLGPD?: boolean;
@@ -260,7 +262,10 @@ export interface UserAuditLog {
     | 'lgpd_reidentified_google_uid'
     | 'bureaucrat_flag_change'
     | 'bureaucrat_decree'
-    | 'moderator_patrol_action';
+    | 'moderator_patrol_action'
+    | 'totp_2fa_enrolled'
+    | 'totp_2fa_verified'
+    | 'totp_2fa_disabled';
   performedBy: string;
   performedByRole: string;
   details: string;

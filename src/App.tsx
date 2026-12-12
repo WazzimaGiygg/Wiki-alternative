@@ -114,6 +114,9 @@ const WikiGeneralHelpModal = React.lazy(() => import('./components/WikiGeneralHe
 const DailyChecklistModal = React.lazy(() => import('./components/DailyChecklistModal').then((m) => ({ default: m.DailyChecklistModal })));
 const BrowserCompatibilityChecker = React.lazy(() => import('./components/BrowserCompatibilityChecker').then((m) => ({ default: m.BrowserCompatibilityChecker })));
 
+import type { PendingTwoFactorState } from './components/LoginModal';
+import { getAuthSafe } from './services/firebase';
+import { getTwoFactorStatus, isSessionTwoFactorVerified } from './services/totpAuthService';
 import { dailyChecklistService } from './services/dailyChecklistService';
 import { fullscreenManager } from './utils/fullscreenManager';
 import { CURATED_FEATURED_ARTICLES } from './components/WikiFeaturedArticle';
@@ -214,6 +217,7 @@ export default function App() {
   const [showMyDataModal, setShowMyDataModal] = useState<boolean>(false);
   const [showLanguageModal, setShowLanguageModal] = useState<boolean>(false);
   const [showLoginModal, setShowLoginModal] = useState<boolean>(false);
+  const [pendingTwoFactorLogin, setPendingTwoFactorLogin] = useState<PendingTwoFactorState | null>(null);
   const [showSmartTVModal, setShowSmartTVModal] = useState<boolean>(false);
   const [showGeminiChatbot, setShowGeminiChatbot] = useState<boolean>(false);
   const [isGeminiExtensionActive, setIsGeminiExtensionActive] = useState<boolean>(() =>
@@ -802,29 +806,8 @@ export default function App() {
       setNotifications(Array.isArray(n) ? n : []);
       setCookieConsent(c);
 
-      // Verificar banimento e restrição de convidados em cache ao carregar
-      if (u) {
-        if (u.isGuest || u.role === 'convidado') {
-          StorageService.clearUser();
-          setUser(null);
-          console.warn('[App] Sessão revogada: login de convidados não é permitido.');
-        } else {
-          const banCheck = await StorageService.getUserBanStatus(u.uid, u.email, u.username || u.displayName);
-          if (banCheck.isBanned || u.isBanned) {
-            await StorageService.logout();
-            setUser(null);
-            console.warn('[App] Sessão revogada: usuário bloqueado por decisão administrativa.');
-          } else {
-            setUser(u);
-            // Garantir que a página pública do usuário logado exista e esteja sincronizada
-            StorageService.ensureUserPage(u).then((verified) => {
-              setUser(verified);
-            }).catch((e) => console.warn('[App] ensureUserPage error on boot:', e));
-          }
-        }
-      } else {
-        setUser(null);
-      }
+      // Verificar banimento, convidados e Google Autenticador obrigatório ao carregar sessão
+      await verifyAndHydrateUserSession(u);
 
       // Trigger LGPD term modal if not yet accepted
       if (!lgpdAccepted) {
@@ -1507,6 +1490,81 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  // Auth & 2FA Hydration Helper
+  const verifyAndHydrateUserSession = async (u: UserProfile | null) => {
+    if (!u) {
+      setUser(null);
+      setPendingTwoFactorLogin(null);
+      return;
+    }
+    if (u.isGuest || u.role === 'convidado') {
+      StorageService.clearUser();
+      setUser(null);
+      setPendingTwoFactorLogin(null);
+      console.warn('[App] Sessão revogada: login de convidados não é permitido.');
+      return;
+    }
+    const banCheck = await StorageService.getUserBanStatus(
+      u.uid,
+      u.email,
+      u.username || u.displayName
+    );
+    if (banCheck.isBanned || u.isBanned) {
+      await StorageService.logout();
+      setUser(null);
+      setPendingTwoFactorLogin(null);
+      console.warn('[App] Sessão revogada: usuário bloqueado por decisão administrativa.');
+      return;
+    }
+
+    try {
+      const authInstance = getAuthSafe();
+      if (authInstance && typeof (authInstance as any).authStateReady === 'function') {
+        await (authInstance as any).authStateReady();
+      }
+    } catch {
+      // ignora se Auth não estiver pronto
+    }
+
+    const twoFactorStatus = await getTwoFactorStatus(u.uid);
+    if (twoFactorStatus.enrolled && !isSessionTwoFactorVerified(u.uid, twoFactorStatus.record?.enrolledAt)) {
+      setUser(null);
+      setPendingTwoFactorLogin({
+        user: {
+          ...u,
+          twoFactorEnabled: true,
+          twoFactorEnrolledAt: twoFactorStatus.record?.enrolledAt || u.twoFactorEnrolledAt,
+        },
+        mode: 'verify',
+        isNewAccount: false,
+        isLegacyAccount: false,
+      });
+      setShowLoginModal(true);
+      return;
+    }
+
+    const hydratedUser: UserProfile = {
+      ...u,
+      twoFactorEnabled: twoFactorStatus.enrolled,
+      twoFactorEnrolledAt: twoFactorStatus.enrolled
+        ? twoFactorStatus.record?.enrolledAt || u.twoFactorEnrolledAt
+        : undefined,
+    };
+    setPendingTwoFactorLogin(null);
+    setUser(hydratedUser);
+    StorageService.ensureUserPage(hydratedUser)
+      .then((verified) => {
+        setUser({
+          ...verified,
+          twoFactorEnabled: twoFactorStatus.enrolled,
+          twoFactorEnrolledAt: twoFactorStatus.enrolled
+            ? hydratedUser.twoFactorEnrolledAt || verified.twoFactorEnrolledAt
+            : undefined,
+        });
+      })
+      .catch((e) => console.warn('[App] ensureUserPage error on boot:', e));
+  };
+
   // Auth Handlers
   const handleLoginClick = () => {
     setShowLoginModal(true);
@@ -1534,12 +1592,32 @@ export default function App() {
       );
       return;
     }
-    const verified = await StorageService.ensureUserPage(loggedUser);
+    const twoFactorStatus = await getTwoFactorStatus(loggedUser.uid);
+    if (twoFactorStatus.enrolled && !isSessionTwoFactorVerified(loggedUser.uid, twoFactorStatus.record?.enrolledAt)) {
+      setUser(null);
+      setPendingTwoFactorLogin({
+        user: loggedUser,
+        mode: 'verify',
+        isNewAccount: false,
+        isLegacyAccount: false,
+      });
+      setShowLoginModal(true);
+      return;
+    }
+    setPendingTwoFactorLogin(null);
+    const verified = await StorageService.ensureUserPage({
+      ...loggedUser,
+      twoFactorEnabled: twoFactorStatus.enrolled,
+      twoFactorEnrolledAt: twoFactorStatus.enrolled
+        ? twoFactorStatus.record?.enrolledAt || loggedUser.twoFactorEnrolledAt
+        : undefined,
+    });
     setUser(verified);
     setTargetUserIdentifier(verified.uid);
   };
 
   const handleLogout = async () => {
+    setPendingTwoFactorLogin(null);
     await StorageService.logout();
     setUser(null);
   };
@@ -1601,7 +1679,7 @@ export default function App() {
     if (res.success) {
       setShowLgpdModal(false);
       const u = StorageService.getCurrentUser();
-      setUser(u);
+      void verifyAndHydrateUserSession(u);
       setNotifications(StorageService.getNotifications());
 
       // Na primeira entrada, logo após o aceite de termos, exibir aviso de preferência e recomendação pelo Google Chrome
@@ -2324,6 +2402,7 @@ export default function App() {
               onNavigateToCheckUser={handleNavigateToCheckUser}
               onNavigateToOffline={() => handleNavigate('offline')}
               onOpenUserChat={handleOpenUserChat}
+              onUserProfileUpdated={(updated) => setUser(updated)}
               onBack={() => handleNavigate('hub')}
             />
           )}
@@ -3070,13 +3149,22 @@ export default function App() {
         onCreate={handleCreatePage}
       />
 
-      {/* Login Modal with reCAPTCHA verification */}
+      {/* Login Modal with reCAPTCHA & Mandatory Google Authenticator 2FA */}
       <LoginModal
         isOpen={showLoginModal}
-        onClose={() => setShowLoginModal(false)}
+        onClose={() => {
+          setShowLoginModal(false);
+          setPendingTwoFactorLogin(null);
+        }}
         onLoginSuccess={handleLoginSuccess}
+        initialPendingTwoFactor={pendingTwoFactorLogin}
+        onCancelTwoFactor={async () => {
+          setPendingTwoFactorLogin(null);
+          setUser(null);
+        }}
         onOpenVpnChecker={() => {
           setShowLoginModal(false);
+          setPendingTwoFactorLogin(null);
           handleNavigate('vpn-checker');
         }}
       />

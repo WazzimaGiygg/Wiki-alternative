@@ -47,6 +47,10 @@ import {
   Eye,
   LayoutTemplate,
   Bot,
+  Smartphone,
+  QrCode,
+  KeyRound,
+  Loader2,
 } from 'lucide-react';
 import {
   UserProfile,
@@ -66,6 +70,14 @@ import {
 import { parseWikitext } from '../utils/wikitextParser';
 import { StorageService } from '../services/storageService';
 import { TemplateService } from '../services/templateService';
+import {
+  confirmEnrollmentAndEnable,
+  disableTwoFactorAuth,
+  getRemainingSecondsInStep,
+  getTwoFactorStatus,
+  prepareEnrollment,
+  TwoFactorEnrollmentSetup,
+} from '../services/totpAuthService';
 import { buildUidPermalink } from '../utils/urlRouter';
 import { sanitizeHtml } from '../utils/sanitizeHtml';
 import { InfoboxTutorialModal, InfoboxModalTab } from './InfoboxTutorialModal';
@@ -90,6 +102,7 @@ interface UserPageViewProps {
   onNavigateToCheckUser?: (username: string) => void;
   onNavigateToOffline?: () => void;
   onOpenUserChat?: (targetUser: UserProfile) => void;
+  onUserProfileUpdated?: (user: UserProfile) => void;
   onBack?: () => void;
 }
 
@@ -108,6 +121,7 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
   onNavigateToCheckUser,
   onNavigateToOffline,
   onOpenUserChat,
+  onUserProfileUpdated,
   onBack,
 }) => {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -199,6 +213,17 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
 
   const [dailyLimitStatus, setDailyLimitStatus] = useState<DailyEditLimitStatus | null>(null);
 
+  // Experimental Optional Google Authenticator 2FA Modal State
+  const [showTwoFactorModal, setShowTwoFactorModal] = useState(false);
+  const [twoFactorSetup, setTwoFactorSetup] = useState<TwoFactorEnrollmentSetup | null>(null);
+  const [twoFactorCodeInput, setTwoFactorCodeInput] = useState('');
+  const [twoFactorLoading, setTwoFactorLoading] = useState(false);
+  const [twoFactorError, setTwoFactorError] = useState<string | null>(null);
+  const [twoFactorFeedback, setTwoFactorFeedback] = useState<string | null>(null);
+  const [copiedTotpSecret, setCopiedTotpSecret] = useState(false);
+  const [totpRemainingSec, setTotpRemainingSec] = useState<number>(() => getRemainingSecondsInStep());
+  const [isTwoFactorEnrolled, setIsTwoFactorEnrolled] = useState(false);
+
   const isAdminOrMod =
     currentUser?.role === 'admin' ||
     currentUser?.role === 'moderador' ||
@@ -214,6 +239,136 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
     (currentUser.uid === userProfile.uid ||
       currentUser.email === userProfile.email ||
       currentUser.displayName === userProfile.displayName);
+
+  const isStrictUidOwner = Boolean(
+    currentUser && userProfile && currentUser.uid === userProfile.uid && !currentUser.isGuest
+  );
+
+  useEffect(() => {
+    if (!showTwoFactorModal || isTwoFactorEnrolled) return;
+    setTotpRemainingSec(getRemainingSecondsInStep());
+    const interval = setInterval(() => {
+      setTotpRemainingSec(getRemainingSecondsInStep());
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [showTwoFactorModal, isTwoFactorEnrolled]);
+
+  const handleOpenTwoFactorModal = async () => {
+    if (!userProfile || !isStrictUidOwner) return;
+    setShowTwoFactorModal(true);
+    setTwoFactorLoading(true);
+    setTwoFactorError(null);
+    setTwoFactorFeedback(null);
+    setTwoFactorCodeInput('');
+    setTwoFactorSetup(null);
+
+    try {
+      const status = await getTwoFactorStatus(userProfile.uid);
+      const enrolled = Boolean(status.enrolled || userProfile.twoFactorEnabled);
+      setIsTwoFactorEnrolled(enrolled);
+
+      if (!enrolled) {
+        const label = userProfile.email || userProfile.displayName || userProfile.username || userProfile.uid;
+        const setup = await prepareEnrollment(label);
+        setTwoFactorSetup(setup);
+      }
+    } catch (err: any) {
+      setTwoFactorError(err?.message || 'Não foi possível carregar as configurações do Google Autenticador.');
+    } finally {
+      setTwoFactorLoading(false);
+    }
+  };
+
+  const handleEnableOptionalTwoFactor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userProfile || !twoFactorSetup) return;
+    setTwoFactorLoading(true);
+    setTwoFactorError(null);
+
+    try {
+      const label = userProfile.email || userProfile.displayName || userProfile.username || userProfile.uid;
+      const res = await confirmEnrollmentAndEnable({
+        uid: userProfile.uid,
+        accountLabel: label,
+        secret: twoFactorSetup.secret,
+        code: twoFactorCodeInput,
+      });
+
+      if (!res.success) {
+        setTwoFactorError(res.error || 'Código inválido. Tente novamente.');
+        return;
+      }
+
+      const updatedProfile: UserProfile = {
+        ...userProfile,
+        twoFactorEnabled: true,
+        twoFactorEnrolledAt: res.record?.enrolledAt || new Date().toISOString(),
+      };
+      setUserProfile(updatedProfile);
+      StorageService.saveUser(updatedProfile);
+      onUserProfileUpdated?.(updatedProfile);
+      setIsTwoFactorEnrolled(true);
+      setTwoFactorSetup(null);
+      setTwoFactorCodeInput('');
+      setTwoFactorFeedback('Google Autenticador (experimental) ativado com sucesso para sua conta.');
+
+      StorageService.logUserAuditAction(
+        userProfile.uid,
+        userProfile.displayName || userProfile.username || userProfile.uid,
+        'totp_2fa_enrolled',
+        'Autenticação em 2 etapas via Google Autenticador ativada opcionalmente pelo titular no perfil.',
+        currentUser
+      );
+      setAuditLogs(StorageService.getUserAuditLogs(userProfile.uid));
+    } catch (err: any) {
+      setTwoFactorError(err?.message || 'Erro ao ativar o Google Autenticador.');
+    } finally {
+      setTwoFactorLoading(false);
+    }
+  };
+
+  const handleDisableOptionalTwoFactor = async () => {
+    if (!userProfile || !isStrictUidOwner) return;
+    setTwoFactorLoading(true);
+    setTwoFactorError(null);
+    setTwoFactorFeedback(null);
+
+    try {
+      const res = await disableTwoFactorAuth(userProfile.uid);
+      if (!res.success) {
+        setTwoFactorError(res.error || 'Não foi possível desativar o Google Autenticador.');
+        return;
+      }
+
+      const updatedProfile: UserProfile = {
+        ...userProfile,
+        twoFactorEnabled: false,
+        twoFactorEnrolledAt: undefined,
+      };
+      setUserProfile(updatedProfile);
+      StorageService.saveUser(updatedProfile);
+      onUserProfileUpdated?.(updatedProfile);
+      setIsTwoFactorEnrolled(false);
+
+      const label = userProfile.email || userProfile.displayName || userProfile.username || userProfile.uid;
+      const setup = await prepareEnrollment(label);
+      setTwoFactorSetup(setup);
+      setTwoFactorFeedback('Google Autenticador desativado. Você pode reativá-lo a qualquer momento enquanto estiver em fase experimental.');
+
+      StorageService.logUserAuditAction(
+        userProfile.uid,
+        userProfile.displayName || userProfile.username || userProfile.uid,
+        'totp_2fa_disabled',
+        'Autenticação em 2 etapas (fase experimental) desativada opcionalmente pelo titular.',
+        currentUser
+      );
+      setAuditLogs(StorageService.getUserAuditLogs(userProfile.uid));
+    } catch (err: any) {
+      setTwoFactorError(err?.message || 'Erro ao desativar o Google Autenticador.');
+    } finally {
+      setTwoFactorLoading(false);
+    }
+  };
 
   // Load User Data
   const loadUserData = async () => {
@@ -1002,6 +1157,14 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                     </span>
                   </>
                 )}
+                {userProfile.twoFactorEnabled && (
+                  <>
+                    <span>•</span>
+                    <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-semibold">
+                      <ShieldCheck size={12} /> Google Autenticador 2FA Ativo
+                    </span>
+                  </>
+                )}
               </div>
 
               {/* Status de Bloqueio (se houver) */}
@@ -1135,6 +1298,22 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                 <Shield size={13} className={activeTab === 'admin' ? 'text-white' : 'text-purple-600 dark:text-purple-400'} />
                 <span>Opções Administrativas</span>
               </button>
+
+              {isStrictUidOwner && (
+                <button
+                  type="button"
+                  onClick={handleOpenTwoFactorModal}
+                  className={`px-2.5 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 transition border ${
+                    userProfile.twoFactorEnabled
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  }`}
+                  title="Configurar Google Autenticador opcional (fase experimental)"
+                >
+                  <Smartphone size={13} className={userProfile.twoFactorEnabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-blue-600 dark:text-blue-400'} />
+                  <span>{userProfile.twoFactorEnabled ? '2FA Opcional Ativo' : 'Autenticador (Experimental)'}</span>
+                </button>
+              )}
 
               {(isOwner || isAdminOrMod) && (
                 <button
@@ -3246,6 +3425,191 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
             : undefined
         }
       />
+
+      {/* Modal Opcional de Google Autenticador (Fase Experimental) */}
+      {showTwoFactorModal && isStrictUidOwner && userProfile && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+          onClick={() => setShowTwoFactorModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900/90">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400">
+                  <Smartphone size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                    <span>Google Autenticador</span>
+                    <span className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                      Experimental • Opcional
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Você escolhe se deseja usar a verificação em 2 etapas no login
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTwoFactorModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                aria-label="Fechar modal de autenticador"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+              {twoFactorError && (
+                <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-lg text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                  <span>{twoFactorError}</span>
+                </div>
+              )}
+
+              {twoFactorFeedback && (
+                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
+                  <CheckCircle2 size={14} className="shrink-0 mt-0.5" />
+                  <span>{twoFactorFeedback}</span>
+                </div>
+              )}
+
+              {twoFactorLoading && !twoFactorSetup && !isTwoFactorEnrolled ? (
+                <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+                  <Loader2 size={24} className="animate-spin text-blue-600" />
+                  <span>Carregando status do Google Autenticador...</span>
+                </div>
+              ) : isTwoFactorEnrolled ? (
+                <div className="space-y-4">
+                  <div className="p-3.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-1.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                      <ShieldCheck size={16} />
+                      <span>Verificação em 2 etapas ativa na sua conta</span>
+                    </div>
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-300/90 leading-relaxed">
+                      Sempre que fizer login com o Google, será solicitado o código de 6 dígitos do aplicativo Google Autenticador.
+                    </p>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Como o autenticador está em fase experimental, você pode desativá-lo a qualquer momento e voltar a entrar apenas com sua conta Google.
+                  </p>
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setShowTwoFactorModal(false)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                    >
+                      Fechar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={twoFactorLoading}
+                      onClick={handleDisableOptionalTwoFactor}
+                      className="px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+                    >
+                      {twoFactorLoading ? <Loader2 size={13} className="animate-spin" /> : <Unlock size={13} />}
+                      <span>Desativar Google Autenticador</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleEnableOptionalTwoFactor} className="space-y-4">
+                  <div className="p-3 rounded-lg bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/70 text-[11px] text-blue-900 dark:text-blue-200 leading-relaxed flex items-start gap-2">
+                    <QrCode size={15} className="shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+                    <span>
+                      <strong>Recurso experimental opcional:</strong> escaneie o QR Code no aplicativo Google Autenticador e informe o código de 6 dígitos abaixo caso queira ativar esta camada extra.
+                    </span>
+                  </div>
+
+                  {twoFactorSetup && (
+                    <>
+                      <div className="flex flex-col items-center justify-center p-3 bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-xl">
+                        <div className="bg-white p-2.5 rounded-lg border border-slate-200 shadow-xs">
+                          <img
+                            src={twoFactorSetup.qrCodeDataUrl}
+                            alt="QR Code para Google Autenticador"
+                            className="w-40 h-40 object-contain"
+                          />
+                        </div>
+                        <div className="mt-2.5 w-full">
+                          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1 text-center">
+                            Ou insira a chave manual
+                          </div>
+                          <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5">
+                            <code className="flex-1 text-[11px] font-mono tabular-nums text-slate-800 dark:text-slate-200 select-all break-all">
+                              {twoFactorSetup.formattedSecret}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(twoFactorSetup.secret);
+                                setCopiedTotpSecret(true);
+                                setTimeout(() => setCopiedTotpSecret(false), 2000);
+                              }}
+                              className="p-1 text-slate-400 hover:text-blue-600 transition shrink-0"
+                              title="Copiar chave secreta"
+                            >
+                              {copiedTotpSecret ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                            <KeyRound size={13} className="text-blue-600 dark:text-blue-400" />
+                            <span>Código de 6 dígitos</span>
+                          </label>
+                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                            <Clock size={11} />
+                            <span>{totpRemainingSec}s</span>
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={6}
+                          value={twoFactorCodeInput}
+                          onChange={(e) => setTwoFactorCodeInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="000000"
+                          className="w-full px-3 py-2 text-center text-lg font-mono tabular-nums tracking-[0.4em] bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          required
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => setShowTwoFactorModal(false)}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+                    >
+                      Agora não
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={twoFactorLoading || twoFactorCodeInput.length !== 6 || !twoFactorSetup}
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+                    >
+                      {twoFactorLoading ? <Loader2 size={13} className="animate-spin" /> : <ShieldCheck size={13} />}
+                      <span>Ativar Google Autenticador</span>
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

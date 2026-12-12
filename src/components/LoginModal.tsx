@@ -18,9 +18,23 @@ import {
   Settings,
   Database,
   ExternalLink,
+  Smartphone,
+  QrCode,
+  KeyRound,
+  Copy,
+  Check,
+  LogOut,
+  Clock,
 } from 'lucide-react';
 import { UserProfile } from '../types';
 import { StorageService } from '../services/storageService';
+import {
+  confirmEnrollmentAndEnable,
+  getRemainingSecondsInStep,
+  prepareEnrollment,
+  TwoFactorEnrollmentSetup,
+  verifyExistingUserCode,
+} from '../services/totpAuthService';
 import { ExtensionManager } from '../core/ExtensionManager';
 import { MazeRecaptcha } from './MazeRecaptcha';
 import {
@@ -47,11 +61,20 @@ import {
   isUsingCustomStoredConfig,
 } from '../config/firebaseCustomConfig';
 
+export interface PendingTwoFactorState {
+  user: UserProfile;
+  mode: 'enroll' | 'verify';
+  isNewAccount: boolean;
+  isLegacyAccount: boolean;
+}
+
 interface LoginModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLoginSuccess: (user: UserProfile) => void;
   onOpenVpnChecker?: () => void;
+  initialPendingTwoFactor?: PendingTwoFactorState | null;
+  onCancelTwoFactor?: () => Promise<void> | void;
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({
@@ -59,12 +82,28 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   onClose,
   onLoginSuccess,
   onOpenVpnChecker,
+  initialPendingTwoFactor = null,
+  onCancelTwoFactor,
 }) => {
   const [isRecaptchaVerified, setIsRecaptchaVerified] = useState(false);
   const [recaptchaToken, setRecaptchaToken] = useState<string | null>(null);
   const [recaptchaError, setRecaptchaError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+
+  // Estados da Etapa 2: Google Autenticador (TOTP 2FA obrigatório)
+  const [pendingTwoFactor, setPendingTwoFactor] = useState<PendingTwoFactorState | null>(
+    initialPendingTwoFactor
+  );
+  const [enrollmentSetup, setEnrollmentSetup] = useState<TwoFactorEnrollmentSetup | null>(null);
+  const [isGeneratingEnrollment, setIsGeneratingEnrollment] = useState(false);
+  const [totpCodeInput, setTotpCodeInput] = useState('');
+  const [totpError, setTotpError] = useState<string | null>(null);
+  const [isVerifyingTotp, setIsVerifyingTotp] = useState(false);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [totpSecondsRemaining, setTotpSecondsRemaining] = useState<number>(() =>
+    getRemainingSecondsInStep()
+  );
 
   // Estados da Verificação de IP Wikimedia Foundation
   const [isCheckingIp, setIsCheckingIp] = useState(true);
@@ -201,12 +240,44 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   };
 
-  useEffect(() => {
-    if (isOpen) {
-      runIpVerification();
-      runVpnVerification();
+  const initEnrollmentSecret = async (targetUser: UserProfile) => {
+    setIsGeneratingEnrollment(true);
+    setTotpError(null);
+    try {
+      const label = targetUser.email || targetUser.username || targetUser.displayName || targetUser.uid;
+      const setup = await prepareEnrollment(label);
+      setEnrollmentSetup(setup);
+    } catch (err: any) {
+      setTotpError(err?.message || 'Não foi possível gerar o QR Code do Google Autenticador.');
+    } finally {
+      setIsGeneratingEnrollment(false);
     }
-  }, [isOpen]);
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    runIpVerification();
+    runVpnVerification();
+    if (initialPendingTwoFactor) {
+      setPendingTwoFactor(initialPendingTwoFactor);
+      setTotpCodeInput('');
+      setTotpError(null);
+      if (initialPendingTwoFactor.mode === 'enroll') {
+        initEnrollmentSecret(initialPendingTwoFactor.user);
+      } else {
+        setEnrollmentSetup(null);
+      }
+    }
+  }, [isOpen, initialPendingTwoFactor]);
+
+  useEffect(() => {
+    if (!isOpen || !pendingTwoFactor) return;
+    setTotpSecondsRemaining(getRemainingSecondsInStep());
+    const timer = window.setInterval(() => {
+      setTotpSecondsRemaining(getRemainingSecondsInStep());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isOpen, pendingTwoFactor]);
 
   const toggleSimulation = () => {
     const nextState = !isSimulatingWikimedia;
@@ -243,7 +314,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     return true;
   };
 
-  // Google OAuth Login
+  // Google OAuth Login (Etapa 1 -> Etapa 2 Google Autenticador Obrigatório)
   const handleGoogleLogin = async () => {
     // 1. Verificação prévia de IP Wikimedia Foundation
     if (ipCheckResult?.isWikimedia) {
@@ -267,9 +338,21 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     setLoginError(null);
     setUnauthorizedDomain(null);
     try {
-      const user = await StorageService.loginWithGoogle();
-      onLoginSuccess(user);
-      onClose();
+      const authOutcome = await StorageService.loginWithGoogleForTwoFactor();
+      const nextPending: PendingTwoFactorState = {
+        user: authOutcome.user,
+        mode: authOutcome.needsTwoFactorEnrollment ? 'enroll' : 'verify',
+        isNewAccount: authOutcome.isNewAccount,
+        isLegacyAccount: authOutcome.isLegacyWithoutTwoFactor,
+      };
+      setPendingTwoFactor(nextPending);
+      setTotpCodeInput('');
+      setTotpError(null);
+      if (nextPending.mode === 'enroll') {
+        await initEnrollmentSecret(authOutcome.user);
+      } else {
+        setEnrollmentSetup(null);
+      }
     } catch (err: any) {
       const msg = err?.message || '';
       console.error('Falha no login Google:', err);
@@ -295,6 +378,129 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     }
   };
 
+  const handleConfirmTwoFactor = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!pendingTwoFactor) return;
+
+    const cleanCode = totpCodeInput.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setTotpError('Digite os 6 dígitos numéricos exibidos no aplicativo Google Autenticador.');
+      return;
+    }
+
+    setIsVerifyingTotp(true);
+    setTotpError(null);
+
+    try {
+      const accountLabel =
+        pendingTwoFactor.user.email ||
+        pendingTwoFactor.user.username ||
+        pendingTwoFactor.user.displayName ||
+        pendingTwoFactor.user.uid;
+
+      if (pendingTwoFactor.mode === 'enroll') {
+        if (!enrollmentSetup?.secret) {
+          setTotpError('Chave do Google Autenticador não inicializada. Gere um novo QR Code.');
+          return;
+        }
+        const enrollRes = await confirmEnrollmentAndEnable({
+          uid: pendingTwoFactor.user.uid,
+          accountLabel,
+          secret: enrollmentSetup.secret,
+          code: cleanCode,
+        });
+        if (!enrollRes.success || !enrollRes.record) {
+          setTotpError(enrollRes.error || 'Falha ao validar código de ativação.');
+          return;
+        }
+        const finalizedUser = await StorageService.finalizeGoogleLoginSession(
+          pendingTwoFactor.user,
+          enrollRes.record.enrolledAt
+        );
+        StorageService.logUserAuditAction(
+          finalizedUser.uid,
+          finalizedUser.displayName,
+          'totp_2fa_enrolled',
+          pendingTwoFactor.isLegacyAccount
+            ? `Conta antiga ativou o Google Autenticador obrigatório no login (${finalizedUser.email || finalizedUser.uid}).`
+            : `Novo usuário ativou o Google Autenticador obrigatório no primeiro login (${finalizedUser.email || finalizedUser.uid}).`,
+          null
+        );
+        setPendingTwoFactor(null);
+        setEnrollmentSetup(null);
+        setTotpCodeInput('');
+        onLoginSuccess(finalizedUser);
+        onClose();
+      } else {
+        const verifyRes = await verifyExistingUserCode({
+          uid: pendingTwoFactor.user.uid,
+          code: cleanCode,
+        });
+        if (!verifyRes.success || !verifyRes.record) {
+          setTotpError(verifyRes.error || 'Código do Google Autenticador inválido.');
+          return;
+        }
+        const finalizedUser = await StorageService.finalizeGoogleLoginSession(
+          pendingTwoFactor.user,
+          verifyRes.record.enrolledAt
+        );
+        setPendingTwoFactor(null);
+        setTotpCodeInput('');
+        onLoginSuccess(finalizedUser);
+        onClose();
+      }
+    } catch (err: any) {
+      setTotpError(err?.message || 'Erro ao validar o código do Google Autenticador.');
+    } finally {
+      setIsVerifyingTotp(false);
+    }
+  };
+
+  const handleCancelTwoFactor = async () => {
+    setPendingTwoFactor(null);
+    setEnrollmentSetup(null);
+    setTotpCodeInput('');
+    setTotpError(null);
+    try {
+      await StorageService.logout();
+      await onCancelTwoFactor?.();
+    } catch {
+      // ignora erro ao cancelar
+    }
+    onClose();
+  };
+
+  const handleSkipOptionalTwoFactor = async () => {
+    if (!pendingTwoFactor || pendingTwoFactor.mode !== 'enroll') return;
+    setIsVerifyingTotp(true);
+    setTotpError(null);
+    try {
+      const finalizedUser = await StorageService.finalizeGoogleLoginWithoutTwoFactor(
+        pendingTwoFactor.user
+      );
+      setPendingTwoFactor(null);
+      setEnrollmentSetup(null);
+      setTotpCodeInput('');
+      onLoginSuccess(finalizedUser);
+      onClose();
+    } catch (err: any) {
+      setTotpError(err?.message || 'Não foi possível concluir o login sem autenticador.');
+    } finally {
+      setIsVerifyingTotp(false);
+    }
+  };
+
+  const handleCopySecretKey = async () => {
+    if (!enrollmentSetup?.formattedSecret) return;
+    try {
+      await navigator.clipboard.writeText(enrollmentSetup.formattedSecret.replace(/\s+/g, ''));
+      setCopiedSecret(true);
+      window.setTimeout(() => setCopiedSecret(false), 2000);
+    } catch {
+      // ignora falha de clipboard
+    }
+  };
+
   const isBlockedByWikimedia = !!ipCheckResult?.isWikimedia;
   const isBlockedByVpn = !!vpnCheckResult?.blocked;
   const isAnyIpBlocked = isBlockedByWikimedia || isBlockedByVpn;
@@ -305,7 +511,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         {/* Close Button */}
         <button
           type="button"
-          onClick={onClose}
+          onClick={pendingTwoFactor ? handleCancelTwoFactor : onClose}
           className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer z-10"
           aria-label="Fechar modal de login"
         >
@@ -322,9 +528,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-base font-serif-heading font-bold text-slate-900 dark:text-white leading-tight">
-                Login • WikiWorldWeb
+                {pendingTwoFactor
+                  ? pendingTwoFactor.mode === 'enroll'
+                    ? 'Google Autenticador (Opcional)'
+                    : 'Verificação Google Autenticador'
+                  : 'Login • WikiWorldWeb'}
               </h3>
-              {isBlockedByWikimedia ? (
+              {pendingTwoFactor ? (
+                <span className="bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-blue-300 dark:border-blue-800 flex items-center gap-1">
+                  <Smartphone size={11} />
+                  {pendingTwoFactor.mode === 'enroll'
+                    ? 'Experimental • Opcional'
+                    : '2FA Ativo (Código)'}
+                </span>
+              ) : isBlockedByWikimedia ? (
                 <span className="bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[10px] font-bold px-2 py-0.5 rounded-full border border-rose-300 dark:border-rose-800 flex items-center gap-1">
                   <Ban size={11} />
                   IP Wikimedia Bloqueado
@@ -347,7 +564,11 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               )}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              {isBlockedByWikimedia
+              {pendingTwoFactor
+                ? pendingTwoFactor.mode === 'enroll'
+                  ? 'Recurso em fase experimental: ative opcionalmente ou pule para entrar agora.'
+                  : 'Insira o código de 6 dígitos do aplicativo Google Autenticador para entrar.'
+                : isBlockedByWikimedia
                 ? 'Tentativas de login originadas da Wikimedia Foundation são bloqueadas por segurança.'
                 : isBlockedByVpn
                 ? 'Tentativas de login originadas de conexões VPN ou Proxy anônimo estão bloqueadas.'
@@ -559,97 +780,318 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
         {/* Content Area with scroll if needed */}
         <div className="flex-1 overflow-y-auto pr-1 space-y-3">
-          {/* Open Google Login Card */}
-          <div className="bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800/70 rounded-xl p-3 text-xs space-y-1">
-            <div className="flex items-center gap-1.5 text-emerald-900 dark:text-emerald-200 font-bold text-[11px]">
-              <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span>Login Aberto via Conta Google</span>
-            </div>
-            <p className="text-[11px] text-emerald-800/90 dark:text-emerald-300/90 leading-relaxed">
-              Usuários não cadastrados previamente podem entrar diretamente com sua <strong>Conta Google</strong>. Seu perfil de editor e página de usuário pública são provisionados automaticamente com segurança e transparência.
-            </p>
-          </div>
+          {pendingTwoFactor ? (
+            <form onSubmit={handleConfirmTwoFactor} className="space-y-3.5 animate-in fade-in">
+              {/* Conta Google autenticada */}
+              <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {pendingTwoFactor.user.photoURL ? (
+                    <img
+                      src={pendingTwoFactor.user.photoURL}
+                      alt={pendingTwoFactor.user.displayName}
+                      className="w-9 h-9 rounded-full object-cover border border-slate-300 dark:border-slate-600 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-full bg-blue-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                      {(pendingTwoFactor.user.displayName || 'U').charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                      {pendingTwoFactor.user.displayName}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {pendingTwoFactor.user.email || pendingTwoFactor.user.uid}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 shrink-0">
+                  Google OK
+                </span>
+              </div>
 
-          {/* OIDC Information Badge */}
-          <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs space-y-1.5">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 font-mono text-[11px]">
-                <ShieldCheck size={14} className="text-blue-500" />
-                Google Identity Services (OIDC)
-              </span>
-              <div className="flex items-center gap-1">
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-semibold border border-blue-200 dark:border-blue-800">
-                  OAuth 2.0
-                </span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200 dark:border-emerald-800">
-                  OpenID Connect
-                </span>
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-              Autenticação federada com suporte nativo aos escopos <code>openid</code>, <code>profile</code> e <code>email</code>. Suas permissões e histórico de edições são vinculados com total segurança.
-            </p>
-          </div>
+              {/* Aviso contextual experimental/opcional vs conta com 2FA ativo */}
+              {pendingTwoFactor.mode === 'enroll' ? (
+                <div className="rounded-xl p-3 border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-xs text-blue-900 dark:text-blue-100 space-y-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="font-bold flex items-center gap-1.5">
+                      <Sparkles size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>Google Autenticador Opcional (Fase Experimental)</span>
+                    </div>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-200/70 dark:bg-blue-900/70 text-blue-900 dark:text-blue-200 font-semibold">
+                      Opcional
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed opacity-90">
+                    Este recurso ainda está em <strong>fase de experimento</strong>. Você pode ativar o Google Autenticador abaixo ou pular esta etapa e entrar diretamente com sua Conta Google.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleSkipOptionalTwoFactor}
+                    disabled={isVerifyingTotp}
+                    className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50 shadow-xs"
+                  >
+                    <Unlock size={14} />
+                    <span>Pular por enquanto e Entrar sem Autenticador</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-xl p-3 border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 text-xs text-blue-900 dark:text-blue-100 space-y-1">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <ShieldCheck size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>Verificação em Duas Etapas Ativa</span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed opacity-90">
+                    Você ativou o <strong>Google Autenticador</strong> opcional em sua conta. Digite o código atual de 6 dígitos exibido no app para liberar sua sessão.
+                  </p>
+                </div>
+              )}
 
-          {/* Primary Google Login Button */}
-          <div className="space-y-2">
-            {isBlockedByWikimedia ? (
-              <div className="w-full py-3.5 px-4 rounded-xl font-medium text-xs flex items-center justify-center gap-3 shadow-xs bg-rose-100/80 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-2 border-dashed border-rose-400 dark:border-rose-700 cursor-not-allowed select-none">
-                <Ban size={18} className="text-rose-600 dark:text-rose-400 flex-shrink-0" />
-                <span className="font-bold text-sm">
-                  Login Desabilitado para IPs da Wikimedia Foundation
-                </span>
-              </div>
-            ) : isBlockedByVpn ? (
-              <div className="w-full py-3.5 px-4 rounded-xl font-medium text-xs flex items-center justify-center gap-3 shadow-xs bg-rose-100/80 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-2 border-dashed border-rose-400 dark:border-rose-700 cursor-not-allowed select-none">
-                <Ban size={18} className="text-rose-600 dark:text-rose-400 flex-shrink-0" />
-                <span className="font-bold text-sm">
-                  Login Desabilitado para Conexões com VPN / Proxy
-                </span>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={handleGoogleLogin}
-                disabled={isLoading}
-                className="w-full py-3 px-4 rounded-xl font-medium text-xs flex items-center justify-center gap-3 transition shadow-sm bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border-2 border-blue-500 hover:border-blue-600 ring-2 ring-blue-500/20 cursor-pointer active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isLoading ? (
-                  <Loader2 size={16} className="animate-spin text-blue-600" />
-                ) : (
-                  <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24">
-                    <path
-                      fill="#4285F4"
-                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
-                    />
-                    <path
-                      fill="#34A853"
-                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z"
-                    />
-                    <path
-                      fill="#FBBC05"
-                      d="M5.28 14.27A7.19 7.19 0 0 1 4.9 12c0-.79.14-1.57.38-2.27V6.58H1.25A11.96 11.96 0 0 0 0 12c0 1.92.45 3.74 1.25 5.42l4.03-3.15z"
-                    />
-                    <path
-                      fill="#EA4335"
-                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"
-                    />
-                  </svg>
+              {/* Área de QR Code e Chave Secreta no modo de ativação */}
+              {pendingTwoFactor.mode === 'enroll' && (
+                <div className="bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                      <QrCode size={15} className="text-blue-600 dark:text-blue-400" />
+                      1. Escaneie no Google Autenticador
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => initEnrollmentSecret(pendingTwoFactor.user)}
+                      disabled={isGeneratingEnrollment || isVerifyingTotp}
+                      className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw size={11} className={isGeneratingEnrollment ? 'animate-spin' : ''} />
+                      <span>Gerar Nova Chave</span>
+                    </button>
+                  </div>
+
+                  {isGeneratingEnrollment || !enrollmentSetup ? (
+                    <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs text-slate-500">
+                      <Loader2 size={22} className="animate-spin text-blue-600" />
+                      <span>Gerando chave TOTP segura e QR Code...</span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row items-center gap-4">
+                      <div className="bg-white p-2 rounded-xl border border-slate-300 shadow-xs shrink-0">
+                        <img
+                          src={enrollmentSetup.qrCodeDataUrl}
+                          alt="QR Code Google Autenticador"
+                          className="w-36 h-36 sm:w-40 sm:h-40 block"
+                        />
+                      </div>
+
+                      <div className="flex-1 w-full space-y-2 text-[11px]">
+                        <ol className="list-decimal list-inside space-y-1 text-slate-700 dark:text-slate-300 leading-relaxed">
+                          <li>Abra o app <strong>Google Autenticador</strong>.</li>
+                          <li>Toque em <strong>+</strong> e escolha <strong>Ler código QR</strong> (ou inserir chave).</li>
+                          <li>Digite abaixo o código de <strong>6 dígitos</strong> exibido no app.</li>
+                        </ol>
+
+                        <div className="pt-1 space-y-1">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                            <KeyRound size={11} /> Chave de Configuração Manual:
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <code className="flex-1 text-[11px] font-mono tabular-nums font-bold px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 break-all select-all">
+                              {enrollmentSetup.formattedSecret}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={handleCopySecretKey}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer shrink-0"
+                              title="Copiar chave secreta"
+                            >
+                              {copiedSecret ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
+                              <span>{copiedSecret ? 'Copiado' : 'Copiar'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Campo para inserção do código de 6 dígitos */}
+              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="google-authenticator-code-input"
+                    className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5"
+                  >
+                    <Smartphone size={14} className="text-blue-600 dark:text-blue-400" />
+                    <span>
+                      {pendingTwoFactor.mode === 'enroll'
+                        ? '2. Confirme o Código de 6 Dígitos'
+                        : 'Código do Google Autenticador (6 dígitos)'}
+                    </span>
+                  </label>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <Clock size={12} />
+                    <span>{totpSecondsRemaining}s</span>
+                  </span>
+                </div>
+
+                {/* Barra de progresso do ciclo TOTP de 30s */}
+                <div className="w-full h-1 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-500 ${
+                      totpSecondsRemaining <= 5 ? 'bg-amber-500' : 'bg-blue-600'
+                    }`}
+                    style={{ width: `${Math.round((totpSecondsRemaining / 30) * 100)}%` }}
+                  />
+                </div>
+
+                <input
+                  id="google-authenticator-code-input"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  autoFocus
+                  value={totpCodeInput}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '').slice(0, 6);
+                    setTotpCodeInput(digits);
+                    if (totpError) setTotpError(null);
+                  }}
+                  placeholder="000000"
+                  className="w-full py-3 px-4 rounded-xl border-2 border-slate-300 dark:border-slate-600 focus:border-blue-500 dark:focus:border-blue-400 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-mono tabular-nums text-2xl font-bold tracking-[0.45em] text-center focus:outline-none"
+                />
+
+                {totpError && (
+                  <div className="p-2.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+                    <AlertTriangle size={14} className="shrink-0 text-red-500" />
+                    <span>{totpError}</span>
+                  </div>
                 )}
-                <span className="font-bold text-sm">
-                  {isLoading ? 'Conectando via Google OIDC...' : 'Entrar com Google (OAuth 2.0 / OpenID Connect)'}
-                </span>
-              </button>
-            )}
 
-            <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
-              <ShieldCheck size={13} className="text-emerald-500 flex-shrink-0" />
-              <span>Conexão protegida com Google OAuth 2.0 e OpenID Connect 1.0</span>
-            </div>
-          </div>
+                <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={isVerifyingTotp || totpCodeInput.length !== 6 || (pendingTwoFactor.mode === 'enroll' && !enrollmentSetup)}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                  >
+                    {isVerifyingTotp ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : (
+                      <ShieldCheck size={16} />
+                    )}
+                    <span>
+                      {isVerifyingTotp
+                        ? 'Validando...'
+                        : pendingTwoFactor.mode === 'enroll'
+                        ? 'Ativar Google Autenticador e Entrar'
+                        : 'Verificar Código e Entrar'}
+                    </span>
+                  </button>
 
-          {/* Bot Challenge (apenas se reCAPTCHA estiver habilitado e não bloqueado por IP/VPN) */}
-          {isRecaptchaEnabled && !isBlockedByWikimedia && !isBlockedByVpn && (
+                  <button
+                    type="button"
+                    onClick={handleCancelTwoFactor}
+                    disabled={isVerifyingTotp}
+                    className="py-2.5 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  >
+                    <LogOut size={14} />
+                    <span>Sair / Trocar Conta</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : (
+            <>
+              {/* Open Google Login Card */}
+              <div className="bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800/70 rounded-xl p-3 text-xs space-y-1">
+                <div className="flex items-center gap-1.5 text-emerald-900 dark:text-emerald-200 font-bold text-[11px]">
+                  <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>Login Aberto via Conta Google (2FA Opcional)</span>
+                </div>
+                <p className="text-[11px] text-emerald-800/90 dark:text-emerald-300/90 leading-relaxed">
+                  Entre diretamente com sua <strong>Conta Google</strong>. O <strong>Google Autenticador</strong> está em fase experimental e pode ser ativado ou pulado opcionalmente após o login.
+                </p>
+              </div>
+
+              {/* OIDC Information Badge */}
+              <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl p-3 text-xs space-y-1.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 font-mono text-[11px]">
+                    <ShieldCheck size={14} className="text-blue-500" />
+                    Google Identity Services (OIDC)
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/60 text-blue-700 dark:text-blue-300 font-semibold border border-blue-200 dark:border-blue-800">
+                      OAuth 2.0
+                    </span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200 dark:border-emerald-800">
+                      2FA Opcional
+                    </span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Autenticação federada com opção experimental de segundo fator TOTP via Google Autenticador.
+                </p>
+              </div>
+
+              {/* Primary Google Login Button */}
+              <div className="space-y-2">
+                {isBlockedByWikimedia ? (
+                  <div className="w-full py-3.5 px-4 rounded-xl font-medium text-xs flex items-center justify-center gap-3 shadow-xs bg-rose-100/80 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-2 border-dashed border-rose-400 dark:border-rose-700 cursor-not-allowed select-none">
+                    <Ban size={18} className="text-rose-600 dark:text-rose-400 flex-shrink-0" />
+                    <span className="font-bold text-sm">
+                      Login Desabilitado para IPs da Wikimedia Foundation
+                    </span>
+                  </div>
+                ) : isBlockedByVpn ? (
+                  <div className="w-full py-3.5 px-4 rounded-xl font-medium text-xs flex items-center justify-center gap-3 shadow-xs bg-rose-100/80 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border-2 border-dashed border-rose-400 dark:border-rose-700 cursor-not-allowed select-none">
+                    <Ban size={18} className="text-rose-600 dark:text-rose-400 flex-shrink-0" />
+                    <span className="font-bold text-sm">
+                      Login Desabilitado para Conexões com VPN / Proxy
+                    </span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleGoogleLogin}
+                    disabled={isLoading}
+                    className="w-full py-3 px-4 rounded-xl font-medium text-xs flex items-center justify-center gap-3 transition shadow-sm bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border-2 border-blue-500 hover:border-blue-600 ring-2 ring-blue-500/20 cursor-pointer active:scale-98 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isLoading ? (
+                      <Loader2 size={16} className="animate-spin text-blue-600" />
+                    ) : (
+                      <svg className="w-5 h-5 flex-shrink-0" viewBox="0 0 24 24">
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.1-6.72-4.93H1.25v3.15C3.26 21.36 7.33 24 12 24z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.28 14.27A7.19 7.19 0 0 1 4.9 12c0-.79.14-1.57.38-2.27V6.58H1.25A11.96 11.96 0 0 0 0 12c0 1.92.45 3.74 1.25 5.42l4.03-3.15z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.33 0 3.26 2.64 1.25 6.58l4.03 3.15c.95-2.83 3.6-4.98 6.72-4.98z"
+                        />
+                      </svg>
+                    )}
+                    <span className="font-bold text-sm">
+                      {isLoading ? 'Conectando via Google OIDC...' : 'Entrar com Google (OAuth 2.0 / OpenID Connect)'}
+                    </span>
+                  </button>
+                )}
+
+                <div className="flex items-center justify-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                  <ShieldCheck size={13} className="text-emerald-500 flex-shrink-0" />
+                  <span>Conexão protegida com Google OAuth 2.0, OIDC e Google Autenticador (opcional)</span>
+                </div>
+              </div>
+
+              {/* Bot Challenge (apenas se reCAPTCHA estiver habilitado e não bloqueado por IP/VPN) */}
+              {isRecaptchaEnabled && !isBlockedByWikimedia && !isBlockedByVpn && (
             <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1">
@@ -898,6 +1340,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
               </button>
             </div>
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>

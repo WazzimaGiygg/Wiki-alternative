@@ -1,6 +1,11 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getDb, getAuthSafe, handleFirestoreError, OperationType } from './firebase';
 import {
+  clearSessionTwoFactorVerification,
+  getTwoFactorStatus,
+  markSessionTwoFactorVerified,
+} from './totpAuthService';
+import {
   getFirestore,
   collection,
   doc,
@@ -1645,7 +1650,8 @@ export const StorageService = {
     );
   },
 
-  async loginWithGoogle(): Promise<UserProfile> {
+  async loginWithGoogle(options?: { deferSessionSave?: boolean }): Promise<UserProfile> {
+    const deferSessionSave = Boolean(options?.deferSessionSave);
     // 1. Verificação de segurança: Bloqueio estrito para IPs de origem da Wikimedia Foundation (AS14907)
     const ipCheck = await verifyClientIpForLogin();
     if (ipCheck.isWikimedia) {
@@ -1811,7 +1817,9 @@ export const StorageService = {
           createdAt: new Date().toISOString(),
         };
         const publicProfile = await this.ensureUserPage(adminProfile);
-        this.saveUser(publicProfile);
+        if (!deferSessionSave) {
+          this.saveUser(publicProfile);
+        }
         this.logUserAuditAction(
           u.uid,
           adminProfile.displayName,
@@ -1854,13 +1862,15 @@ export const StorageService = {
       };
 
       const publicProfile = await this.ensureUserPage(newProfile);
-      this.saveUser(publicProfile);
+      if (!deferSessionSave) {
+        this.saveUser(publicProfile);
+      }
 
       this.logUserAuditAction(
         u.uid,
         newProfile.displayName,
         'google_user_registered',
-        `Novo usuário registrado e conectado via Google OAuth 2.0 / OpenID Connect (${u.email || u.uid}). Perfil criado e liberado com sucesso.`,
+        `Novo usuário registrado e conectado via Google OAuth 2.0 / OpenID Connect (${u.email || u.uid}). Perfil criado e aguardando verificação 2FA.`,
         null
       );
 
@@ -1927,7 +1937,9 @@ export const StorageService = {
       };
 
       const publicProfile = await this.ensureUserPage(freshProfile);
-      this.saveUser(publicProfile);
+      if (!deferSessionSave) {
+        this.saveUser(publicProfile);
+      }
 
       this.sendLgpdNotification(
         'Identificação de Conta (LGPD Art. 18)',
@@ -1977,8 +1989,75 @@ export const StorageService = {
 
     // Atualizar e disponibilizar publicamente a página de usuário
     const publicProfile = await this.ensureUserPage(userProfile);
-    this.saveUser(publicProfile);
+    if (!deferSessionSave) {
+      this.saveUser(publicProfile);
+    }
     return publicProfile;
+  },
+
+  async loginWithGoogleForTwoFactor(): Promise<{
+    user: UserProfile;
+    isNewAccount: boolean;
+    needsTwoFactorEnrollment: boolean;
+    isLegacyWithoutTwoFactor: boolean;
+  }> {
+    const preAuthUser = await this.loginWithGoogle({ deferSessionSave: true });
+    const status = await getTwoFactorStatus(preAuthUser.uid);
+    const createdMs = preAuthUser.createdAt ? new Date(preAuthUser.createdAt).getTime() : 0;
+    const isNewAccount = Boolean(createdMs && Date.now() - createdMs < 120_000);
+    const needsTwoFactorEnrollment = !status.enrolled;
+    const isLegacyWithoutTwoFactor = !isNewAccount && !status.enrolled;
+
+    const hydratedUser: UserProfile = {
+      ...preAuthUser,
+      twoFactorEnabled: status.enrolled,
+      twoFactorEnrolledAt: status.record?.enrolledAt || preAuthUser.twoFactorEnrolledAt,
+    };
+
+    return {
+      user: hydratedUser,
+      isNewAccount,
+      needsTwoFactorEnrollment,
+      isLegacyWithoutTwoFactor,
+    };
+  },
+
+  async finalizeGoogleLoginSession(user: UserProfile, enrolledAt?: string): Promise<UserProfile> {
+    const effectiveEnrolledAt = enrolledAt || user.twoFactorEnrolledAt || new Date().toISOString();
+    const updatedUser: UserProfile = {
+      ...user,
+      twoFactorEnabled: true,
+      twoFactorEnrolledAt: effectiveEnrolledAt,
+      lastActive: new Date().toISOString(),
+      isOnline: true,
+    };
+    markSessionTwoFactorVerified(updatedUser.uid, effectiveEnrolledAt);
+    const synced = await this.ensureUserPage(updatedUser);
+    const finalProfile: UserProfile = {
+      ...synced,
+      twoFactorEnabled: true,
+      twoFactorEnrolledAt: effectiveEnrolledAt,
+    };
+    this.saveUser(finalProfile);
+    return finalProfile;
+  },
+
+  async finalizeGoogleLoginWithoutTwoFactor(user: UserProfile): Promise<UserProfile> {
+    const updatedUser: UserProfile = {
+      ...user,
+      twoFactorEnabled: false,
+      lastActive: new Date().toISOString(),
+      isOnline: true,
+    };
+    delete updatedUser.twoFactorEnrolledAt;
+    const synced = await this.ensureUserPage(updatedUser);
+    const finalProfile: UserProfile = {
+      ...synced,
+      twoFactorEnabled: false,
+    };
+    delete finalProfile.twoFactorEnrolledAt;
+    this.saveUser(finalProfile);
+    return finalProfile;
   },
 
   async loginAsCommunityUser(uid: string): Promise<UserProfile> {
@@ -2092,6 +2171,7 @@ export const StorageService = {
   },
 
   async logout(): Promise<void> {
+    clearSessionTwoFactorVerification();
     if (auth) {
       try {
         await signOut(auth);

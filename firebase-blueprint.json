@@ -19,6 +19,8 @@
         "avatarRemovedBy": { "type": "string" },
         "isGeminiPremium": { "type": "boolean" },
         "geminiPlan": { "type": "string" },
+        "twoFactorEnabled": { "type": "boolean" },
+        "twoFactorEnrolledAt": { "type": "string" },
         "createdAt": { "type": "string" }
       },
       "required": ["uid", "email", "role"]
@@ -454,6 +456,26 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["chunkIndex", "userUid", "paragraphs"]
+    },
+    "UserTwoFactorAuth": {
+      "title": "UserTwoFactorAuth",
+      "description": "Configuração privada TOTP (Google Authenticator RFC 6238) isolada por proprietário para autenticação em duas etapas obrigatória",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "secret": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[A-Z2-7]+=*$" },
+        "enabled": { "type": "boolean" },
+        "algorithm": { "type": "string", "enum": ["SHA1", "SHA256", "SHA512"] },
+        "digits": { "type": "number" },
+        "period": { "type": "number" },
+        "issuer": { "type": "string", "maxLength": 64 },
+        "accountLabel": { "type": "string", "maxLength": 128 },
+        "lastVerifiedStep": { "type": "number" },
+        "lastVerifiedAt": { "type": "string", "maxLength": 64 },
+        "enrolledAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "secret", "enabled", "algorithm", "digits", "period", "enrolledAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -572,6 +594,10 @@
     "/user_checklist_points/{entryId}": {
       "schema": "object",
       "description": "Pontuação mensal e registro do checklist diário de contribuições dos usuários"
+    },
+    "/user_2fa/{userId}": {
+      "schema": "UserTwoFactorAuth",
+      "description": "Segredo TOTP do Google Autenticador estritamente isolado por proprietário (sem leitura pública ou listagem)"
     }
   }
 }

@@ -840,6 +840,66 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidChecklistId(entryId);
     }
 
+    // ✅ Google Autenticador (TOTP 2FA obrigatório) - segredo estritamente privado por proprietário
+    match /user_2fa/{userId} {
+      function isValidTwoFactorDocId(id) {
+        return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+      }
+
+      function isValidUserTwoFactor(data) {
+        return data.keys().hasAll(['uid', 'secret', 'enabled', 'algorithm', 'digits', 'period', 'enrolledAt', 'updatedAt']) &&
+          data.keys().hasOnly(['uid', 'secret', 'enabled', 'algorithm', 'digits', 'period', 'issuer', 'accountLabel', 'lastVerifiedStep', 'lastVerifiedAt', 'enrolledAt', 'updatedAt']) &&
+          data.uid is string &&
+          data.uid == request.auth.uid &&
+          data.uid.size() > 0 &&
+          data.uid.size() <= 128 &&
+          data.secret is string &&
+          data.secret.size() >= 16 &&
+          data.secret.size() <= 128 &&
+          data.secret.matches('^[A-Z2-7]+=*$') &&
+          data.enabled is bool &&
+          data.enabled == true &&
+          data.algorithm is string &&
+          data.algorithm in ['SHA1', 'SHA256', 'SHA512'] &&
+          data.digits is int &&
+          data.digits == 6 &&
+          data.period is int &&
+          data.period == 30 &&
+          (!('issuer' in data) || (data.issuer is string && data.issuer.size() <= 64)) &&
+          (!('accountLabel' in data) || (data.accountLabel is string && data.accountLabel.size() <= 128)) &&
+          (!('lastVerifiedStep' in data) || (data.lastVerifiedStep is int && data.lastVerifiedStep >= 0)) &&
+          (!('lastVerifiedAt' in data) || (data.lastVerifiedAt is string && data.lastVerifiedAt.size() <= 64)) &&
+          data.enrolledAt is string &&
+          data.enrolledAt.size() > 0 &&
+          data.enrolledAt.size() <= 64 &&
+          data.updatedAt is string &&
+          data.updatedAt.size() > 0 &&
+          data.updatedAt.size() <= 64;
+      }
+
+      allow get: if isValidTwoFactorDocId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidTwoFactorDocId(userId) &&
+        isOwner(userId) &&
+        isNotBanned() &&
+        isValidUserTwoFactor(request.resource.data) &&
+        request.resource.data.uid == userId;
+      allow update: if isValidTwoFactorDocId(userId) &&
+        isOwner(userId) &&
+        isNotBanned() &&
+        isValidUserTwoFactor(request.resource.data) &&
+        request.resource.data.uid == resource.data.uid &&
+        request.resource.data.enrolledAt == resource.data.enrolledAt && (
+          (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastVerifiedStep', 'lastVerifiedAt', 'updatedAt']) &&
+            request.resource.data.secret == resource.data.secret &&
+            (!('lastVerifiedStep' in resource.data) || request.resource.data.lastVerifiedStep >= resource.data.lastVerifiedStep)
+          ) ||
+          isAdmin()
+        );
+      allow delete: if (isOwner(userId) || isSuperAdmin()) && isValidTwoFactorDocId(userId);
+    }
+
     // =========================================================================
     // FALLBACK DE SEGURANÇA: DEFAULT DENY TOTAL
     // =========================================================================
