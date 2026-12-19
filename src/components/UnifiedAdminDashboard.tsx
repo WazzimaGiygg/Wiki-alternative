@@ -21,6 +21,10 @@ import {
   Puzzle,
   Braces,
   BookOpen,
+  FolderOpen,
+  LayoutGrid,
+  ArrowUpLeft,
+  Folder,
 } from 'lucide-react';
 import { UserProfile, WikiArticle, WikiPage } from '../types';
 import { StorageService } from '../services/storageService';
@@ -33,6 +37,7 @@ import { UnblockRequestsView } from './UnblockRequestsView';
 import { AdminExtensionsManagementView } from './AdminExtensionsManagementView';
 import { AdminTemplatesView } from './AdminTemplatesView';
 import { Wz507ArticleImporterView } from './Wz507ArticleImporterView';
+import { OsFileExplorer, OsExplorerNode } from './OsFileExplorer';
 
 export type AdminDashboardTab =
   | 'users'
@@ -84,6 +89,10 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
   onBack,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminDashboardTab>(initialTab);
+  const [displayMode, setDisplayMode] = useState<'explorer' | 'tabs'>('explorer');
+  const [isExplorerHome, setIsExplorerHome] = useState<boolean>(
+    initialTab === 'users' || !initialTab
+  );
   const [isRefreshingStats, setIsRefreshingStats] = useState<boolean>(false);
 
   // Live Stats for Tab Badges & Notification Indicators
@@ -158,16 +167,269 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
   useEffect(() => {
     if (initialTab && initialTab !== activeTab) {
       setActiveTab(initialTab);
+      setIsExplorerHome(false);
     }
   }, [initialTab]);
 
   const handleTabChange = (tab: AdminDashboardTab) => {
     setActiveTab(tab);
+    setIsExplorerHome(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const isSuperAdminOrChief =
     currentUser?.email === 'pedrohenriquecardonaperes@gmail.com' || currentUser?.role === 'admin';
+
+  const activeConfigBreadcrumb = useMemo(() => {
+    switch (activeTab) {
+      case 'users':
+        return ['usuários-e-comunidade', 'Gestão de Usuários'];
+      case 'council':
+        return ['usuários-e-comunidade', 'Conselho e Burocratas'];
+      case 'data-removal':
+        return ['governança-e-recursos', 'Remoção LGPD'];
+      case 'unblock-requests':
+        return ['governança-e-recursos', 'Fila de Desbloqueios'];
+      case 'extensions':
+        return ['sistema', 'extensões', 'extensões'];
+      case 'templates':
+        return ['conteúdo-e-modelos', 'Pré-Definições'];
+      case 'wz507-importer':
+        return ['conteúdo-e-modelos', 'Importador WZ5.07'];
+    }
+  }, [activeTab]);
+
+  const adminExplorerNodes = useMemo<OsExplorerNode[]>(() => {
+    const communityChildren: OsExplorerNode[] = [
+      {
+        id: 'cfg-users',
+        name: 'Gestão de Usuários',
+        kind: 'config',
+        typeLabel: 'Configuração do sistema',
+        description: 'Diretório completo de usuários, cargos, permissões, bloqueios e medalhas.',
+        categoryLabel: 'Usuários',
+        sizeLabel: `${stats.totalUsers} usuários`,
+        statusLabel: stats.bannedUsersCount > 0 ? `${stats.bannedUsersCount} susp.` : 'Normal',
+        statusTone: stats.bannedUsersCount > 0 ? 'warning' : 'success',
+        icon: <Users className="w-4 h-4 text-purple-600 dark:text-purple-400" />,
+        onOpen: () => handleTabChange('users'),
+      },
+      {
+        id: 'cfg-council',
+        name: 'Conselho e Burocratas',
+        kind: 'config',
+        typeLabel: 'Configuração do sistema',
+        description: 'Flags administrativas, governança comunitária e diretrizes de ética.',
+        categoryLabel: 'Governança',
+        sizeLabel: `${stats.operatorsCount} operadores`,
+        statusLabel: 'Ativo',
+        statusTone: 'success',
+        icon: <Crown className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+        onOpen: () => handleTabChange('council'),
+      },
+    ];
+
+    if (onNavigateToCheckUser) {
+      communityChildren.push({
+        id: 'shortcut-checkuser',
+        name: 'CheckUser (Auditoria)',
+        kind: 'shortcut',
+        typeLabel: 'Atalho do sistema',
+        description: 'Auditoria de contas duplicadas (sockpuppets) e registros de IP.',
+        categoryLabel: 'Segurança',
+        icon: <Search className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+        onOpen: () => onNavigateToCheckUser('Usuario_Suspeito'),
+      });
+    }
+
+    if (onNavigateToPromotionRequests) {
+      communityChildren.push({
+        id: 'shortcut-rfa',
+        name: 'Votações RfA',
+        kind: 'shortcut',
+        typeLabel: 'Atalho do sistema',
+        description: 'Eleições comunitárias e solicitações de promoção de cargo.',
+        categoryLabel: 'Comunidade',
+        sizeLabel: `${stats.pendingPromotionCount} em votação`,
+        statusLabel: stats.pendingPromotionCount > 0 ? 'Aberto' : 'Sem pendências',
+        statusTone: stats.pendingPromotionCount > 0 ? 'warning' : 'neutral',
+        icon: <Vote className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+        onOpen: onNavigateToPromotionRequests,
+      });
+    }
+
+    if (onNavigateToArbitration) {
+      communityChildren.push({
+        id: 'shortcut-arbcom',
+        name: 'Comitê de Arbitragem',
+        kind: 'shortcut',
+        typeLabel: 'Atalho do sistema',
+        description: 'Corte editorial e resolução de disputas (ArbCom).',
+        categoryLabel: 'Justiça',
+        icon: <Scale className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+        onOpen: onNavigateToArbitration,
+      });
+    }
+
+    const governanceChildren: OsExplorerNode[] = [
+      {
+        id: 'cfg-lgpd',
+        name: 'Remoção LGPD',
+        kind: 'config',
+        typeLabel: 'Configuração do sistema',
+        description: 'Solicitações de exclusão de conta e anonimização conforme LGPD.',
+        categoryLabel: 'Privacidade',
+        sizeLabel: `${stats.pendingLgpdCount} pendentes`,
+        statusLabel: stats.pendingLgpdCount > 0 ? `${stats.pendingLgpdCount} pendente(s)` : 'Em dia',
+        statusTone: stats.pendingLgpdCount > 0 ? 'danger' : 'success',
+        icon: <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400" />,
+        onOpen: () => handleTabChange('data-removal'),
+      },
+      {
+        id: 'cfg-unblock',
+        name: 'Fila de Desbloqueios',
+        kind: 'config',
+        typeLabel: 'Configuração do sistema',
+        description: 'Análise de recursos contra suspensão e bloqueio editorial.',
+        categoryLabel: 'Moderação',
+        sizeLabel: `${stats.pendingUnblockCount} pendentes`,
+        statusLabel: stats.pendingUnblockCount > 0 ? `${stats.pendingUnblockCount} pendente(s)` : 'Em dia',
+        statusTone: stats.pendingUnblockCount > 0 ? 'warning' : 'success',
+        icon: <Unlock className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+        onOpen: () => handleTabChange('unblock-requests'),
+      },
+    ];
+
+    const systemChildren: OsExplorerNode[] = [
+      {
+        id: 'extensoes-parent',
+        name: 'extensões',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Pasta raiz de extensões dentro de sistema.',
+        categoryLabel: 'Sistema',
+        children: [
+          {
+            id: 'extensoes-dir',
+            name: 'extensões',
+            kind: 'folder',
+            typeLabel: 'Pasta',
+            description: 'Pasta contendo as extensões classificadas como arquivos de aplicações editáveis.',
+            categoryLabel: 'Extensões',
+            sizeLabel: `${stats.totalExtensionsCount} aplicações`,
+            statusLabel: `${stats.activeExtensionsCount} ativas`,
+            statusTone: 'success',
+            children: [
+              {
+                id: 'open-extensions-manager',
+                name: 'Gerenciador de Extensões',
+                kind: 'editable-app',
+                typeLabel: 'Arquivo de aplicação editável',
+                description: 'Abre o navegador de arquivos completo de todas as extensões da Wiki.',
+                categoryLabel: 'Extensões',
+                sizeLabel: `${stats.totalExtensionsCount} arquivos`,
+                statusLabel: `${stats.activeExtensionsCount} ativas`,
+                statusTone: 'success',
+                icon: <Puzzle className="w-4 h-4 text-purple-600 dark:text-purple-400" />,
+                onOpen: () => handleTabChange('extensions'),
+              },
+            ],
+          },
+        ],
+      },
+    ];
+
+    if (onNavigateToFirebaseAdmin) {
+      systemChildren.push({
+        id: 'shortcut-firebase',
+        name: 'Banco de Dados Firebase',
+        kind: 'shortcut',
+        typeLabel: 'Atalho do sistema',
+        description: 'Gerenciamento do Firestore, coleções (pastas) e arquivos JSON (arquivos de texto).',
+        categoryLabel: 'Banco de Dados',
+        icon: <Database className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+        onOpen: onNavigateToFirebaseAdmin,
+      });
+    }
+
+    const contentChildren: OsExplorerNode[] = [
+      {
+        id: 'cfg-templates',
+        name: 'Pré-Definições',
+        kind: 'config',
+        typeLabel: 'Configuração do sistema',
+        description: 'Modelos {{...}} reutilizáveis em artigos e páginas de discussão.',
+        categoryLabel: 'Modelos',
+        sizeLabel: `${stats.templatesCount} modelos`,
+        statusLabel: 'Ativo',
+        statusTone: 'success',
+        icon: <Braces className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+        onOpen: () => handleTabChange('templates'),
+      },
+      {
+        id: 'cfg-wz507',
+        name: 'Importador WZ5.07',
+        kind: 'config',
+        typeLabel: 'Configuração do sistema',
+        description: 'Central de importação científica (SciELO, Gemini e wikis externas).',
+        categoryLabel: 'Importação',
+        modifiedLabel: 'WZ5.07',
+        icon: <BookOpen className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+        onOpen: () => handleTabChange('wz507-importer'),
+      },
+    ];
+
+    return [
+      {
+        id: 'sistema',
+        name: 'sistema',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Pasta principal do sistema contendo extensões e gerenciamento do banco de dados.',
+        categoryLabel: 'Sistema',
+        children: systemChildren,
+      },
+      {
+        id: 'usuarios-comunidade',
+        name: 'usuários-e-comunidade',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Gestão de usuários, conselho, burocratas e ferramentas de auditoria comunitária.',
+        categoryLabel: 'Comunidade',
+        children: communityChildren,
+      },
+      {
+        id: 'governanca-recursos',
+        name: 'governança-e-recursos',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Solicitações de remoção LGPD e recursos de desbloqueio de contas.',
+        categoryLabel: 'Governança',
+        statusLabel:
+          stats.pendingLgpdCount + stats.pendingUnblockCount > 0
+            ? `${stats.pendingLgpdCount + stats.pendingUnblockCount} pend.`
+            : 'Em dia',
+        statusTone:
+          stats.pendingLgpdCount + stats.pendingUnblockCount > 0 ? 'warning' : 'success',
+        children: governanceChildren,
+      },
+      {
+        id: 'conteudo-modelos',
+        name: 'conteúdo-e-modelos',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Pré-definições MediaWiki e importadores científicos de conteúdo.',
+        categoryLabel: 'Conteúdo',
+        children: contentChildren,
+      },
+    ];
+  }, [
+    stats,
+    onNavigateToCheckUser,
+    onNavigateToPromotionRequests,
+    onNavigateToArbitration,
+    onNavigateToFirebaseAdmin,
+  ]);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 transition-colors">
@@ -255,6 +517,42 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
                 </button>
               )}
 
+              {/* Display Mode Switcher: Navegador de Arquivos (SO) vs Abas Clássicas */}
+              <div className="inline-flex items-center p-0.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-700/60 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDisplayMode('explorer');
+                    setIsExplorerHome(true);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    displayMode === 'explorer'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                  title="Exibir configurações como navegador de arquivos de sistema operacional"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Navegador</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDisplayMode('tabs');
+                    setIsExplorerHome(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                    displayMode === 'tabs'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                  title="Exibir em abas clássicas"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Abas</span>
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={loadSummaryStats}
@@ -278,7 +576,8 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
             </div>
           </div>
 
-          {/* Primary Tab Navigation Strip */}
+          {/* Primary Tab Navigation Strip (classic mode only) */}
+          {displayMode === 'tabs' && (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-2 pt-4">
             {/* Tab 1: Users Management */}
             <button
@@ -516,11 +815,67 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
               </span>
             </button>
           </div>
+          )}
         </div>
       </header>
 
       {/* Active Tab Viewport Area */}
       <main className="w-full">
+        {displayMode === 'explorer' && isExplorerHome ? (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 animate-in fade-in duration-200">
+            <OsFileExplorer
+              rootLabel="administração"
+              nodes={adminExplorerNodes}
+              defaultViewMode="list"
+              onRefresh={loadSummaryStats}
+              isRefreshing={isRefreshingStats}
+              searchPlaceholder="Pesquisar categorias e configurações..."
+            />
+          </div>
+        ) : (
+          <>
+            {displayMode === 'explorer' && !isExplorerHome && (
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs">
+                  <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+                    <button
+                      type="button"
+                      onClick={() => setIsExplorerHome(true)}
+                      className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-400 hover:underline font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ArrowUpLeft className="w-3.5 h-3.5" />
+                      <span>administração</span>
+                    </button>
+                    {activeConfigBreadcrumb.map((seg, i) => (
+                      <React.Fragment key={`${seg}-${i}`}>
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span
+                          className={`whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                            i === activeConfigBreadcrumb.length - 1
+                              ? 'font-semibold text-slate-900 dark:text-white'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {i < activeConfigBreadcrumb.length - 1 && (
+                            <Folder className="w-3 h-3 text-amber-500" />
+                          )}
+                          {seg}
+                        </span>
+                      </React.Fragment>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsExplorerHome(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-600 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>Voltar ao Navegador</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
         {activeTab === 'users' && (
           <div className="animate-in fade-in duration-200">
             <AdminUsersManagementView
@@ -608,6 +963,8 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
               onSelectArticle={onSelectArticle}
             />
           </div>
+        )}
+          </>
         )}
       </main>
     </div>

@@ -58,6 +58,7 @@ import {
   Wifi,
   WifiOff,
   GitBranch,
+  FolderOpen,
 } from 'lucide-react';
 import {
   getSqlDatabaseBackupConfig,
@@ -111,6 +112,7 @@ import {
   OnlineStatusExtensionState,
 } from '../core/extensions/OnlineStatusExtension';
 import { ConnectivityStatusTooltip } from './ConnectivityStatusTooltip';
+import { OsFileExplorer, OsExplorerNode } from './OsFileExplorer';
 
 interface AdminExtensionsManagementViewProps {
   currentUser: UserProfile | null;
@@ -129,7 +131,7 @@ export const AdminExtensionsManagementView: React.FC<AdminExtensionsManagementVi
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive' | 'core' | 'custom'>('all');
-  const [viewLayout, setViewLayout] = useState<'grid' | 'table'>('grid');
+  const [viewLayout, setViewLayout] = useState<'explorer' | 'grid' | 'table'>('explorer');
 
   // Modais de Controle
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
@@ -1602,6 +1604,137 @@ export const AdminExtensionsManagementView: React.FC<AdminExtensionsManagementVi
     }
   };
 
+  // Estrutura de arquivos de sistema operacional: sistema / extensões / extensões
+  const extensionExplorerNodes = useMemo<OsExplorerNode[]>(() => {
+    const extensionFiles: OsExplorerNode[] = filteredExtensions.map((ext) => {
+      const hasSettings = Boolean(ext.settingsSchema && ext.settingsSchema.length > 0);
+      const isLocalOnly = Boolean(
+        ext.noCloudSync ||
+          ext.syncStatus === 'local_only' ||
+          ext.name === 'SqlDatabaseBackupExtension' ||
+          ext.name === 'FirebaseAppletConfigImporterExtension'
+      );
+
+      const nodeActions: NonNullable<OsExplorerNode['actions']> = [
+        {
+          id: `toggle-${ext.name}`,
+          label: ext.enabled ? 'Desativar aplicação' : 'Ativar aplicação',
+          icon: <Power className="w-3.5 h-3.5" />,
+          variant: ext.enabled ? 'default' : 'success',
+          disabled: !userIsBureaucrat || isProcessing,
+          onClick: () => handleToggleExtension(ext),
+        },
+      ];
+
+      if (hasSettings) {
+        nodeActions.push({
+          id: `settings-${ext.name}`,
+          label: 'Configurar aplicação',
+          icon: <Settings className="w-3.5 h-3.5" />,
+          variant: 'primary',
+          disabled: !userIsBureaucrat,
+          onClick: () => handleOpenSettings(ext),
+        });
+      }
+
+      if (ext.name === 'SqlDatabaseBackupExtension') {
+        nodeActions.push({
+          id: `sql-backup-${ext.name}`,
+          label: 'Abrir Backup SQL',
+          icon: <Database className="w-3.5 h-3.5" />,
+          onClick: () => setShowSqlBackupModal(true),
+        });
+      }
+
+      if (ext.name === 'ExtensionsSecurityAuditorExtension') {
+        nodeActions.push({
+          id: `auditor-${ext.name}`,
+          label: 'Auditoria de Segurança',
+          icon: <ShieldAlert className="w-3.5 h-3.5" />,
+          onClick: () => setShowAuditorModal(true),
+        });
+      }
+
+      if (ext.name === 'FirebaseAppletConfigImporterExtension') {
+        nodeActions.push({
+          id: `importer-${ext.name}`,
+          label: 'Importar firebase-applet-config',
+          icon: <FileDown className="w-3.5 h-3.5" />,
+          onClick: () => {
+            setShowConfigImporterModal(true);
+            handleFetchImporterConfig();
+          },
+        });
+      }
+
+      if (!ext.isCore) {
+        nodeActions.push({
+          id: `delete-${ext.name}`,
+          label: 'Desinstalar extensão',
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          variant: 'danger',
+          disabled: !userIsBureaucrat || isProcessing,
+          onClick: () => setExtensionToDelete(ext),
+        });
+      }
+
+      return {
+        id: `ext-${ext.name}`,
+        name: `${ext.name}.app`,
+        kind: 'editable-app',
+        typeLabel: 'Arquivo de aplicação editável',
+        description: ext.description,
+        categoryLabel: getCategoryLabel(ext.category),
+        statusLabel: ext.enabled ? 'Ativa' : 'Inativa',
+        statusTone: ext.enabled ? 'success' : 'neutral',
+        sizeLabel: `${ext.hooks.length} gancho(s)`,
+        modifiedLabel: `v${ext.version}`,
+        icon: getCategoryIcon(ext.category),
+        metadata: [
+          { label: 'Autor', value: ext.author || 'WikiWorldWeb' },
+          { label: 'Origem', value: ext.isCore ? 'Nativa (Core)' : 'Personalizada' },
+          { label: 'Sincronização', value: isLocalOnly ? 'Apenas Local' : 'Nuvem Firebase' },
+        ],
+        actions: nodeActions,
+        onOpen: () => setInspectingExtension(ext),
+      };
+    });
+
+    return [
+      {
+        id: 'sistema',
+        name: 'sistema',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Pasta principal do sistema da Wiki.',
+        categoryLabel: 'Sistema',
+        children: [
+          {
+            id: 'extensoes',
+            name: 'extensões',
+            kind: 'folder',
+            typeLabel: 'Pasta',
+            description: 'Pasta de extensões dentro da pasta principal sistema.',
+            categoryLabel: 'Sistema',
+            children: [
+              {
+                id: 'extensoes-dir',
+                name: 'extensões',
+                kind: 'folder',
+                typeLabel: 'Pasta',
+                description: 'Pasta das extensões contendo todos os arquivos de aplicações editáveis.',
+                categoryLabel: 'Extensões',
+                statusLabel: `${stats.active} ativas`,
+                statusTone: 'success',
+                children: extensionFiles,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+  }, [filteredExtensions, stats.active, isProcessing, userIsBureaucrat]);
+
   return (
     <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 py-6 font-sans">
       {/* Top Banner & Header */}
@@ -2026,8 +2159,21 @@ export const AdminExtensionsManagementView: React.FC<AdminExtensionsManagementVi
           <div className="flex items-center border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-900 p-0.5">
             <button
               type="button"
+              onClick={() => setViewLayout('explorer')}
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                viewLayout === 'explorer'
+                  ? 'bg-white dark:bg-slate-800 text-purple-600 dark:text-purple-400 shadow-xs'
+                  : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+              }`}
+              title="Navegador de Arquivos (SO): sistema / extensões / extensões"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Navegador</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setViewLayout('grid')}
-              className={`p-1.5 rounded text-xs font-semibold ${
+              className={`p-1.5 rounded text-xs font-semibold cursor-pointer ${
                 viewLayout === 'grid'
                   ? 'bg-white dark:bg-slate-800 text-purple-600 dark:text-purple-400 shadow-xs'
                   : 'text-slate-500 hover:text-slate-700'
@@ -2039,7 +2185,7 @@ export const AdminExtensionsManagementView: React.FC<AdminExtensionsManagementVi
             <button
               type="button"
               onClick={() => setViewLayout('table')}
-              className={`p-1.5 rounded text-xs font-semibold ${
+              className={`p-1.5 rounded text-xs font-semibold cursor-pointer ${
                 viewLayout === 'table'
                   ? 'bg-white dark:bg-slate-800 text-purple-600 dark:text-purple-400 shadow-xs'
                   : 'text-slate-500 hover:text-slate-700'
@@ -2052,8 +2198,19 @@ export const AdminExtensionsManagementView: React.FC<AdminExtensionsManagementVi
         </div>
       </div>
 
-      {/* Extension Cards Grid */}
-      {viewLayout === 'grid' ? (
+      {/* Extension Views: OS File Explorer (Default), Grid, or Table */}
+      {viewLayout === 'explorer' ? (
+        <OsFileExplorer
+          rootLabel="WikiWorldWeb"
+          nodes={extensionExplorerNodes}
+          initialFolderPath={['sistema', 'extensoes', 'extensoes-dir']}
+          defaultViewMode="list"
+          onRefresh={handleForceRecheckSync}
+          isRefreshing={isProcessing}
+          searchPlaceholder="Pesquisar aplicações editáveis..."
+          emptyMessage="Nenhuma extensão corresponde aos filtros aplicados."
+        />
+      ) : viewLayout === 'grid' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredExtensions.map((ext) => {
             const hasSettings = ext.settingsSchema && ext.settingsSchema.length > 0;

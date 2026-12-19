@@ -30,6 +30,10 @@ import {
   Download,
   Upload,
   FolderDown,
+  FolderOpen,
+  LayoutGrid,
+  ArrowUpLeft,
+  Folder,
 } from 'lucide-react';
 import { UserProfile, WikiPage, WikiArticle, GeminiChatbotConfig } from '../types';
 import { StorageService } from '../services/storageService';
@@ -38,6 +42,9 @@ import { FirebaseConsoleManager } from './FirebaseConsoleManager';
 import { VpnSecurityChecker } from './VpnSecurityChecker';
 import { FirebaseUsageTelemetryCard } from './FirebaseUsageTelemetryCard';
 import { FirebaseJsonDispatchManager } from './FirebaseJsonDispatchManager';
+import { OsFileExplorer, OsExplorerNode, formatBytesLabel } from './OsFileExplorer';
+import baseAppletConfig from '../../firebase-applet-config.json';
+import baseBlueprintJson from '../../firebase-blueprint.json';
 
 interface FirebaseAdminDashboardProps {
   currentUser: UserProfile | null;
@@ -74,6 +81,8 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
     | 'security'
     | 'raw'
   >((initialTab as any) || 'overview');
+  const [displayMode, setDisplayMode] = useState<'explorer' | 'tabs'>('explorer');
+  const [isExplorerHome, setIsExplorerHome] = useState<boolean>(!initialTab);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string; latencyMs?: number } | null>(null);
   const [isTesting, setIsTesting] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -192,6 +201,417 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
+  const openModuleFromExplorer = (tab: typeof activeTab) => {
+    setActiveTab(tab);
+    setIsExplorerHome(false);
+  };
+
+  const firebaseTabLabelMap: Record<typeof activeTab, string> = {
+    overview: 'Visão Geral e Parâmetros',
+    'json-dispatch': 'Despacho e Backup JSON',
+    telemetry: 'Leituras, Gravações e Memória',
+    'firebase-backup': 'Backups Automáticos e PITR',
+    'firebase-console': 'Console Firebase',
+    'vpn-security': 'Segurança de Rede e VPN',
+    gemini: 'Chatbot Gemini (AI Studio)',
+    devconfig: 'Configuração do Desenvolvedor',
+    collections: 'Explorador de Coleções',
+    sync: 'Sincronização e Exportação',
+    security: 'firestore.rules',
+    raw: 'Blueprint e Schema JSON',
+  };
+
+  const firebaseExplorerNodes = React.useMemo<OsExplorerNode[]>(() => {
+    const safeJsonText = (obj: unknown) => {
+      try {
+        return JSON.stringify(obj, null, 2);
+      } catch {
+        return '{}';
+      }
+    };
+
+    const makeJsonFileNode = (
+      id: string,
+      name: string,
+      payload: unknown,
+      opts?: {
+        description?: string;
+        categoryLabel?: string;
+        modifiedLabel?: string;
+        actions?: OsExplorerNode['actions'];
+      }
+    ): OsExplorerNode => {
+      const content = safeJsonText(payload);
+      return {
+        id,
+        name: name.endsWith('.json') ? name : `${name}.json`,
+        kind: 'json-text',
+        typeLabel: 'Arquivo de texto (JSON)',
+        description: opts?.description,
+        categoryLabel: opts?.categoryLabel,
+        modifiedLabel: opts?.modifiedLabel,
+        sizeLabel: formatBytesLabel(new Blob([content]).size),
+        textContent: content,
+        downloadFilename: name.endsWith('.json') ? name : `${name}.json`,
+        actions: opts?.actions,
+      };
+    };
+
+    const documentosFolderChildren: OsExplorerNode[] = (pages || []).map((p) => {
+      const artsInPage = (articles || []).filter((a) => a && a.pageUid === p.uid);
+      const articleFiles: OsExplorerNode[] = artsInPage.map((art) =>
+        makeJsonFileNode(
+          `art-${art.id}`,
+          `${art.id}.json`,
+          {
+            id: art.id,
+            pageUid: art.pageUid,
+            titulo: art.titulo,
+            categoria: art.categoria,
+            autor: art.autor,
+            dataCriacao: art.dataCriacao,
+            descricao: (art.descricao || '').slice(0, 600),
+          },
+          {
+            description: `Artigo "${art.titulo}" armazenado na subcoleção inevitavel.`,
+            categoryLabel: art.categoria || 'Artigo',
+            modifiedLabel: art.dataCriacao ? new Date(art.dataCriacao).toLocaleDateString('pt-BR') : undefined,
+            actions: onNavigateToArticle
+              ? [
+                  {
+                    id: `open-article-${art.id}`,
+                    label: 'Abrir artigo na Wiki',
+                    variant: 'primary',
+                    onClick: () => onNavigateToArticle(art.id),
+                  },
+                ]
+              : undefined,
+          }
+        )
+      );
+
+      return {
+        id: `doc-col-${p.uid}`,
+        name: p.uid,
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: `Coleção "${p.titulo}" (${p.categoria || 'Geral'}) em /documentos/${p.uid}.`,
+        categoryLabel: p.categoria || 'Coleção',
+        sizeLabel: `${artsInPage.length} artigos`,
+        children: [
+          makeJsonFileNode(
+            `meta-${p.uid}`,
+            `${p.uid}.json`,
+            {
+              uid: p.uid,
+              titulo: p.titulo,
+              categoria: p.categoria,
+              descricao: p.descricao,
+              status: p.status,
+              criadoEm: p.criadoEm,
+            },
+            {
+              description: `Metadados da coleção "${p.titulo}" em formato de texto JSON.`,
+              categoryLabel: 'Metadados',
+              actions: onNavigateToPage
+                ? [
+                    {
+                      id: `open-page-${p.uid}`,
+                      label: 'Visualizar coleção na Wiki',
+                      variant: 'primary',
+                      onClick: () => onNavigateToPage(p.uid),
+                    },
+                  ]
+                : undefined,
+            }
+          ),
+          {
+            id: `sub-inevitavel-${p.uid}`,
+            name: 'inevitavel',
+            kind: 'folder',
+            typeLabel: 'Pasta',
+            description: `Subcoleção de artigos em /documentos/${p.uid}/inevitavel.`,
+            categoryLabel: 'Subcoleção',
+            sizeLabel: `${articleFiles.length} arquivo(s)`,
+            children: articleFiles,
+          },
+        ],
+      };
+    });
+
+    const userJsonNodes: OsExplorerNode[] = communityUsers.map((u) =>
+      makeJsonFileNode(
+        `user-${u.uid}`,
+        `${u.uid}.json`,
+        {
+          uid: u.uid,
+          displayName: u.displayName,
+          username: u.username,
+          role: u.role,
+          isBanned: Boolean(u.isBanned),
+          twoFactorEnabled: Boolean(u.twoFactorEnabled),
+          createdAt: u.createdAt,
+        },
+        {
+          description: `Perfil público de ${u.displayName || u.username || u.uid} (sem dados sensíveis).`,
+          categoryLabel: u.role,
+          modifiedLabel: u.createdAt ? new Date(u.createdAt).toLocaleDateString('pt-BR') : undefined,
+        }
+      )
+    );
+
+    const auditJsonNodes: OsExplorerNode[] = auditLogs.map((log) =>
+      makeJsonFileNode(`audit-${log.id}`, `${log.id}.json`, log, {
+        description: log.details || 'Registro de auditoria administrativa.',
+        categoryLabel: log.action,
+        modifiedLabel: log.date ? new Date(log.date).toLocaleDateString('pt-BR') : undefined,
+      })
+    );
+
+    const updateJsonNodes: OsExplorerNode[] = systemUpdates.map((upd) =>
+      makeJsonFileNode(`upd-${upd.id || upd.version}`, `${upd.version || upd.id}.json`, upd, {
+        description: upd.title || 'Nota de atualização sincronizada.',
+        categoryLabel: upd.category || 'Atualização',
+        modifiedLabel: upd.date,
+      })
+    );
+
+    const schemaPayload = {
+      projectId: firebaseStatus.projectId,
+      databaseId: firebaseStatus.firestoreDatabaseId,
+      collections: [
+        { path: '/documentos/{pageUid}', schema: 'WikiCollection', indexes: ['titulo', 'categoria', 'criadoEm'] },
+        { path: '/documentos/{pageUid}/inevitavel/{articleId}', schema: 'WikiArticle', indexes: ['titulo', 'pageUid', 'autor', 'dataCriacao'] },
+        { path: '/users/{userId}', schema: 'UserProfile', indexes: ['role', 'isBanned', 'reputationScore'] },
+        { path: '/audit_logs/{logId}', schema: 'UserAuditLog', indexes: ['targetUserUid', 'date', 'action'] },
+        { path: '/system_updates/{updateId}', schema: 'SystemUpdate', indexes: ['version', 'category', 'date'] },
+      ],
+    };
+
+    const safeStatusPayload = {
+      environmentLabel: firebaseStatus.environmentLabel,
+      projectId: firebaseStatus.projectId,
+      firestoreDatabaseId: firebaseStatus.firestoreDatabaseId,
+      authDomain: firebaseStatus.authDomain,
+      storageBucket: firebaseStatus.storageBucket,
+      apiKeyMasked: firebaseStatus.apiKeyMasked,
+      configFileLocation: firebaseStatus.configFileLocation,
+    };
+
+    return [
+      {
+        id: 'colecoes',
+        name: 'coleções',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Coleções do Cloud Firestore exibidas como pastas, com documentos classificados como arquivos de texto JSON.',
+        categoryLabel: 'Firestore',
+        children: [
+          {
+            id: 'col-documentos',
+            name: 'documentos',
+            kind: 'folder',
+            typeLabel: 'Pasta',
+            description: 'Coleções temáticas da enciclopédia (/documentos).',
+            categoryLabel: 'Coleção',
+            children: documentosFolderChildren,
+          },
+          {
+            id: 'col-users',
+            name: 'users',
+            kind: 'folder',
+            typeLabel: 'Pasta',
+            description: 'Perfis de usuários cadastrados (/users).',
+            categoryLabel: 'Coleção',
+            children: userJsonNodes,
+          },
+          {
+            id: 'col-audit-logs',
+            name: 'audit_logs',
+            kind: 'folder',
+            typeLabel: 'Pasta',
+            description: 'Registros de auditoria administrativa (/audit_logs).',
+            categoryLabel: 'Coleção',
+            children: auditJsonNodes,
+          },
+          {
+            id: 'col-system-updates',
+            name: 'system_updates',
+            kind: 'folder',
+            typeLabel: 'Pasta',
+            description: 'Registros de atualizações sincronizados (/system_updates).',
+            categoryLabel: 'Coleção',
+            children: updateJsonNodes,
+          },
+        ],
+      },
+      {
+        id: 'arquivos-json',
+        name: 'arquivos-json',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Todos os arquivos JSON do Firebase classificados como arquivos de texto.',
+        categoryLabel: 'JSON',
+        children: [
+          makeJsonFileNode('file-applet-config', 'firebase-applet-config.json', baseAppletConfig, {
+            description: 'Configuração principal de conexão com o projeto Firebase.',
+            categoryLabel: 'Configuração',
+          }),
+          makeJsonFileNode('file-blueprint', 'firebase-blueprint.json', baseBlueprintJson, {
+            description: 'Especificação formal das entidades e coleções do banco de dados.',
+            categoryLabel: 'Schema',
+          }),
+          makeJsonFileNode('file-status', 'firebase-status.json', safeStatusPayload, {
+            description: 'Resumo atual do ambiente e parâmetros de conexão Firestore.',
+            categoryLabel: 'Status',
+          }),
+          makeJsonFileNode('file-collections-schema', 'firestore-collections-schema.json', schemaPayload, {
+            description: 'Índice das coleções e subcoleções ativas no Firestore.',
+            categoryLabel: 'Schema',
+          }),
+          {
+            id: 'cfg-json-dispatch',
+            name: 'Despacho e Backup JSON (3.05.9)',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Central de download e upload em JSON de dados, regras e coleções.',
+            categoryLabel: 'Backup',
+            icon: <FolderDown className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+            onOpen: () => openModuleFromExplorer('json-dispatch'),
+          },
+        ],
+      },
+      {
+        id: 'configuracoes',
+        name: 'configurações',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Configurações administrativas, telemetria, segurança e console do Firebase.',
+        categoryLabel: 'Sistema',
+        children: [
+          {
+            id: 'cfg-overview',
+            name: 'Visão Geral e Parâmetros',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Resumo de coleções, artigos, usuários e parâmetros de conexão GCP/Firebase.',
+            categoryLabel: 'Geral',
+            icon: <Server className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+            onOpen: () => openModuleFromExplorer('overview'),
+          },
+          {
+            id: 'cfg-telemetry',
+            name: 'Leituras, Gravações e Memória',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Monitor de consumo de leituras, gravações e armazenamento Firestore.',
+            categoryLabel: 'Monitoramento',
+            icon: <Activity className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+            onOpen: () => openModuleFromExplorer('telemetry'),
+          },
+          {
+            id: 'cfg-backup',
+            name: 'Backups Automáticos e PITR',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Rotinas de backup automático e recuperação pontual (Blaze).',
+            categoryLabel: 'Backup',
+            icon: <Flame className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+            onOpen: () => openModuleFromExplorer('firebase-backup'),
+          },
+          {
+            id: 'cfg-console',
+            name: 'Console Firebase',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Configurações completas do Firestore, Auth, Storage e App Check.',
+            categoryLabel: 'Console',
+            icon: <Settings className="w-4 h-4 text-slate-600 dark:text-slate-300" />,
+            onOpen: () => openModuleFromExplorer('firebase-console'),
+          },
+          {
+            id: 'cfg-vpn',
+            name: 'Segurança de Rede e VPN',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Verificador de VPN e políticas de acesso de rede.',
+            categoryLabel: 'Segurança',
+            icon: <ShieldAlert className="w-4 h-4 text-rose-600 dark:text-rose-400" />,
+            onOpen: () => openModuleFromExplorer('vpn-security'),
+          },
+          {
+            id: 'cfg-gemini',
+            name: 'Chatbot Gemini (AI Studio)',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Parâmetros do assistente Gemini integrado ao Google AI Studio.',
+            categoryLabel: 'Assistente',
+            icon: <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+            onOpen: () => openModuleFromExplorer('gemini'),
+          },
+          {
+            id: 'cfg-devconfig',
+            name: 'Configuração do Desenvolvedor',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Guia do arquivo src/config/firebaseCustomConfig.ts.',
+            categoryLabel: 'Desenvolvimento',
+            icon: <HardDrive className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+            onOpen: () => openModuleFromExplorer('devconfig'),
+          },
+          {
+            id: 'cfg-sync',
+            name: 'Sincronização e Exportação',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Sincronização bidirecional entre navegador e Cloud Firestore.',
+            categoryLabel: 'Sincronização',
+            icon: <UploadCloud className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+            onOpen: () => openModuleFromExplorer('sync'),
+          },
+          {
+            id: 'cfg-rules',
+            name: 'firestore.rules',
+            kind: 'rules',
+            typeLabel: 'Arquivo de texto (Regras)',
+            description: 'Regras de segurança ativas do Cloud Firestore.',
+            categoryLabel: 'Segurança',
+            onOpen: () => openModuleFromExplorer('security'),
+          },
+          {
+            id: 'cfg-raw',
+            name: 'Visualizador Blueprint e Schema',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Visualizador completo do schema JSON do projeto.',
+            categoryLabel: 'Schema',
+            icon: <Code className="w-4 h-4 text-purple-600 dark:text-purple-400" />,
+            onOpen: () => openModuleFromExplorer('raw'),
+          },
+          {
+            id: 'cfg-collections-table',
+            name: 'Tabela Clássica de Coleções',
+            kind: 'config',
+            typeLabel: 'Configuração do sistema',
+            description: 'Visualização tabular legada do explorador de coleções.',
+            categoryLabel: 'Firestore',
+            icon: <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+            onOpen: () => openModuleFromExplorer('collections'),
+          },
+        ],
+      },
+    ];
+  }, [
+    pages,
+    articles,
+    communityUsers,
+    auditLogs,
+    systemUpdates,
+    firebaseStatus,
+    onNavigateToArticle,
+    onNavigateToPage,
+  ]);
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 font-sans">
       {/* 1. Breadcrumbs */}
@@ -227,7 +647,42 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {/* Display Mode Switcher */}
+            <div className="inline-flex items-center p-0.5 rounded bg-slate-950/60 border border-slate-600/60 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setDisplayMode('explorer');
+                  setIsExplorerHome(true);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  displayMode === 'explorer'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+                title="Navegador de arquivos de sistema operacional (coleções como pastas, JSON como texto)"
+              >
+                <FolderOpen size={13} />
+                <span>Navegador</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDisplayMode('tabs');
+                  setIsExplorerHome(false);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  displayMode === 'tabs'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+                title="Abas clássicas"
+              >
+                <LayoutGrid size={13} />
+                <span>Abas</span>
+              </button>
+            </div>
             {onNavigateToUpdates && (
               <button
                 onClick={onNavigateToUpdates}
@@ -295,40 +750,86 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
         )}
       </div>
 
-      {/* 3. Navigation Tabs */}
-      <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800 mb-6 overflow-x-auto pb-0.5">
-        {[
-          { id: 'overview', label: 'Visão Geral & Parâmetros', icon: Server },
-          { id: 'json-dispatch', label: 'Despacho & Backup JSON (3.05.9)', icon: FolderDown },
-          { id: 'telemetry', label: 'Leituras, Gravações & Memória', icon: Activity },
-          { id: 'firebase-backup', label: 'Backups Automáticos & PITR (Blaze)', icon: Flame },
-          { id: 'firebase-console', label: 'Console Firebase (Configurações)', icon: Settings },
-          { id: 'vpn-security', label: 'Segurança de Rede & VPN', icon: ShieldAlert },
-          { id: 'gemini', label: 'Chatbot Gemini (AI Studio)', icon: Sparkles },
-          { id: 'devconfig', label: 'Configuração do Desenvolvedor (Arquivo)', icon: HardDrive },
-          { id: 'collections', label: 'Explorador de Coleções', icon: Layers },
-          { id: 'sync', label: 'Sincronização & Export', icon: UploadCloud },
-          { id: 'security', label: 'Regras de Segurança (Rules)', icon: Shield },
-          { id: 'raw', label: 'Blueprint & Schema JSON', icon: Code },
-        ].map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as any)}
-              className={`px-3.5 py-2 text-xs font-semibold rounded-t flex items-center gap-1.5 transition border-b-2 whitespace-nowrap ${
-                isActive
-                  ? 'border-amber-600 text-amber-700 dark:text-amber-400 bg-amber-50/50 dark:bg-amber-950/20'
-                  : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-              }`}
-            >
-              <Icon size={14} />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-      </div>
+      {/* 3. Navigation Tabs (Classic mode) OR Explorer Breadcrumb Bar */}
+      {displayMode === 'tabs' && (
+        <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800 mb-6 overflow-x-auto pb-0.5">
+          {[
+            { id: 'overview', label: 'Visão Geral & Parâmetros', icon: Server },
+            { id: 'json-dispatch', label: 'Despacho & Backup JSON (3.05.9)', icon: FolderDown },
+            { id: 'telemetry', label: 'Leituras, Gravações & Memória', icon: Activity },
+            { id: 'firebase-backup', label: 'Backups Automáticos & PITR (Blaze)', icon: Flame },
+            { id: 'firebase-console', label: 'Console Firebase (Configurações)', icon: Settings },
+            { id: 'vpn-security', label: 'Segurança de Rede & VPN', icon: ShieldAlert },
+            { id: 'gemini', label: 'Chatbot Gemini (AI Studio)', icon: Sparkles },
+            { id: 'devconfig', label: 'Configuração do Desenvolvedor (Arquivo)', icon: HardDrive },
+            { id: 'collections', label: 'Explorador de Coleções', icon: Layers },
+            { id: 'sync', label: 'Sincronização & Export', icon: UploadCloud },
+            { id: 'security', label: 'Regras de Segurança (Rules)', icon: Shield },
+            { id: 'raw', label: 'Blueprint & Schema JSON', icon: Code },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as any)}
+                className={`px-3.5 py-2 text-xs font-semibold rounded-t flex items-center gap-1.5 transition border-b-2 whitespace-nowrap ${
+                  isActive
+                    ? 'border-amber-600 text-amber-700 dark:text-amber-400 bg-amber-50/50 dark:bg-amber-950/20'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <Icon size={14} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {displayMode === 'explorer' && isExplorerHome ? (
+        <div className="mb-6">
+          <OsFileExplorer
+            rootLabel="firebase-db"
+            nodes={firebaseExplorerNodes}
+            defaultViewMode="list"
+            onRefresh={loadAuxData}
+            searchPlaceholder="Pesquisar coleções, arquivos JSON ou configurações..."
+          />
+        </div>
+      ) : (
+        <>
+          {displayMode === 'explorer' && !isExplorerHome && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 mb-5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+              <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setIsExplorerHome(true)}
+                  className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-400 hover:underline font-medium whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ArrowUpLeft size={13} />
+                  <span>firebase-db</span>
+                </button>
+                <ChevronRight size={13} className="text-slate-400 shrink-0" />
+                <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 whitespace-nowrap shrink-0">
+                  <Folder size={12} className="text-amber-500" />
+                  {activeTab === 'json-dispatch' ? 'arquivos-json' : 'configurações'}
+                </span>
+                <ChevronRight size={13} className="text-slate-400 shrink-0" />
+                <span className="font-semibold text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+                  {firebaseTabLabelMap[activeTab]}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsExplorerHome(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+              >
+                <FolderOpen size={13} />
+                <span>Voltar ao Navegador</span>
+              </button>
+            </div>
+          )}
 
       {/* 4. Tab Contents */}
 
@@ -1405,6 +1906,8 @@ service cloud.firestore {
             )}
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );
