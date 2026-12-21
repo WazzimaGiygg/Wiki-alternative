@@ -736,6 +736,45 @@ export const FileStorageService = {
     return true;
   },
 
+  /**
+   * Registra ou atualiza síncronamente um WikiFile vindo do Editor de Imagens JSON (WAL.15.C.1607.7EA)
+   * permitindo resolução imediata via [[Arquivo:Nome.json]] no parser de wikitexto.
+   */
+  upsertJsonWikiFileSync(wikiFile: WikiFile): void {
+    if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_FILES);
+      const files: WikiFile[] = raw ? JSON.parse(raw) : [...SEED_FILES];
+      const idx = files.findIndex(
+        (f) => f.id === wikiFile.id || f.name.toLowerCase() === wikiFile.name.toLowerCase()
+      );
+      if (idx >= 0) {
+        files[idx] = { ...files[idx], ...wikiFile };
+      } else {
+        files.unshift(wikiFile);
+      }
+      localStorage.setItem(STORAGE_KEY_FILES, JSON.stringify(files));
+    } catch {
+      // Silencioso caso o storage local esteja cheio
+    }
+  },
+
+  /**
+   * Remove um ficheiro do catálogo local por ID (usado ao excluir uma imagem JSON).
+   */
+  removeFileByIdSync(id: string): void {
+    if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_FILES);
+      if (!raw) return;
+      const files: WikiFile[] = JSON.parse(raw);
+      const filtered = files.filter((f) => f.id !== id);
+      localStorage.setItem(STORAGE_KEY_FILES, JSON.stringify(filtered));
+    } catch {
+      // Silencioso
+    }
+  },
+
   // === RASTREAMENTO DE USO GLOBAL (PÁGINAS QUE USAM ESTE FICHEIRO) ===
 
   /**

@@ -476,6 +476,42 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["uid", "secret", "enabled", "algorithm", "digits", "period", "enrolledAt", "updatedAt"]
+    },
+    "WikiJsonImage": {
+      "title": "WikiJsonImage",
+      "description": "Arquivos de imagem exportados em formato JSON pelo Editor de Imagens da WikiWorldWeb (WAL.15.C.1607.7EA), com suporte a redimensionamento, metadados e uso em artigos via [[Arquivo:Nome.json]]",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "format": { "type": "string", "enum": ["wzzm-image-json"] },
+        "schemaVersion": { "type": "string", "enum": ["1.0"] },
+        "updateId": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "maxLength": 180 },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "mimeType": { "type": "string", "enum": ["application/json"] },
+        "outputFormat": { "type": "string", "enum": ["image/webp", "image/png", "image/jpeg"] },
+        "quality": { "type": "number" },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "originalWidth": { "type": "number" },
+        "originalHeight": { "type": "number" },
+        "resizeApplied": { "type": "boolean" },
+        "sizeBytes": { "type": "number" },
+        "dataUrl": { "type": "string", "maxLength": 850000 },
+        "thumbnailSm": { "type": "string", "maxLength": 120000 },
+        "adjustments": { "type": "object" },
+        "transform": { "type": "object" },
+        "license": { "type": "string", "enum": ["cc-by-sa-4.0", "cc-by-4.0", "cc0-public-domain", "gfdl", "fair-use", "own-work", "copyrighted-permission"] },
+        "author": { "type": "string", "maxLength": 160 },
+        "source": { "type": "string", "maxLength": 300 },
+        "categories": { "type": "array" },
+        "uploadedBy": { "type": "string", "maxLength": 160 },
+        "uploadedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "format", "schemaVersion", "updateId", "name", "title", "mimeType", "outputFormat", "quality", "width", "height", "originalWidth", "originalHeight", "resizeApplied", "sizeBytes", "dataUrl", "thumbnailSm", "adjustments", "transform", "license", "author", "source", "categories", "uploadedBy", "uploadedByUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -598,6 +634,10 @@
     "/user_2fa/{userId}": {
       "schema": "UserTwoFactorAuth",
       "description": "Segredo TOTP do Google Autenticador estritamente isolado por proprietário (sem leitura pública ou listagem)"
+    },
+    "/wiki_json_images/{imageId}": {
+      "schema": "WikiJsonImage",
+      "description": "Imagens editadas e exportadas em formato JSON pelo Editor de Imagens (WAL.15.C.1607.7EA) para anexo no banco e uso em artigos e páginas"
     }
   }
 }

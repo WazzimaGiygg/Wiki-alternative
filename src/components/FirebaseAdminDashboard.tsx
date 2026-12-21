@@ -35,9 +35,11 @@ import {
   ArrowUpLeft,
   Folder,
 } from 'lucide-react';
-import { UserProfile, WikiPage, WikiArticle, GeminiChatbotConfig } from '../types';
+import { UserProfile, WikiPage, WikiArticle, GeminiChatbotConfig, JsonImageDocument } from '../types';
 import { StorageService } from '../services/storageService';
 import { GeminiChatbotService, DEFAULT_GEMINI_CHATBOT_CONFIG } from '../services/geminiChatbotService';
+import { JsonImageService, JSON_IMAGE_UPDATE_ID } from '../services/jsonImageService';
+import { IMPLEMENTED_UPDATE_SPECS } from '../data/implementedUpdateSpecs';
 import { FirebaseConsoleManager } from './FirebaseConsoleManager';
 import { VpnSecurityChecker } from './VpnSecurityChecker';
 import { FirebaseUsageTelemetryCard } from './FirebaseUsageTelemetryCard';
@@ -93,6 +95,7 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
   const [communityUsers, setCommunityUsers] = useState<UserProfile[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [systemUpdates, setSystemUpdates] = useState<any[]>([]);
+  const [jsonImages, setJsonImages] = useState<JsonImageDocument[]>([]);
 
   // Estados do Chatbot Gemini (Google AI Studio)
   const [geminiConfig, setGeminiConfig] = useState<GeminiChatbotConfig>(DEFAULT_GEMINI_CHATBOT_CONFIG);
@@ -117,6 +120,8 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
     setAuditLogs(logs);
     const updates = await StorageService.getSystemUpdates();
     setSystemUpdates(updates);
+    const jImages = await JsonImageService.listJsonImages();
+    setJsonImages(jImages);
   };
 
   const loadGeminiData = async () => {
@@ -376,6 +381,14 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
       })
     );
 
+    const jsonImageNodes: OsExplorerNode[] = jsonImages.map((img) =>
+      makeJsonFileNode(`jimg-${img.id}`, img.name, img, {
+        description: `${img.width}×${img.height}px · ID Update ${img.updateId || JSON_IMAGE_UPDATE_ID} · [[Arquivo:${img.name}]]`,
+        categoryLabel: 'Imagem JSON',
+        modifiedLabel: img.updatedAt ? new Date(img.updatedAt).toLocaleDateString('pt-BR') : undefined,
+      })
+    );
+
     const schemaPayload = {
       projectId: firebaseStatus.projectId,
       databaseId: firebaseStatus.firestoreDatabaseId,
@@ -385,6 +398,7 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
         { path: '/users/{userId}', schema: 'UserProfile', indexes: ['role', 'isBanned', 'reputationScore'] },
         { path: '/audit_logs/{logId}', schema: 'UserAuditLog', indexes: ['targetUserUid', 'date', 'action'] },
         { path: '/system_updates/{updateId}', schema: 'SystemUpdate', indexes: ['version', 'category', 'date'] },
+        { path: '/wiki_json_images/{imageId}', schema: 'WikiJsonImage', indexes: ['name', 'updatedAt', 'uploadedByUid'], updateId: JSON_IMAGE_UPDATE_ID },
       ],
     };
 
@@ -443,6 +457,15 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
             categoryLabel: 'Coleção',
             children: updateJsonNodes,
           },
+          {
+            id: 'col-wiki-json-images',
+            name: 'wiki_json_images',
+            kind: 'folder',
+            typeLabel: 'Pasta',
+            description: `Imagens exportadas em JSON pelo Editor de Imagens (${JSON_IMAGE_UPDATE_ID}) para uso em artigos via [[Arquivo:Nome.json]].`,
+            categoryLabel: 'Coleção',
+            children: jsonImageNodes,
+          },
         ],
       },
       {
@@ -468,6 +491,10 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
           makeJsonFileNode('file-collections-schema', 'firestore-collections-schema.json', schemaPayload, {
             description: 'Índice das coleções e subcoleções ativas no Firestore.',
             categoryLabel: 'Schema',
+          }),
+          makeJsonFileNode('file-update-specs', 'implemented-update-specs.json', IMPLEMENTED_UPDATE_SPECS, {
+            description: 'Especificação dos recursos implementados indexados por ID Update (WAL.15.C.160721.7EA).',
+            categoryLabel: 'WAL.15.C.160721.7EA',
           }),
           {
             id: 'cfg-json-dispatch',
@@ -607,6 +634,7 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
     communityUsers,
     auditLogs,
     systemUpdates,
+    jsonImages,
     firebaseStatus,
     onNavigateToArticle,
     onNavigateToPage,

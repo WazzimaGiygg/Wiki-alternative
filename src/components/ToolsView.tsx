@@ -33,6 +33,7 @@ import {
   Wrench,
   Key,
   Bot,
+  FileJson,
 } from 'lucide-react';
 import { AppTheme, CustomToolConfig, UserProfile, WikiArticle, WikiPage } from '../types';
 import { StorageService } from '../services/storageService';
@@ -48,6 +49,9 @@ import { BotAgentDashboard } from './BotAgentDashboard';
 const AntiplagiarismTccView = React.lazy(() =>
   import('./AntiplagiarismTccView').then((m) => ({ default: m.AntiplagiarismTccView }))
 );
+const ImageEditorView = React.lazy(() =>
+  import('./ImageEditorView').then((m) => ({ default: m.ImageEditorView }))
+);
 import { CustomInteractiveToolRunner } from './CustomInteractiveToolRunner';
 import { ExtensionManager } from '../core/ExtensionManager';
 
@@ -57,6 +61,8 @@ interface ToolsViewProps {
   onNavigateHome?: () => void;
   onOpenEditor?: (title?: string) => void;
   onNavigateToExtensions?: () => void;
+  onNavigateToFile?: (fileName: string) => void;
+  onNotify?: (message: string, type: 'success' | 'warning' | 'info') => void;
   currentUser?: UserProfile | null;
   onOpenNotebook?: () => void;
   onOpenPremiumModal?: (quotaType?: 'chats' | 'images' | 'notebook') => void;
@@ -66,7 +72,7 @@ interface ToolsViewProps {
   onOpenBotAudit?: () => void;
 }
 
-export type ToolTab = 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'gemini-assistant' | 'gemini-api-key' | 'bot-agent' | 'anti-plagio' | string;
+export type ToolTab = 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'gemini-assistant' | 'gemini-api-key' | 'bot-agent' | 'anti-plagio' | 'image-editor' | string;
 
 // ==========================================
 // AVISO DE EXTENSÃO DE FERRAMENTA DESATIVADA
@@ -442,6 +448,8 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   onNavigateHome,
   onOpenEditor,
   onNavigateToExtensions,
+  onNavigateToFile,
+  onNotify,
   currentUser,
   onOpenNotebook,
   onOpenPremiumModal,
@@ -929,6 +937,35 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             )}
           </button>
 
+          {/* Aba 11: Editor de Imagens JSON (WAL.15.C.1607.7EA) */}
+          <button
+            id="tab-btn-image-editor"
+            onClick={() => setActiveTab('image-editor')}
+            className={`p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+              activeTab === 'image-editor'
+                ? 'border-emerald-500 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 ring-2 ring-emerald-400/20'
+                : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`p-2 rounded-xl shrink-0 ${
+                  activeTab === 'image-editor'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                <FileJson size={18} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold truncate">Editor de Imagens</div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate font-mono">
+                  WAL.15.C.1607.7EA
+                </div>
+              </div>
+            </div>
+          </button>
+
           {/* Abas Dinâmicas de Ferramentas de Extensões Instaladas */}
           {customTools.map((ct) => {
             const isSelected = activeTab === ct.toolId || activeTab === `custom-${ct.toolId}`;
@@ -1094,6 +1131,19 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             onNavigateToExtensions={onNavigateToExtensions}
           />
         )
+      )}
+
+      {/* Renderização do Editor de Imagens JSON (WAL.15.C.1607.7EA) */}
+      {activeTab === 'image-editor' && (
+        <React.Suspense fallback={<div className="p-8 text-center text-slate-500 font-mono text-xs">Carregando Editor de Imagens JSON (WAL.15.C.1607.7EA)...</div>}>
+          <ImageEditorView
+            theme={theme}
+            currentUser={currentUser}
+            onOpenEditor={onOpenEditor}
+            onNavigateToFile={onNavigateToFile}
+            onNotify={onNotify}
+          />
+        </React.Suspense>
       )}
 
       {/* Renderização de Ferramentas Customizadas de Extensão */}

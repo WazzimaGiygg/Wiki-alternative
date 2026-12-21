@@ -901,6 +901,115 @@ service cloud.firestore {
     }
 
     // =========================================================================
+    // IMAGENS EXPORTADAS EM JSON — EDITOR DE IMAGENS (WAL.15.C.1607.7EA)
+    // Público para leitura em artigos (sem PII); escrita autenticada validada
+    // =========================================================================
+    match /wiki_json_images/{imageId} {
+      function isValidJsonImageDocId(id) {
+        return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      }
+
+      function isValidJsonImageAdjustments(adj) {
+        return adj is map &&
+          adj.keys().hasAll(['brightness', 'contrast', 'saturation', 'grayscale', 'invert', 'blur']) &&
+          adj.keys().hasOnly(['brightness', 'contrast', 'saturation', 'grayscale', 'invert', 'blur']) &&
+          adj.brightness is number && adj.brightness >= 0 && adj.brightness <= 200 &&
+          adj.contrast is number && adj.contrast >= 0 && adj.contrast <= 200 &&
+          adj.saturation is number && adj.saturation >= 0 && adj.saturation <= 200 &&
+          adj.grayscale is number && adj.grayscale >= 0 && adj.grayscale <= 100 &&
+          adj.invert is number && adj.invert >= 0 && adj.invert <= 100 &&
+          adj.blur is number && adj.blur >= 0 && adj.blur <= 20;
+      }
+
+      function isValidJsonImageTransform(tr) {
+        return tr is map &&
+          tr.keys().hasAll(['rotation', 'flipX', 'flipY']) &&
+          tr.keys().hasOnly(['rotation', 'flipX', 'flipY']) &&
+          tr.rotation is number && tr.rotation >= 0 && tr.rotation <= 360 &&
+          tr.flipX is bool &&
+          tr.flipY is bool;
+      }
+
+      function isValidJsonImage(data, docId) {
+        return data.keys().hasAll([
+            'id', 'format', 'schemaVersion', 'updateId', 'name', 'title',
+            'description', 'mimeType', 'outputFormat', 'quality',
+            'width', 'height', 'originalWidth', 'originalHeight', 'resizeApplied',
+            'sizeBytes', 'dataUrl', 'thumbnailSm', 'adjustments', 'transform',
+            'license', 'author', 'source', 'categories',
+            'uploadedBy', 'uploadedByUid', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'id', 'format', 'schemaVersion', 'updateId', 'name', 'title',
+            'description', 'mimeType', 'outputFormat', 'quality',
+            'width', 'height', 'originalWidth', 'originalHeight', 'resizeApplied',
+            'sizeBytes', 'dataUrl', 'thumbnailSm', 'adjustments', 'transform',
+            'license', 'author', 'source', 'categories',
+            'uploadedBy', 'uploadedByUid', 'createdAt', 'updatedAt'
+          ]) &&
+          data.id is string && data.id == docId && data.id.size() <= 128 &&
+          data.format == 'wzzm-image-json' &&
+          data.schemaVersion == '1.0' &&
+          data.updateId is string && data.updateId.size() >= 3 && data.updateId.size() <= 64 &&
+          data.name is string && data.name.size() >= 3 && data.name.size() <= 180 &&
+          data.title is string && data.title.size() >= 3 && data.title.size() <= 200 &&
+          data.description is string && data.description.size() <= 2000 &&
+          data.mimeType == 'application/json' &&
+          data.outputFormat in ['image/webp', 'image/png', 'image/jpeg'] &&
+          data.quality is number && data.quality >= 0.1 && data.quality <= 1 &&
+          data.width is number && data.width >= 16 && data.width <= 2048 &&
+          data.height is number && data.height >= 16 && data.height <= 2048 &&
+          data.originalWidth is number && data.originalWidth >= 1 && data.originalWidth <= 8192 &&
+          data.originalHeight is number && data.originalHeight >= 1 && data.originalHeight <= 8192 &&
+          data.resizeApplied is bool &&
+          data.sizeBytes is number && data.sizeBytes > 0 && data.sizeBytes <= 950000 &&
+          data.dataUrl is string && data.dataUrl.size() > 20 && data.dataUrl.size() <= 850000 &&
+          data.dataUrl.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$') &&
+          data.thumbnailSm is string && data.thumbnailSm.size() > 20 && data.thumbnailSm.size() <= 120000 &&
+          data.thumbnailSm.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$') &&
+          isValidJsonImageAdjustments(data.adjustments) &&
+          isValidJsonImageTransform(data.transform) &&
+          data.license in ['cc-by-sa-4.0', 'cc-by-4.0', 'cc0-public-domain', 'gfdl', 'fair-use', 'own-work', 'copyrighted-permission'] &&
+          data.author is string && data.author.size() >= 2 && data.author.size() <= 160 &&
+          data.source is string && data.source.size() >= 2 && data.source.size() <= 300 &&
+          data.categories is list && data.categories.size() <= 12 &&
+          (data.categories.size() == 0 || data.categories[0] is string) &&
+          data.uploadedBy is string && data.uploadedBy.size() >= 1 && data.uploadedBy.size() <= 160 &&
+          data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128 &&
+          data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64 &&
+          data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64;
+      }
+
+      allow get: if isValidJsonImageDocId(imageId);
+      allow list: if true; // Ativos enciclopédicos públicos sem PII
+      allow create: if isValidJsonImageDocId(imageId) &&
+        isNotBanned() &&
+        isValidJsonImage(request.resource.data, imageId) &&
+        request.resource.data.uploadedByUid == request.auth.uid;
+      allow update: if isValidJsonImageDocId(imageId) &&
+        isNotBanned() &&
+        isValidJsonImage(request.resource.data, imageId) &&
+        request.resource.data.id == resource.data.id &&
+        request.resource.data.uploadedByUid == resource.data.uploadedByUid &&
+        request.resource.data.createdAt == resource.data.createdAt && (
+          (
+            resource.data.uploadedByUid == request.auth.uid &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'title', 'description', 'outputFormat', 'quality',
+              'width', 'height', 'originalWidth', 'originalHeight', 'resizeApplied',
+              'sizeBytes', 'dataUrl', 'thumbnailSm', 'adjustments', 'transform',
+              'license', 'author', 'source', 'categories', 'updatedAt'
+            ])
+          ) ||
+          isAdmin()
+        );
+      allow delete: if isValidJsonImageDocId(imageId) && (
+        isAdmin() ||
+        (isNotBanned() && resource.data.uploadedByUid == request.auth.uid)
+      );
+    }
+
+    // =========================================================================
     // FALLBACK DE SEGURANÇA: DEFAULT DENY TOTAL
     // =========================================================================
     match /{document=**} {

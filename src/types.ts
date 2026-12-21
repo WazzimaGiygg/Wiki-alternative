@@ -871,6 +871,59 @@ export interface UploadFileInput {
 }
 
 // ==========================================
+// EDITOR DE IMAGENS JSON (WAL.15.C.1607.7EA)
+// ==========================================
+
+export type JsonImageOutputFormat = 'image/webp' | 'image/png' | 'image/jpeg';
+
+export interface JsonImageAdjustments {
+  brightness: number; // 0 - 200 (100 = normal)
+  contrast: number; // 0 - 200 (100 = normal)
+  saturation: number; // 0 - 200 (100 = normal)
+  grayscale: number; // 0 - 100
+  invert: number; // 0 - 100
+  blur: number; // 0 - 20 px
+}
+
+export interface JsonImageTransform {
+  rotation: number; // graus (0, 90, 180, 270)
+  flipX: boolean;
+  flipY: boolean;
+}
+
+export interface JsonImageDocument {
+  id: string;
+  format: 'wzzm-image-json';
+  schemaVersion: '1.0';
+  updateId: 'WAL.15.C.1607.7EA';
+  name: string; // Ex: Diagrama_Editado.json
+  title: string; // Ex: Arquivo:Diagrama_Editado.json
+  description: string;
+  mimeType: 'application/json';
+  outputFormat: JsonImageOutputFormat;
+  quality: number; // 0.1 - 1.0
+  width: number;
+  height: number;
+  originalWidth: number;
+  originalHeight: number;
+  resizeApplied: boolean;
+  sizeBytes: number;
+  dataUrl: string; // Imagem raster final codificada em base64 (limitada p/ Firestore < 1 MiB)
+  thumbnailSm: string;
+  adjustments: JsonImageAdjustments;
+  transform: JsonImageTransform;
+  license: WikiFileLicense;
+  author: string;
+  source: string;
+  categories: string[];
+  uploadedBy: string;
+  uploadedByUid: string;
+  createdAt: string;
+  updatedAt: string;
+  storageTarget?: 'firestore' | 'local_fallback';
+}
+
+// ==========================================
 // SISTEMA DE NAMESPACES, PÁGINAS E TEMPLATES
 // ==========================================
 

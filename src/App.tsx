@@ -376,7 +376,7 @@ export default function App() {
   const [uploadInitialTargetName, setUploadInitialTargetName] = useState<string>('');
   const [ucocInitialTab, setUcocInitialTab] = useState<'principles' | 'new-report' | 'track' | 'cases'>('principles');
   const [ucocInitialProtocol, setUcocInitialProtocol] = useState<string>('');
-  const [toolsInitialTab, setToolsInitialTab] = useState<'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio'>('weather');
+  const [toolsInitialTab, setToolsInitialTab] = useState<'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio' | 'image-editor'>('weather');
   const [editingEthicsInitialTab, setEditingEthicsInitialTab] = useState<'principles' | 'lgpd' | 'gdpr' | 'free_expression' | 'bpv' | 'enforcement' | 'checklist'>('principles');
   const [firebaseEthicsInitialTab, setFirebaseEthicsInitialTab] = useState<'firebase_ethics' | 'firebase_terms' | 'no_wikimedia' | 'chronus_abuses' | 'checklist'>('firebase_ethics');
   const [realNamesLgpdInitialTab, setRealNamesLgpdInitialTab] = useState<'prohibition' | 'lgpd_alignment' | 'anonymization' | 'checklist'>('prohibition');
@@ -2362,6 +2362,10 @@ export default function App() {
               initialTargetName={uploadInitialTargetName}
               onNavigateToFile={handleNavigateToFile}
               onNavigateToGallery={() => handleNavigate('files-list')}
+              onOpenImageEditor={() => {
+                setToolsInitialTab('image-editor');
+                handleNavigate('tools');
+              }}
               onNotify={handleNotify}
             />
           )}
@@ -2383,6 +2387,10 @@ export default function App() {
               user={user}
               onNavigateToFile={handleNavigateToFile}
               onNavigateToUpload={() => handleNavigateToUpload()}
+              onOpenImageEditor={() => {
+                setToolsInitialTab('image-editor');
+                handleNavigate('tools');
+              }}
             />
           )}
 
@@ -2802,6 +2810,8 @@ export default function App() {
               onOpenBotAudit={() => handleNavigate('bot-audit')}
               onNavigateHome={() => handleNavigate('hub')}
               onNavigateToExtensions={() => handleNavigate('admin-extensions')}
+              onNavigateToFile={handleNavigateToFile}
+              onNotify={handleNotify}
               onOpenNotebook={handleOpenNotebookModal}
               onOpenPremiumModal={handleOpenPremiumModal}
               onOpenEditor={(contentOrTitle) => {

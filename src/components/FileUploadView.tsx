@@ -23,12 +23,19 @@ import {
 } from 'lucide-react';
 import { UserProfile, WikiFileLicense, UploadFileInput, WikiFile } from '../types';
 import { FileStorageService, LICENSE_DEFINITIONS, WIKIWORLDWEB_UPLOAD_RULES } from '../services/fileStorageService';
+import {
+  JSON_IMAGE_UPDATE_ID,
+  JsonImageService,
+  parseJsonImagePayload,
+} from '../services/jsonImageService';
+import { JsonImageDocument } from '../types';
 
 interface FileUploadViewProps {
   user: UserProfile | null;
   initialTargetName?: string;
   onNavigateToFile: (fileName: string) => void;
   onNavigateToGallery: () => void;
+  onOpenImageEditor?: () => void;
   onNotify?: (message: string, type: 'success' | 'warning' | 'info') => void;
 }
 
@@ -37,8 +44,10 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
   initialTargetName = '',
   onNavigateToFile,
   onNavigateToGallery,
+  onOpenImageEditor,
   onNotify,
 }) => {
+  const [importedJsonDoc, setImportedJsonDoc] = useState<JsonImageDocument | null>(null);
   // Form State
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -101,10 +110,42 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
   };
 
   const handleFileSelect = (file: File) => {
+    // Suporte para arquivos de imagem exportados em JSON (WAL.15.C.1607.7EA)
+    if (file.type === 'application/json' || file.name.toLowerCase().endsWith('.json')) {
+      const jsonReader = new FileReader();
+      jsonReader.onload = () => {
+        const parsed = parseJsonImagePayload(String(jsonReader.result || ''));
+        if (!parsed.valid || !parsed.document) {
+          setErrorMessage(
+            parsed.error ||
+              `Arquivo JSON inválido. Exporte um arquivo de imagem válido pelo Editor de Imagens (${JSON_IMAGE_UPDATE_ID}).`
+          );
+          setImportedJsonDoc(null);
+          return;
+        }
+        const doc = parsed.document;
+        setImportedJsonDoc(doc);
+        setSelectedFile(file);
+        setPreviewUrl(doc.dataUrl);
+        setDimensions({ width: doc.width, height: doc.height });
+        setTargetName(doc.name);
+        if (!description && doc.description) setDescription(doc.description);
+        if (doc.license) setLicense(doc.license);
+        if (doc.author) setAuthor(doc.author);
+        if (doc.source) setSource(doc.source);
+        if (doc.categories?.length) setCategoriesText(doc.categories.join(', '));
+        setErrorMessage(null);
+      };
+      jsonReader.readAsText(file);
+      return;
+    }
+
+    setImportedJsonDoc(null);
+
     // Validar tipo de arquivo
     const validMimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml'];
     if (!validMimes.includes(file.type) && !file.name.match(/\.(jpe?g|png|gif|webp|svg)$/i)) {
-      setErrorMessage('Formato de arquivo não suportado. Por favor, envie imagens nos formatos PNG, JPG, JPEG, GIF, SVG ou WebP.');
+      setErrorMessage('Formato de arquivo não suportado. Por favor, envie imagens nos formatos PNG, JPG, JPEG, GIF, SVG, WebP ou JSON exportado pelo Editor de Imagens.');
       return;
     }
 
@@ -197,6 +238,45 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
       return;
     }
 
+    // Se for arquivo de imagem exportado em JSON (WAL.15.C.1607.7EA), anexa via JsonImageService
+    if (importedJsonDoc) {
+      setIsUploading(true);
+      try {
+        const categories = categoriesText
+          .split(',')
+          .map((c) => c.trim())
+          .filter((c) => c.length > 0);
+        const res = await JsonImageService.saveJsonImage(
+          {
+            ...importedJsonDoc,
+            name: targetName.trim(),
+            description: description.trim() || importedJsonDoc.description,
+            license,
+            author: author.trim(),
+            source: source.trim(),
+            categories: categories.length > 0 ? categories : importedJsonDoc.categories,
+          },
+          user
+        );
+        if (!res.success || !res.wikiFile) {
+          setErrorMessage(res.error || 'Erro ao anexar imagem JSON no banco de dados.');
+        } else {
+          setSuccessFile(res.wikiFile);
+          if (onNotify) {
+            onNotify(
+              `Imagem JSON "${res.wikiFile.name}" anexada (${res.savedToFirestore ? 'Firestore' : 'Local'})! Pronta para uso em artigos.`,
+              'success'
+            );
+          }
+        }
+      } catch (err: any) {
+        setErrorMessage(err?.message || 'Erro ao anexar imagem JSON.');
+      } finally {
+        setIsUploading(false);
+      }
+      return;
+    }
+
     // Se o plano configurado for Spark e o usuário estiver no modo cloud restrito:
     if (firebasePlan === 'spark') {
       const sparkError = FileStorageService.getSparkPlanErrorMessage();
@@ -268,13 +348,26 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={onNavigateToGallery}
-          className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-750 transition flex items-center gap-1.5 shadow-xs"
-        >
-          <ImageIcon className="w-4 h-4 text-slate-500" />
-          <span>Ver Galeria de Ficheiros</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenImageEditor && (
+            <button
+              type="button"
+              onClick={onOpenImageEditor}
+              className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition flex items-center gap-1.5"
+              title={`Editor de Imagens JSON (${JSON_IMAGE_UPDATE_ID})`}
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Editor JSON ({JSON_IMAGE_UPDATE_ID})</span>
+            </button>
+          )}
+          <button
+            onClick={onNavigateToGallery}
+            className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-750 transition flex items-center gap-1.5 shadow-xs"
+          >
+            <ImageIcon className="w-4 h-4 text-slate-500" />
+            <span>Ver Galeria de Ficheiros</span>
+          </button>
+        </div>
       </div>
 
       {/* PAINEL DE REGRAS MANDATÓRIAS (PROIBIÇÃO DE WIKIMEDIA COMMONS & WIKIPÉDIA) */}
@@ -495,7 +588,7 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
               type="file"
               ref={fileInputRef}
               onChange={(e) => e.target.files && e.target.files.length > 0 && handleFileSelect(e.target.files[0])}
-              accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
+              accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml,application/json,.json"
               className="hidden"
             />
 

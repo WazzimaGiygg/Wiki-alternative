@@ -22,12 +22,14 @@ interface FilesGalleryViewProps {
   user: UserProfile | null;
   onNavigateToFile: (fileName: string) => void;
   onNavigateToUpload: () => void;
+  onOpenImageEditor?: () => void;
 }
 
 export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
   user,
   onNavigateToFile,
   onNavigateToUpload,
+  onOpenImageEditor,
 }) => {
   const [files, setFiles] = useState<WikiFile[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -96,13 +98,25 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={onNavigateToUpload}
-          className="px-4 py-2 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition flex items-center gap-1.5 shadow-xs"
-        >
-          <Upload className="w-4 h-4" />
-          <span>Carregar Novo Ficheiro</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenImageEditor && (
+            <button
+              onClick={onOpenImageEditor}
+              className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition flex items-center gap-1.5"
+              title="Abrir Editor de Imagens JSON (WAL.15.C.1607.7EA)"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>Editor JSON</span>
+            </button>
+          )}
+          <button
+            onClick={onNavigateToUpload}
+            className="px-4 py-2 text-xs font-bold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition flex items-center gap-1.5 shadow-xs"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Carregar Novo Ficheiro</span>
+          </button>
+        </div>
       </div>
 
       {/* Filters & Search Bar */}
