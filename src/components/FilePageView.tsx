@@ -24,9 +24,16 @@ import {
   Link2,
   Info,
   Scale,
+  FileJson,
 } from 'lucide-react';
-import { WikiFile, WikiFileVersion, UserProfile, WikiArticle } from '../types';
+import { WikiFile, WikiFileVersion, UserProfile, WikiArticle, JsonImageDocument } from '../types';
 import { FileStorageService, LICENSE_DEFINITIONS } from '../services/fileStorageService';
+import {
+  JsonImageService,
+  JSON_IMAGE_UPDATE_ID,
+  resizeJsonImageDataUrl,
+} from '../services/jsonImageService';
+import { JsonImageResizePanel } from './JsonImageResizePanel';
 import { parseWikitext } from '../utils/wikitextParser';
 import { buildUidPermalink } from '../utils/urlRouter';
 
@@ -37,6 +44,7 @@ interface FilePageViewProps {
   onNavigateToArticle: (articleId: string) => void;
   onNavigateToUpload: (targetName?: string) => void;
   onNavigateToGallery: () => void;
+  onOpenInImageEditor?: (fileName: string) => void;
   onNotify?: (message: string, type: 'success' | 'warning' | 'info') => void;
 }
 
@@ -47,6 +55,7 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
   onNavigateToArticle,
   onNavigateToUpload,
   onNavigateToGallery,
+  onOpenInImageEditor,
   onNotify,
 }) => {
   const [file, setFile] = useState<WikiFile | null>(null);
@@ -63,10 +72,18 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
   const [isUploadingVersion, setIsUploadingVersion] = useState<boolean>(false);
   const [versionError, setVersionError] = useState<string | null>(null);
 
+  // JSON resize state
+  const [showResizeJsonPanel, setShowResizeJsonPanel] = useState<boolean>(false);
+  const [isResizingJson, setIsResizingJson] = useState<boolean>(false);
+  const [jsonDocForResize, setJsonDocForResize] = useState<JsonImageDocument | null>(null);
+  const [jsonResizeSourceUrl, setJsonResizeSourceUrl] = useState<string | null>(null);
+  const [jsonResizeError, setJsonResizeError] = useState<string | null>(null);
+
   // Load file details
   useEffect(() => {
     const load = async () => {
       setIsLoading(true);
+      await JsonImageService.listJsonImages().catch(() => {});
       const found = await FileStorageService.getFileByName(fileName);
       setFile(found);
       setIsLoading(false);
@@ -125,6 +142,75 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
       setVersionError(err.message || 'Erro inesperado ao carregar nova versão.');
     } finally {
       setIsUploadingVersion(false);
+    }
+  };
+
+  const handleToggleResizeJson = async () => {
+    if (!file) return;
+    if (showResizeJsonPanel) {
+      setShowResizeJsonPanel(false);
+      setJsonResizeError(null);
+      return;
+    }
+    setJsonResizeError(null);
+    const list = await JsonImageService.listJsonImages();
+    const match = list.find(
+      (img) => img.id === file.id || img.name.toLowerCase() === file.name.toLowerCase()
+    );
+    if (!match) {
+      setJsonResizeError('Não foi possível localizar os dados JSON desta imagem para redimensionar.');
+      setShowResizeJsonPanel(true);
+      return;
+    }
+    setJsonDocForResize(match);
+    setJsonResizeSourceUrl(match.dataUrl);
+    setShowResizeJsonPanel(true);
+  };
+
+  const handleApplyJsonResize = async (targetWidth: number, targetHeight: number) => {
+    if (!jsonDocForResize || !jsonResizeSourceUrl) return;
+    setIsResizingJson(true);
+    setJsonResizeError(null);
+    try {
+      const resized = await resizeJsonImageDataUrl(
+        jsonResizeSourceUrl,
+        targetWidth,
+        targetHeight,
+        jsonDocForResize.outputFormat || 'image/webp',
+        jsonDocForResize.quality ?? 0.86
+      );
+      const origW = jsonDocForResize.originalWidth || jsonDocForResize.width;
+      const origH = jsonDocForResize.originalHeight || jsonDocForResize.height;
+      const updatedDoc: JsonImageDocument = {
+        ...jsonDocForResize,
+        width: resized.width,
+        height: resized.height,
+        originalWidth: origW,
+        originalHeight: origH,
+        resizeApplied: resized.width !== origW || resized.height !== origH,
+        outputFormat: resized.outputFormat,
+        quality: resized.quality,
+        dataUrl: resized.dataUrl,
+        thumbnailSm: resized.thumbnailSm,
+        updatedAt: new Date().toISOString(),
+      };
+      const saveRes = await JsonImageService.saveJsonImage(updatedDoc, user);
+      if (!saveRes.success || !saveRes.document || !saveRes.wikiFile) {
+        setJsonResizeError(saveRes.error || 'Falha ao salvar imagem JSON redimensionada.');
+        return;
+      }
+      setJsonDocForResize(saveRes.document);
+      setFile(saveRes.wikiFile);
+      if (onNotify) {
+        onNotify(
+          `Imagem JSON "${saveRes.wikiFile.name}" redimensionada para ${saveRes.document.width}×${saveRes.document.height}px!`,
+          'success'
+        );
+      }
+    } catch (err: any) {
+      setJsonResizeError(err?.message || 'Erro ao redimensionar imagem JSON.');
+    } finally {
+      setIsResizingJson(false);
     }
   };
 
@@ -215,6 +301,7 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-1">
             {file.width} × {file.height} pixels • {FileStorageService.formatBytes(file.sizeBytes)} • Formato {file.mimeType}
+            {file.mimeType === 'application/json' ? ` • ${JSON_IMAGE_UPDATE_ID}` : ''}
           </p>
         </div>
 
@@ -240,6 +327,30 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
             )}
           </button>
 
+          {file.mimeType === 'application/json' && (
+            <button
+              onClick={() => void handleToggleResizeJson()}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition flex items-center gap-1.5 cursor-pointer ${
+                showResizeJsonPanel
+                  ? 'border-emerald-500 bg-emerald-600 text-white'
+                  : 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'
+              }`}
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span>Redimensionar JSON</span>
+            </button>
+          )}
+
+          {file.mimeType === 'application/json' && onOpenInImageEditor && (
+            <button
+              onClick={() => onOpenInImageEditor(file.name)}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 transition flex items-center gap-1.5"
+            >
+              <FileJson className="w-3.5 h-3.5" />
+              <span>Editar no Editor JSON</span>
+            </button>
+          )}
+
           <button
             onClick={() => setShowNewVersionModal(true)}
             className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 transition flex items-center gap-1.5 shadow-xs"
@@ -248,16 +359,39 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
             <span>Carregar nova versão</span>
           </button>
 
-          <a
-            href={file.url}
-            download={file.name}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition flex items-center gap-1.5 shadow-xs"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Baixar Imagem</span>
-          </a>
+          {file.mimeType === 'application/json' ? (
+            <button
+              onClick={async () => {
+                const list = await JsonImageService.listJsonImages();
+                const match = list.find(
+                  (img) => img.id === file.id || img.name.toLowerCase() === file.name.toLowerCase()
+                );
+                if (match) {
+                  JsonImageService.downloadJsonImage(match);
+                } else {
+                  const a = document.createElement('a');
+                  a.href = file.url;
+                  a.download = file.name.replace(/\.json$/i, '.png');
+                  a.click();
+                }
+              }}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white transition flex items-center gap-1.5 shadow-xs"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Baixar JSON</span>
+            </button>
+          ) : (
+            <a
+              href={file.url}
+              download={file.name}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white transition flex items-center gap-1.5 shadow-xs"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Baixar Imagem</span>
+            </a>
+          )}
 
           {user && (user.role === 'admin' || user.role === 'moderador') && (
             <button
@@ -270,6 +404,28 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* PAINEL DE REDIMENSIONAMENTO DE IMAGEM JSON */}
+      {showResizeJsonPanel && file.mimeType === 'application/json' && (
+        <div className="mb-6 space-y-2">
+          {jsonResizeError && (
+            <div className="px-3 py-2 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-800 dark:text-rose-200">
+              {jsonResizeError}
+            </div>
+          )}
+          {jsonDocForResize && (
+            <JsonImageResizePanel
+              title={`Redimensionar ${file.name}`}
+              currentWidth={jsonDocForResize.width}
+              currentHeight={jsonDocForResize.height}
+              originalWidth={jsonDocForResize.originalWidth || jsonDocForResize.width}
+              originalHeight={jsonDocForResize.originalHeight || jsonDocForResize.height}
+              isApplying={isResizingJson}
+              onApplyResize={handleApplyJsonResize}
+            />
+          )}
+        </div>
+      )}
 
       {/* MULTIMEDIA VIEWER & THUMBNAIL SELECTOR */}
       <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs mb-8">

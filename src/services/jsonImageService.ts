@@ -134,9 +134,149 @@ function clampNumber(val: unknown, min: number, max: number, fallback: number): 
   return Math.max(min, Math.min(max, num));
 }
 
-export function parseJsonImagePayload(raw: string | object): {
+function detectRawBase64ImageMime(str: string): 'image/png' | 'image/jpeg' | 'image/webp' | null {
+  const cleaned = str.replace(/\s+/g, '');
+  if (cleaned.length < 24 || !/^[A-Za-z0-9+/=]+$/.test(cleaned)) return null;
+  if (cleaned.startsWith('iVBORw0KGgo')) return 'image/png';
+  if (cleaned.startsWith('/9j/')) return 'image/jpeg';
+  if (cleaned.startsWith('UklGR')) return 'image/webp';
+  return null;
+}
+
+function renderPixelGridToDataUrl(
+  pixels: unknown,
+  widthHint?: number,
+  heightHint?: number
+): { dataUrl: string; width: number; height: number } | null {
+  if (typeof document === 'undefined' || !Array.isArray(pixels) || pixels.length === 0) {
+    return null;
+  }
+
+  let rows = 0;
+  let cols = 0;
+  let getColor: (x: number, y: number) => string;
+
+  if (Array.isArray(pixels[0])) {
+    const matrix = pixels as unknown[][];
+    rows = matrix.length;
+    cols = Math.max(...matrix.map((r) => (Array.isArray(r) ? r.length : 0)));
+    getColor = (x, y) => {
+      const val = matrix[y]?.[x];
+      return typeof val === 'string' ? val : '';
+    };
+  } else {
+    const w = Math.round(Number(widthHint) || Math.sqrt(pixels.length));
+    const h = Math.round(Number(heightHint) || Math.ceil(pixels.length / Math.max(1, w)));
+    cols = w;
+    rows = h;
+    getColor = (x, y) => {
+      const val = pixels[y * cols + x];
+      return typeof val === 'string' ? val : '';
+    };
+  }
+
+  if (cols < 1 || rows < 1 || cols > 512 || rows > 512) {
+    return null;
+  }
+
+  // Escala pixels pequenos para ficarem nítidos e dentro de [16, 2048]
+  const minDim = Math.min(cols, rows);
+  const scale = minDim < 16 ? Math.ceil(16 / minDim) : Math.max(1, Math.min(16, Math.floor(512 / Math.max(cols, rows))));
+  const outW = Math.max(16, Math.min(2048, cols * scale));
+  const outH = Math.max(16, Math.min(2048, rows * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const cellW = outW / cols;
+  const cellH = outH / rows;
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const color = getColor(x, y).trim();
+      if (!color || color.toLowerCase() === 'transparent') continue;
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.floor(x * cellW), Math.floor(y * cellH), Math.ceil(cellW), Math.ceil(cellH));
+    }
+  }
+
+  const dataUrl = canvas.toDataURL('image/png');
+  return DATA_URL_REGEX.test(dataUrl) ? { dataUrl, width: outW, height: outH } : null;
+}
+
+function extractImageDataUrlFromObject(parsed: any): {
+  dataUrl: string;
+  width?: number;
+  height?: number;
+  importedFromExternal: boolean;
+} | null {
+  const candidates = [
+    parsed.dataUrl,
+    parsed.dataURL,
+    parsed.imageData,
+    parsed.image,
+    parsed.imagem,
+    parsed.src,
+    parsed.url,
+    parsed.base64,
+    parsed.img,
+    parsed.content,
+    parsed.data?.dataUrl,
+    parsed.data?.image,
+    parsed.data?.base64,
+  ];
+
+  const isNative = parsed.format === 'wzzm-image-json' && parsed.schemaVersion === '1.0';
+
+  for (const cand of candidates) {
+    if (typeof cand !== 'string') continue;
+    const trimmed = cand.trim();
+    if (!trimmed) continue;
+
+    if (DATA_URL_REGEX.test(trimmed)) {
+      return { dataUrl: trimmed, importedFromExternal: !isNative };
+    }
+
+    const detectedMime = detectRawBase64ImageMime(trimmed);
+    if (detectedMime) {
+      const cleaned = trimmed.replace(/\s+/g, '');
+      return {
+        dataUrl: `data:${detectedMime};base64,${cleaned}`,
+        importedFromExternal: true,
+      };
+    }
+  }
+
+  // Suporte para arquivos JSON de grade de pixels (ex: pixel art exportado)
+  const pixelSource = parsed.pixels || parsed.matrix || parsed.grid || parsed.data?.pixels;
+  if (pixelSource) {
+    const rendered = renderPixelGridToDataUrl(
+      pixelSource,
+      parsed.width ?? parsed.largura ?? parsed.data?.width,
+      parsed.height ?? parsed.altura ?? parsed.data?.height
+    );
+    if (rendered) {
+      return {
+        dataUrl: rendered.dataUrl,
+        width: rendered.width,
+        height: rendered.height,
+        importedFromExternal: true,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function parseJsonImagePayload(
+  raw: string | object,
+  fallbackFileName?: string
+): {
   valid: boolean;
   document?: JsonImageDocument;
+  importedFromExternal?: boolean;
   error?: string;
 } {
   let parsed: any;
@@ -150,36 +290,61 @@ export function parseJsonImagePayload(raw: string | object): {
     parsed = raw;
   }
 
-  if (!parsed || typeof parsed !== 'object') {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { valid: false, error: 'Estrutura JSON inválida para imagem exportada.' };
   }
 
-  if (parsed.format !== 'wzzm-image-json' || parsed.schemaVersion !== '1.0') {
+  const isNative = parsed.format === 'wzzm-image-json' && parsed.schemaVersion === '1.0';
+
+  if (isNative) {
+    const nativeDataUrl = typeof parsed.dataUrl === 'string' ? parsed.dataUrl.trim() : '';
+    if (!DATA_URL_REGEX.test(nativeDataUrl)) {
+      return {
+        valid: false,
+        error: 'O campo "dataUrl" do JSON deve ser uma imagem base64 válida (PNG, JPEG ou WebP).',
+      };
+    }
+  }
+
+  const extracted = extractImageDataUrlFromObject(parsed);
+  if (!extracted) {
     return {
       valid: false,
-      error: 'Formato JSON não reconhecido. Esperado "format": "wzzm-image-json" e "schemaVersion": "1.0".',
+      error:
+        'Não foi encontrada uma imagem válida neste JSON. Suportamos "dataUrl"/"image"/"base64" (PNG, JPEG ou WebP) e matrizes de "pixels".',
     };
   }
 
-  const dataUrl = typeof parsed.dataUrl === 'string' ? parsed.dataUrl.trim() : '';
-  if (!DATA_URL_REGEX.test(dataUrl)) {
-    return {
-      valid: false,
-      error: 'O campo "dataUrl" do JSON deve ser uma imagem base64 válida (PNG, JPEG ou WebP).',
-    };
-  }
+  const dataUrl = extracted.dataUrl;
+  const widthHint = parsed.width ?? parsed.largura ?? parsed.dimensions?.width ?? extracted.width;
+  const heightHint = parsed.height ?? parsed.altura ?? parsed.dimensions?.height ?? extracted.height;
+  const width = Math.round(clampNumber(widthHint, 16, 2048, 512));
+  const height = Math.round(clampNumber(heightHint, 16, 2048, 512));
+  const originalWidth = Math.round(clampNumber(parsed.originalWidth ?? parsed.larguraOriginal, 1, 8192, width));
+  const originalHeight = Math.round(clampNumber(parsed.originalHeight ?? parsed.alturaOriginal, 1, 8192, height));
 
-  const width = Math.round(clampNumber(parsed.width, 16, 2048, 512));
-  const height = Math.round(clampNumber(parsed.height, 16, 2048, 512));
-  const originalWidth = Math.round(clampNumber(parsed.originalWidth, 1, 8192, width));
-  const originalHeight = Math.round(clampNumber(parsed.originalHeight, 1, 8192, height));
-  const name = sanitizeJsonImageName(typeof parsed.name === 'string' ? parsed.name : 'imagem_importada.json');
+  const rawName =
+    (typeof parsed.name === 'string' && parsed.name) ||
+    (typeof parsed.fileName === 'string' && parsed.fileName) ||
+    (typeof parsed.filename === 'string' && parsed.filename) ||
+    (typeof parsed.nome === 'string' && parsed.nome) ||
+    (typeof parsed.titulo === 'string' && parsed.titulo) ||
+    (typeof parsed.title === 'string' && parsed.title) ||
+    fallbackFileName ||
+    'imagem_importada.json';
+  const name = sanitizeJsonImageName(rawName);
+
   const rawLicense = parsed.license as WikiFileLicense;
   const license: WikiFileLicense = VALID_LICENSES.includes(rawLicense) ? rawLicense : 'own-work';
   const rawOutputFormat = parsed.outputFormat as JsonImageOutputFormat;
+  const detectedMimeFromDataUrl = dataUrl.startsWith('data:image/png')
+    ? 'image/png'
+    : dataUrl.startsWith('data:image/jpeg')
+    ? 'image/jpeg'
+    : 'image/webp';
   const outputFormat: JsonImageOutputFormat = VALID_OUTPUT_FORMATS.includes(rawOutputFormat)
     ? rawOutputFormat
-    : 'image/webp';
+    : detectedMimeFromDataUrl;
 
   const rawAdj = parsed.adjustments && typeof parsed.adjustments === 'object' ? parsed.adjustments : {};
   const adjustments: JsonImageAdjustments = {
@@ -215,6 +380,24 @@ export function parseJsonImagePayload(raw: string | object): {
         .slice(0, 12)
     : ['Imagens JSON', 'Editor de Imagens'];
 
+  const rawDesc =
+    (typeof parsed.description === 'string' && parsed.description) ||
+    (typeof parsed.descricao === 'string' && parsed.descricao) ||
+    (typeof parsed.caption === 'string' && parsed.caption) ||
+    (typeof parsed.legenda === 'string' && parsed.legenda) ||
+    '';
+
+  const rawAuthor =
+    (typeof parsed.author === 'string' && parsed.author.trim()) ||
+    (typeof parsed.autor === 'string' && parsed.autor.trim()) ||
+    (typeof parsed.creator === 'string' && parsed.creator.trim()) ||
+    '';
+
+  const rawSource =
+    (typeof parsed.source === 'string' && parsed.source.trim()) ||
+    (typeof parsed.fonte === 'string' && parsed.fonte.trim()) ||
+    '';
+
   const document: JsonImageDocument = {
     id,
     format: 'wzzm-image-json',
@@ -222,7 +405,7 @@ export function parseJsonImagePayload(raw: string | object): {
     updateId: JSON_IMAGE_UPDATE_ID,
     name,
     title: `Arquivo:${name}`,
-    description: typeof parsed.description === 'string' ? parsed.description.slice(0, 2000) : '',
+    description: rawDesc.slice(0, 2000),
     mimeType: 'application/json',
     outputFormat,
     quality: clampNumber(parsed.quality, 0.1, 1, 0.88),
@@ -237,8 +420,8 @@ export function parseJsonImagePayload(raw: string | object): {
     adjustments,
     transform,
     license,
-    author: typeof parsed.author === 'string' && parsed.author.trim().length >= 2 ? parsed.author.trim().slice(0, 160) : 'Editor da WikiWorldWeb',
-    source: typeof parsed.source === 'string' && parsed.source.trim().length >= 2 ? parsed.source.trim().slice(0, 300) : 'Editor de Imagens JSON (WAL.15.C.1607.7EA)',
+    author: rawAuthor.length >= 2 ? rawAuthor.slice(0, 160) : 'Editor da WikiWorldWeb',
+    source: rawSource.length >= 2 ? rawSource.slice(0, 300) : 'Editor de Imagens JSON (WAL.15.C.1607.7EA)',
     categories,
     uploadedBy: typeof parsed.uploadedBy === 'string' && parsed.uploadedBy.trim() ? parsed.uploadedBy.trim().slice(0, 160) : 'Editor da WikiWorldWeb',
     uploadedByUid: typeof parsed.uploadedByUid === 'string' && parsed.uploadedByUid.trim() ? parsed.uploadedByUid.trim().slice(0, 128) : 'local',
@@ -246,7 +429,7 @@ export function parseJsonImagePayload(raw: string | object): {
     updatedAt: typeof parsed.updatedAt === 'string' && parsed.updatedAt.trim() ? parsed.updatedAt.slice(0, 64) : now,
   };
 
-  return { valid: true, document };
+  return { valid: true, document, importedFromExternal: extracted.importedFromExternal };
 }
 
 export function validateJsonImageIndependence(doc: Pick<JsonImageDocument, 'name' | 'description' | 'author' | 'source'>): string | null {
@@ -371,6 +554,62 @@ export function generateOptimizedRasterPair(
   }
 
   return { dataUrl, thumbnailSm, outputFormat: activeFormat, quality: activeQuality, warning };
+}
+
+/**
+ * Redimensiona qualquer imagem (dataUrl PNG/JPEG/WebP/GIF/SVG) para novas dimensões em pixels
+ * com reamostragem de alta qualidade, pronta para exportar ou salvar em JSON no Firestore (< 1 MiB).
+ */
+export function resizeJsonImageDataUrl(
+  sourceDataUrl: string,
+  targetWidth: number,
+  targetHeight: number,
+  preferredFormat: JsonImageOutputFormat = 'image/webp',
+  preferredQuality = 0.86
+): Promise<{
+  dataUrl: string;
+  thumbnailSm: string;
+  width: number;
+  height: number;
+  outputFormat: JsonImageOutputFormat;
+  quality: number;
+  warning?: string;
+}> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = Math.max(16, Math.min(2048, Math.round(targetWidth || img.naturalWidth || 512)));
+        const h = Math.max(16, Math.min(2048, Math.round(targetHeight || img.naturalHeight || 512)));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Contexto gráfico 2D indisponível para redimensionar.'));
+          return;
+        }
+        if (preferredFormat === 'image/jpeg') {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const optimized = generateOptimizedRasterPair(canvas, preferredFormat, preferredQuality);
+        resolve({
+          ...optimized,
+          width: w,
+          height: h,
+        });
+      } catch (err: any) {
+        reject(new Error(err?.message || 'Erro ao redimensionar a imagem.'));
+      }
+    };
+    img.onerror = () => reject(new Error('Não foi possível decodificar a imagem para redimensionamento.'));
+    img.src = sourceDataUrl;
+  });
 }
 
 function readLocalCache(): JsonImageDocument[] {

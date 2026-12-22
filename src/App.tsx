@@ -15,6 +15,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { CustomContextMenu } from './components/CustomContextMenu';
 import { UserChatFloatingButton } from './components/UserChatFloatingButton';
 import { FullTextSearchService } from './services/fullTextSearchService';
+import { JsonImageService } from './services/jsonImageService';
 
 // Lazy-loaded routes, modals and heavy views to keep initial bundle < 1 MB
 const LazyFallbackSpinner = () => (
@@ -377,6 +378,7 @@ export default function App() {
   const [ucocInitialTab, setUcocInitialTab] = useState<'principles' | 'new-report' | 'track' | 'cases'>('principles');
   const [ucocInitialProtocol, setUcocInitialProtocol] = useState<string>('');
   const [toolsInitialTab, setToolsInitialTab] = useState<'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio' | 'image-editor'>('weather');
+  const [imageEditorInitialFileName, setImageEditorInitialFileName] = useState<string | null>(null);
   const [editingEthicsInitialTab, setEditingEthicsInitialTab] = useState<'principles' | 'lgpd' | 'gdpr' | 'free_expression' | 'bpv' | 'enforcement' | 'checklist'>('principles');
   const [firebaseEthicsInitialTab, setFirebaseEthicsInitialTab] = useState<'firebase_ethics' | 'firebase_terms' | 'no_wikimedia' | 'chronus_abuses' | 'checklist'>('firebase_ethics');
   const [realNamesLgpdInitialTab, setRealNamesLgpdInitialTab] = useState<'prohibition' | 'lgpd_alignment' | 'anonymization' | 'checklist'>('prohibition');
@@ -805,6 +807,9 @@ export default function App() {
       setArticles(Array.isArray(a) ? a : []);
       setNotifications(Array.isArray(n) ? n : []);
       setCookieConsent(c);
+
+      // Sincroniza imagens JSON (wiki_json_images) no catálogo local para renderizar [[Arquivo:Nome.json]] em artigos e páginas
+      void JsonImageService.listJsonImages().catch(() => {});
 
       // Verificar banimento, convidados e Google Autenticador obrigatório ao carregar sessão
       await verifyAndHydrateUserSession(u);
@@ -2363,6 +2368,7 @@ export default function App() {
               onNavigateToFile={handleNavigateToFile}
               onNavigateToGallery={() => handleNavigate('files-list')}
               onOpenImageEditor={() => {
+                setImageEditorInitialFileName(null);
                 setToolsInitialTab('image-editor');
                 handleNavigate('tools');
               }}
@@ -2378,6 +2384,11 @@ export default function App() {
               onNavigateToArticle={handleSelectArticle}
               onNavigateToUpload={handleNavigateToUpload}
               onNavigateToGallery={() => handleNavigate('files-list')}
+              onOpenInImageEditor={(targetFileName) => {
+                setImageEditorInitialFileName(targetFileName);
+                setToolsInitialTab('image-editor');
+                handleNavigate('tools');
+              }}
               onNotify={handleNotify}
             />
           )}
@@ -2571,6 +2582,11 @@ export default function App() {
               onOpenLoginModal={handleLoginClick}
               onOpenPremiumModal={handleOpenPremiumModal}
               onOpenNotebookModal={handleOpenNotebookModal}
+              onOpenImageEditor={() => {
+                setImageEditorInitialFileName(null);
+                setToolsInitialTab('image-editor');
+                handleNavigate('tools');
+              }}
               onDirtyChange={(isDirty, isNew) => {
                 setEditorHasUnsavedChanges(isDirty);
                 setEditorIsNewArticle(isNew);
@@ -2803,6 +2819,7 @@ export default function App() {
             <ToolsView
               theme={theme}
               initialTab={toolsInitialTab}
+              initialImageEditorFileName={imageEditorInitialFileName}
               currentUser={user}
               articles={allEncyclopediaArticles}
               pages={pages}

@@ -86,6 +86,30 @@ describe('JSON Image Editor (WAL.15.C.1607.7EA & WAL.15.C.160721.7EA)', () => {
     expect(parsed.document?.transform.rotation).toBe(90);
   });
 
+  it('imports external JSON image formats with aliases and raw base64', () => {
+    const rawBase64Png =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const externalPayload = JSON.stringify({
+      nome: 'Mapa_Ecossistema',
+      descricao: 'Exportado de editor externo JSON',
+      autor: 'WazzimaGiygg',
+      fonte: 'Gerenciador do Ecossistema',
+      largura: 640,
+      altura: 360,
+      imagem: rawBase64Png,
+    });
+
+    const parsed = parseJsonImagePayload(externalPayload, 'mapa_fallback.json');
+    expect(parsed.valid).toBe(true);
+    expect(parsed.importedFromExternal).toBe(true);
+    expect(parsed.document?.format).toBe('wzzm-image-json');
+    expect(parsed.document?.name).toBe('Mapa_Ecossistema.json');
+    expect(parsed.document?.width).toBe(640);
+    expect(parsed.document?.height).toBe(360);
+    expect(parsed.document?.dataUrl.startsWith('data:image/png;base64,')).toBe(true);
+    expect(parsed.document?.author).toBe('WazzimaGiygg');
+  });
+
   it('rejects malformed or non-image JSON payloads', () => {
     expect(parseJsonImagePayload('not json').valid).toBe(false);
     expect(parseJsonImagePayload(JSON.stringify({ format: 'other' })).valid).toBe(false);

@@ -58,6 +58,7 @@ import { ExtensionManager } from '../core/ExtensionManager';
 interface ToolsViewProps {
   theme?: AppTheme;
   initialTab?: ToolTab;
+  initialImageEditorFileName?: string | null;
   onNavigateHome?: () => void;
   onOpenEditor?: (title?: string) => void;
   onNavigateToExtensions?: () => void;
@@ -445,6 +446,7 @@ const KeyboardCheckerTab: React.FC<{ theme?: AppTheme }> = () => {
 export const ToolsView: React.FC<ToolsViewProps> = ({
   theme,
   initialTab = 'weather',
+  initialImageEditorFileName,
   onNavigateHome,
   onOpenEditor,
   onNavigateToExtensions,
@@ -1139,6 +1141,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           <ImageEditorView
             theme={theme}
             currentUser={currentUser}
+            initialFileName={initialImageEditorFileName}
             onOpenEditor={onOpenEditor}
             onNavigateToFile={onNavigateToFile}
             onNotify={onNotify}

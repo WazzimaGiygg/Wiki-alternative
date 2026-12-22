@@ -66,6 +66,7 @@ type InspectorTab = 'resize' | 'adjust' | 'export';
 interface ImageEditorViewProps {
   theme?: AppTheme;
   currentUser?: UserProfile | null;
+  initialFileName?: string | null;
   onOpenEditor?: (content?: string) => void;
   onNavigateToFile?: (fileName: string) => void;
   onNotify?: (message: string, type: 'success' | 'warning' | 'info') => void;
@@ -93,10 +94,12 @@ function formatKb(bytes: number): string {
 
 export const ImageEditorView: React.FC<ImageEditorViewProps> = ({
   currentUser = null,
+  initialFileName = null,
   onOpenEditor,
   onNavigateToFile,
   onNotify,
 }) => {
+  const loadedInitialFileRef = useRef<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -599,15 +602,33 @@ export const ImageEditorView: React.FC<ImageEditorViewProps> = ({
   const handleImportJsonFile = (file: File) => {
     const reader = new FileReader();
     reader.onload = async () => {
-      const parsed = parseJsonImagePayload(String(reader.result || ''));
+      const parsed = parseJsonImagePayload(String(reader.result || ''), file.name);
       if (!parsed.valid || !parsed.document) {
         setStatusMessage({ type: 'error', text: parsed.error || 'Arquivo JSON inválido.' });
         return;
       }
       await loadJsonImageIntoEditor(parsed.document);
+      if (parsed.importedFromExternal) {
+        notify(
+          `Arquivo JSON externo "${file.name}" convertido para o formato WikiWorldWeb (${JSON_IMAGE_UPDATE_ID}). Pronto para redimensionar e anexar ao banco!`,
+          'info'
+        );
+      }
     };
     reader.readAsText(file);
   };
+
+  useEffect(() => {
+    if (!initialFileName || isLoadingList || loadedInitialFileRef.current === initialFileName) {
+      return;
+    }
+    const clean = initialFileName.replace(/^(?:Arquivo|Ficheiro|File|Imagem|Image):/i, '').toLowerCase();
+    const match = savedImages.find((img) => img.name.toLowerCase() === clean);
+    if (match) {
+      loadedInitialFileRef.current = initialFileName;
+      loadJsonImageIntoEditor(match);
+    }
+  }, [initialFileName, isLoadingList, savedImages, loadJsonImageIntoEditor]);
 
   // Resize Handler (WAL.15.C.1607.7EA)
   const handleResizeWidthChange = (val: number) => {

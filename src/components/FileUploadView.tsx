@@ -20,15 +20,21 @@ import {
   ShieldAlert,
   Ban,
   FileWarning,
+  FileJson,
 } from 'lucide-react';
-import { UserProfile, WikiFileLicense, UploadFileInput, WikiFile } from '../types';
+import { UserProfile, WikiFileLicense, UploadFileInput, WikiFile, JsonImageDocument, JsonImageOutputFormat } from '../types';
 import { FileStorageService, LICENSE_DEFINITIONS, WIKIWORLDWEB_UPLOAD_RULES } from '../services/fileStorageService';
 import {
+  DEFAULT_JSON_IMAGE_ADJUSTMENTS,
+  DEFAULT_JSON_IMAGE_TRANSFORM,
   JSON_IMAGE_UPDATE_ID,
   JsonImageService,
+  createJsonImageDocId,
   parseJsonImagePayload,
+  resizeJsonImageDataUrl,
+  sanitizeJsonImageName,
 } from '../services/jsonImageService';
-import { JsonImageDocument } from '../types';
+import { JsonImageResizePanel } from './JsonImageResizePanel';
 
 interface FileUploadViewProps {
   user: UserProfile | null;
@@ -48,10 +54,25 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
   onNotify,
 }) => {
   const [importedJsonDoc, setImportedJsonDoc] = useState<JsonImageDocument | null>(null);
+  const [originalJsonDoc, setOriginalJsonDoc] = useState<JsonImageDocument | null>(null);
   // Form State
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [originalSelectedFile, setOriginalSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [originalPreviewUrl, setOriginalPreviewUrl] = useState<string | null>(null);
   const [dimensions, setDimensions] = useState<{ width: number; height: number } | null>(null);
+  const [originalDimensions, setOriginalDimensions] = useState<{ width: number; height: number } | null>(null);
+  const [resizedRaster, setResizedRaster] = useState<{
+    dataUrl: string;
+    thumbnailSm: string;
+    width: number;
+    height: number;
+    outputFormat: JsonImageOutputFormat;
+    quality: number;
+  } | null>(null);
+  const [isResizingImage, setIsResizingImage] = useState<boolean>(false);
+  const [resizeNotice, setResizeNotice] = useState<string | null>(null);
+  const [saveRegularAsJson, setSaveRegularAsJson] = useState<boolean>(false);
   const [targetName, setTargetName] = useState<string>(() => {
     return initialTargetName.replace(/^(?:Arquivo|Ficheiro|File|Imagem|Image):/i, '').replace(/\s+/g, '_');
   });
@@ -110,24 +131,33 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
   };
 
   const handleFileSelect = (file: File) => {
+    setResizeNotice(null);
+    setResizedRaster(null);
+    setOriginalSelectedFile(file);
+
     // Suporte para arquivos de imagem exportados em JSON (WAL.15.C.1607.7EA)
     if (file.type === 'application/json' || file.name.toLowerCase().endsWith('.json')) {
       const jsonReader = new FileReader();
       jsonReader.onload = () => {
-        const parsed = parseJsonImagePayload(String(jsonReader.result || ''));
+        const parsed = parseJsonImagePayload(String(jsonReader.result || ''), file.name);
         if (!parsed.valid || !parsed.document) {
           setErrorMessage(
             parsed.error ||
               `Arquivo JSON inválido. Exporte um arquivo de imagem válido pelo Editor de Imagens (${JSON_IMAGE_UPDATE_ID}).`
           );
           setImportedJsonDoc(null);
+          setOriginalJsonDoc(null);
           return;
         }
         const doc = parsed.document;
         setImportedJsonDoc(doc);
+        setOriginalJsonDoc(doc);
+        setSaveRegularAsJson(false);
         setSelectedFile(file);
         setPreviewUrl(doc.dataUrl);
+        setOriginalPreviewUrl(doc.dataUrl);
         setDimensions({ width: doc.width, height: doc.height });
+        setOriginalDimensions({ width: doc.originalWidth || doc.width, height: doc.originalHeight || doc.height });
         setTargetName(doc.name);
         if (!description && doc.description) setDescription(doc.description);
         if (doc.license) setLicense(doc.license);
@@ -141,6 +171,7 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
     }
 
     setImportedJsonDoc(null);
+    setOriginalJsonDoc(null);
 
     // Validar tipo de arquivo
     const validMimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml'];
@@ -168,17 +199,95 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
     reader.onload = () => {
       const url = reader.result as string;
       setPreviewUrl(url);
+      setOriginalPreviewUrl(url);
 
       const img = new Image();
       img.onload = () => {
-        setDimensions({ width: img.naturalWidth || 800, height: img.naturalHeight || 600 });
+        const nextDims = { width: img.naturalWidth || 800, height: img.naturalHeight || 600 };
+        setDimensions(nextDims);
+        setOriginalDimensions(nextDims);
       };
       img.onerror = () => {
-        setDimensions({ width: 800, height: 600 });
+        const fallbackDims = { width: 800, height: 600 };
+        setDimensions(fallbackDims);
+        setOriginalDimensions(fallbackDims);
       };
       img.src = url;
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleApplyResize = async (targetWidth: number, targetHeight: number) => {
+    const sourceUrl = originalPreviewUrl || previewUrl;
+    if (!sourceUrl || !originalDimensions) return;
+    setIsResizingImage(true);
+    setErrorMessage(null);
+    setResizeNotice(null);
+    try {
+      const preferredFormat: JsonImageOutputFormat = importedJsonDoc?.outputFormat || 'image/webp';
+      const preferredQuality = importedJsonDoc?.quality ?? 0.86;
+      const resized = await resizeJsonImageDataUrl(
+        sourceUrl,
+        targetWidth,
+        targetHeight,
+        preferredFormat,
+        preferredQuality
+      );
+      setPreviewUrl(resized.dataUrl);
+      setDimensions({ width: resized.width, height: resized.height });
+      setResizedRaster(resized);
+
+      if (importedJsonDoc) {
+        setImportedJsonDoc({
+          ...importedJsonDoc,
+          width: resized.width,
+          height: resized.height,
+          originalWidth: originalDimensions.width,
+          originalHeight: originalDimensions.height,
+          resizeApplied: resized.width !== originalDimensions.width || resized.height !== originalDimensions.height,
+          outputFormat: resized.outputFormat,
+          quality: resized.quality,
+          dataUrl: resized.dataUrl,
+          thumbnailSm: resized.thumbnailSm,
+        });
+      } else if (originalSelectedFile) {
+        const blob = await fetch(resized.dataUrl).then((r) => r.blob());
+        const ext =
+          resized.outputFormat === 'image/png' ? 'png' : resized.outputFormat === 'image/jpeg' ? 'jpg' : 'webp';
+        const baseName = originalSelectedFile.name.replace(/\.[^.]+$/, '');
+        const nextFile = new File([blob], `${baseName}_${resized.width}x${resized.height}.${ext}`, {
+          type: resized.outputFormat,
+        });
+        setSelectedFile(nextFile);
+      }
+
+      const notice = resized.warning
+        ? `Imagem redimensionada para ${resized.width}×${resized.height}px. ${resized.warning}`
+        : `Imagem redimensionada para ${resized.width}×${resized.height}px (${FileStorageService.formatBytes(Math.round(resized.dataUrl.length * 0.75))}).`;
+      setResizeNotice(notice);
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Não foi possível redimensionar a imagem.');
+    } finally {
+      setIsResizingImage(false);
+    }
+  };
+
+  const handleResetOriginal = () => {
+    setResizeNotice(null);
+    setResizedRaster(null);
+    if (originalJsonDoc) {
+      setImportedJsonDoc(originalJsonDoc);
+      setPreviewUrl(originalJsonDoc.dataUrl);
+      setDimensions({ width: originalJsonDoc.width, height: originalJsonDoc.height });
+      setOriginalDimensions({
+        width: originalJsonDoc.originalWidth || originalJsonDoc.width,
+        height: originalJsonDoc.originalHeight || originalJsonDoc.height,
+      });
+      return;
+    }
+    if (originalPreviewUrl) setPreviewUrl(originalPreviewUrl);
+    if (originalDimensions) setDimensions(originalDimensions);
+    if (originalSelectedFile) setSelectedFile(originalSelectedFile);
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -238,33 +347,80 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
       return;
     }
 
-    // Se for arquivo de imagem exportado em JSON (WAL.15.C.1607.7EA), anexa via JsonImageService
-    if (importedJsonDoc) {
+    // Se for arquivo de imagem exportado em JSON OU imagem comum marcada para salvar como JSON (WAL.15.C.1607.7EA)
+    if (importedJsonDoc || (saveRegularAsJson && previewUrl && dimensions)) {
       setIsUploading(true);
       try {
         const categories = categoriesText
           .split(',')
           .map((c) => c.trim())
           .filter((c) => c.length > 0);
-        const res = await JsonImageService.saveJsonImage(
-          {
+
+        let docToSave: JsonImageDocument;
+        if (importedJsonDoc) {
+          docToSave = {
             ...importedJsonDoc,
-            name: targetName.trim(),
+            name: sanitizeJsonImageName(targetName.trim()),
             description: description.trim() || importedJsonDoc.description,
             license,
             author: author.trim(),
             source: source.trim(),
             categories: categories.length > 0 ? categories : importedJsonDoc.categories,
-          },
-          user
-        );
+          };
+        } else {
+          const raster =
+            resizedRaster ||
+            (await resizeJsonImageDataUrl(
+              previewUrl!,
+              dimensions!.width,
+              dimensions!.height,
+              'image/webp',
+              0.86
+            ));
+          const normalizedName = sanitizeJsonImageName(targetName.trim());
+          const origW = originalDimensions?.width || raster.width;
+          const origH = originalDimensions?.height || raster.height;
+          const now = new Date().toISOString();
+          docToSave = {
+            id: createJsonImageDocId(normalizedName),
+            format: 'wzzm-image-json',
+            schemaVersion: '1.0',
+            updateId: JSON_IMAGE_UPDATE_ID,
+            name: normalizedName,
+            title: `Arquivo:${normalizedName}`,
+            description: description.trim() || `Imagem ${normalizedName} enviada como JSON para a WikiWorldWeb.`,
+            mimeType: 'application/json',
+            outputFormat: raster.outputFormat,
+            quality: raster.quality,
+            width: raster.width,
+            height: raster.height,
+            originalWidth: origW,
+            originalHeight: origH,
+            resizeApplied: raster.width !== origW || raster.height !== origH,
+            sizeBytes: raster.dataUrl.length + raster.thumbnailSm.length + 512,
+            dataUrl: raster.dataUrl,
+            thumbnailSm: raster.thumbnailSm,
+            adjustments: { ...DEFAULT_JSON_IMAGE_ADJUSTMENTS },
+            transform: { ...DEFAULT_JSON_IMAGE_TRANSFORM },
+            license,
+            author: author.trim(),
+            source: source.trim(),
+            categories: categories.length > 0 ? categories : ['Imagens JSON'],
+            uploadedBy: user.displayName || user.username || author.trim(),
+            uploadedByUid: user.uid,
+            createdAt: now,
+            updatedAt: now,
+          };
+        }
+
+        const res = await JsonImageService.saveJsonImage(docToSave, user);
         if (!res.success || !res.wikiFile) {
           setErrorMessage(res.error || 'Erro ao anexar imagem JSON no banco de dados.');
         } else {
           setSuccessFile(res.wikiFile);
           if (onNotify) {
             onNotify(
-              `Imagem JSON "${res.wikiFile.name}" anexada (${res.savedToFirestore ? 'Firestore' : 'Local'})! Pronta para uso em artigos.`,
+              `Imagem JSON "${res.wikiFile.name}" (${docToSave.width}×${docToSave.height}px) anexada (${res.savedToFirestore ? 'Firestore' : 'Local'})! Pronta para uso em artigos.`,
               'success'
             );
           }
@@ -516,7 +672,16 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
                   onClick={() => {
                     setSuccessFile(null);
                     setSelectedFile(null);
+                    setOriginalSelectedFile(null);
                     setPreviewUrl(null);
+                    setOriginalPreviewUrl(null);
+                    setDimensions(null);
+                    setOriginalDimensions(null);
+                    setImportedJsonDoc(null);
+                    setOriginalJsonDoc(null);
+                    setResizedRaster(null);
+                    setResizeNotice(null);
+                    setSaveRegularAsJson(false);
                     setTargetName('');
                     setDescription('');
                     setAgreedToIndependentPolicy(false);
@@ -623,12 +788,66 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
                     Arraste e solte o arquivo aqui, ou <span className="text-blue-600 dark:text-blue-400 underline">procure no seu dispositivo</span>
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Formatos suportados: PNG, JPG, GIF, SVG, WebP (Máximo: 25 MB)
+                    Formatos suportados: PNG, JPG, GIF, SVG, WebP ou JSON exportado (Máximo: 25 MB)
                   </p>
                 </div>
               </>
             )}
           </div>
+
+          {previewUrl && dimensions && originalDimensions && (
+            <div className="mt-4 space-y-3">
+              {!importedJsonDoc && (
+                <label className="flex items-start gap-2.5 p-3 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={saveRegularAsJson}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setSaveRegularAsJson(checked);
+                      if (checked && targetName) {
+                        setTargetName(sanitizeJsonImageName(targetName));
+                      }
+                    }}
+                    className="mt-0.5 h-4 w-4 rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <div className="text-xs text-slate-700 dark:text-slate-200">
+                    <span className="font-bold text-emerald-900 dark:text-emerald-200 inline-flex items-center gap-1.5">
+                      <FileJson className="w-3.5 h-3.5" />
+                      Salvar como imagem JSON no banco ({JSON_IMAGE_UPDATE_ID})
+                    </span>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
+                      Converte e anexa a imagem diretamente na coleção <code className="font-mono">wiki_json_images</code> (com otimização automática abaixo de 1 MiB) para usar nos artigos sem exigir upload externo.
+                    </p>
+                  </div>
+                </label>
+              )}
+
+              <JsonImageResizePanel
+                currentWidth={dimensions.width}
+                currentHeight={dimensions.height}
+                originalWidth={originalDimensions.width}
+                originalHeight={originalDimensions.height}
+                isApplying={isResizingImage}
+                title={
+                  importedJsonDoc
+                    ? 'Redimensionar imagem JSON antes do envio'
+                    : saveRegularAsJson
+                    ? 'Redimensionar imagem antes de salvar em JSON'
+                    : 'Redimensionar imagem antes do envio'
+                }
+                onApplyResize={handleApplyResize}
+                onResetOriginal={handleResetOriginal}
+              />
+
+              {resizeNotice && (
+                <div className="px-3 py-2 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-[11px] text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>{resizeNotice}</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* 2. INFORMAÇÕES BÁSICAS DO ARQUIVO */}

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { WikiFile, WikiFileLicense, UserProfile } from '../types';
 import { FileStorageService, LICENSE_DEFINITIONS } from '../services/fileStorageService';
+import { JsonImageService } from '../services/jsonImageService';
 
 interface FilesGalleryViewProps {
   user: UserProfile | null;
@@ -41,6 +42,7 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
   useEffect(() => {
     const load = async () => {
       setIsLoading(true);
+      await JsonImageService.listJsonImages().catch(() => {});
       const data = await FileStorageService.getFiles();
       setFiles(data);
       setIsLoading(false);
@@ -223,6 +225,11 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
                     className="max-h-full max-w-full object-contain rounded group-hover:scale-105 transition-transform duration-200"
                     loading="lazy"
                   />
+                  {file.mimeType === 'application/json' && (
+                    <span className="absolute top-2 left-2 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-slate-900/85 text-emerald-300 uppercase">
+                      JSON
+                    </span>
+                  )}
                   <span
                     className={`absolute top-2 right-2 text-[9px] font-mono font-bold px-1.5 py-0.5 rounded uppercase shadow-xs ${
                       lic.isFree
