@@ -54,12 +54,17 @@ import {
   Upload,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
-import { WikiArticle, WikiPage, UserProfile, DailyEditLimitStatus, CustomEditorPluginConfig, WikiTemplate, JsonImageDocument } from '../types';
+import { WikiArticle, WikiPage, UserProfile, DailyEditLimitStatus, CustomEditorPluginConfig, WikiTemplate, JsonImageDocument, WikiFileLicense } from '../types';
 import {
   JsonImageService,
+  JSON_IMAGE_HARD_ONE_MB_BYTES,
+  JSON_IMAGE_MAX_TOTAL_BYTES,
   JSON_IMAGE_UPDATE_ID,
+  calculateTotalJsonBytes,
+  convertImageFileToJsonDoc,
   parseJsonImagePayload,
   resizeJsonImageDataUrl,
+  sanitizeJsonImageName,
 } from '../services/jsonImageService';
 import { JsonImageResizePanel } from './JsonImageResizePanel';
 import { ExtensionManager } from '../core/ExtensionManager';
@@ -294,9 +299,19 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
     originalHeight: number;
   } | null>(null);
   const [isResizingPendingJson, setIsResizingPendingJson] = useState(false);
+  const [isConvertingImageToJson, setIsConvertingImageToJson] = useState(false);
   const [isSavingPendingJson, setIsSavingPendingJson] = useState(false);
+  const [jsonImagesVersion, setJsonImagesVersion] = useState(0);
   const quickJsonFileInputRef = useRef<HTMLInputElement>(null);
+  const quickImageToJsonInputRef = useRef<HTMLInputElement>(null);
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    JsonImageService.hydrateLocalCacheSync();
+    return JsonImageService.subscribeJsonImages(() => {
+      setJsonImagesVersion((v) => v + 1);
+    });
+  }, []);
 
   useEffect(() => {
     if (activeToolbarDrawer !== 'image') return;
@@ -400,28 +415,91 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
     setJsonImportStatus({ type: 'info', text: 'Dimensões originais restauradas.' });
   };
 
-  const handleConfirmPendingJsonAttach = async () => {
+  const handleQuickImageFileToJson = async (file: File) => {
+    setJsonImportStatus(null);
+    setIsConvertingImageToJson(true);
+    try {
+      const converted = await convertImageFileToJsonDoc(
+        file,
+        {
+          description: quickImageCaption.trim(),
+          author: user?.displayName || user?.username || 'Colaborador WikiWorldWeb',
+          source: 'Trabalho próprio',
+          license: 'own-work',
+          categories: categoria ? [categoria, 'Imagens JSON'] : ['Imagens JSON'],
+          maxDimension: 1280,
+        },
+        user
+      );
+      setPendingJsonImport({
+        doc: converted.doc,
+        originalDataUrl: converted.originalDataUrl,
+        originalWidth: converted.originalWidth,
+        originalHeight: converted.originalHeight,
+      });
+      const kb = Math.max(1, Math.round(converted.jsonBytes / 1024));
+      setJsonImportStatus({
+        type: 'info',
+        text: converted.warning
+          ? `Convertido para "${converted.doc.name}" (${converted.doc.width}×${converted.doc.height}px · ${kb} KB < 1 MB). ${converted.warning}`
+          : `Convertido para "${converted.doc.name}" (${converted.doc.width}×${converted.doc.height}px · ${kb} KB < 1 MB). Ajuste se quiser e clique em "Gravar JSON & Inserir".`,
+      });
+    } catch (err: any) {
+      setPendingJsonImport(null);
+      setJsonImportStatus({
+        type: 'error',
+        text: err?.message || 'Não foi possível converter a imagem para JSON.',
+      });
+    } finally {
+      setIsConvertingImageToJson(false);
+    }
+  };
+
+  const handleConfirmPendingJsonAttach = async (insertAfterSave = false) => {
     if (!pendingJsonImport) return;
     setIsSavingPendingJson(true);
     setJsonImportStatus(null);
     try {
-      const saveRes = await JsonImageService.saveJsonImage(pendingJsonImport.doc, user);
+      const normalizedName = sanitizeJsonImageName(pendingJsonImport.doc.name);
+      const docToSave: JsonImageDocument = {
+        ...pendingJsonImport.doc,
+        name: normalizedName,
+        title: `Arquivo:${normalizedName}`,
+        description: (pendingJsonImport.doc.description || quickImageCaption).trim(),
+      };
+      const saveRes = await JsonImageService.saveJsonImage(docToSave, user);
       if (!saveRes.success || !saveRes.document) {
         setJsonImportStatus({ type: 'error', text: saveRes.error || 'Falha ao anexar imagem JSON ao banco.' });
         return;
       }
       const saved = saveRes.document;
+      const effectiveCaption = (saved.description || quickImageCaption || 'Imagem da WikiWorldWeb').trim();
       setQuickImageUrl(saved.name);
       if (!quickImageCaption && saved.description) {
         setQuickImageCaption(saved.description);
       }
       setJsonImageLibrary((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
       setPendingJsonImport(null);
+      const kb = Math.max(1, Math.round(calculateTotalJsonBytes(saved) / 1024));
+
+      if (insertAfterSave) {
+        const snippet = `[[Ficheiro:${saved.name}|thumb|${effectiveCaption}]]`;
+        insertFormattedWikitextSnippet(snippet, 'block');
+        setActiveToolbarDrawer('none');
+        setQuickImageUrl('');
+        setQuickImageCaption('');
+        setJsonImportStatus(null);
+        showTempPasteFeedback(
+          `Imagem JSON "${saved.name}" (${kb} KB < 1 MB) gravada e inserida no artigo!`
+        );
+        return;
+      }
+
       setJsonImportStatus({
         type: 'success',
         text: saveRes.savedToFirestore
-          ? `"${saved.name}" (${saved.width}×${saved.height}px) anexado ao Firestore e selecionado!`
-          : `"${saved.name}" (${saved.width}×${saved.height}px) registrado localmente e selecionado!`,
+          ? `"${saved.name}" (${saved.width}×${saved.height}px · ${kb} KB < 1 MB) gravado no Firestore e selecionado!`
+          : `"${saved.name}" (${saved.width}×${saved.height}px · ${kb} KB < 1 MB) gravado localmente e selecionado!`,
       });
     } finally {
       setIsSavingPendingJson(false);
@@ -481,10 +559,10 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
     return unsubscribe;
   }, []);
 
-  // Real-time parse for preview and read-only final view
+  // Real-time parse for preview and read-only final view (recompiles JSON images reactively)
   const { html: renderedHtml, categories: parsedCategories } = useMemo(
     () => parseWikitext(descricao, undefined, titulo, customTemplates),
-    [descricao, titulo, customTemplates]
+    [descricao, titulo, customTemplates, jsonImagesVersion]
   );
 
   // Live extracted category tags from wikitext code (and expanded templates)
@@ -2166,7 +2244,7 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
           <button
             type="button"
             onClick={() => setActiveToolbarDrawer((prev) => (prev === 'image' ? 'none' : 'image'))}
-            title="Inserir Imagem ou Ficheiro MediaWiki"
+            title="Inserir Imagem ou Enviar Imagem em JSON (< 1 MB)"
             className={`p-1.5 rounded cursor-pointer transition ${
               activeToolbarDrawer === 'image'
                 ? 'bg-blue-600 text-white shadow-xs'
@@ -2174,6 +2252,18 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
             }`}
           >
             <Image size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveToolbarDrawer('image');
+              setTimeout(() => quickImageToJsonInputRef.current?.click(), 0);
+            }}
+            title="Enviar imagem (PNG/JPG/WebP/SVG) gravada em JSON (< 1 MB) e recompilada ao exibir"
+            className="px-1.5 py-1 rounded border border-emerald-300/80 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition"
+          >
+            <FileJson size={12} />
+            <span className="hidden sm:inline">Imagem JSON</span>
           </button>
           <button
             type="button"
@@ -2507,12 +2597,23 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
           <div className="bg-slate-100 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 p-2.5 text-xs space-y-2.5 animate-in fade-in">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-semibold text-slate-900 dark:text-slate-200 flex items-center gap-1.5">
-                <Image size={13} /> Inserir Imagem / Ficheiro JSON
+                <Image size={13} /> Inserir Imagem / Enviar em JSON (&lt; 1 MB)
                 <span className="font-mono text-[10px] font-normal text-emerald-700 dark:text-emerald-400">
                   ({JSON_IMAGE_UPDATE_ID})
                 </span>
               </span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  ref={quickImageToJsonInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleQuickImageFileToJson(f);
+                    e.target.value = '';
+                  }}
+                />
                 <input
                   ref={quickJsonFileInputRef}
                   type="file"
@@ -2526,10 +2627,20 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
                 />
                 <button
                   type="button"
+                  disabled={isConvertingImageToJson}
+                  onClick={() => quickImageToJsonInputRef.current?.click()}
+                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  title="Converte PNG/JPG/GIF/WebP/SVG para JSON menor que 1 MB e recompila automaticamente ao exibir o artigo/página"
+                >
+                  <Upload size={11} />
+                  <span>{isConvertingImageToJson ? 'Convertendo...' : 'Enviar imagem → JSON'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => quickJsonFileInputRef.current?.click()}
                   className="px-2 py-1 rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                 >
-                  <Upload size={11} />
+                  <FileJson size={11} />
                   <span>Importar .json</span>
                 </button>
                 {onOpenImageEditor && (
@@ -2566,59 +2677,174 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
               </div>
             )}
 
-            {pendingJsonImport && (
-              <div className="p-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-950 space-y-2.5">
-                <div className="flex flex-wrap items-center gap-3">
-                  <img
-                    src={pendingJsonImport.doc.dataUrl}
-                    alt={pendingJsonImport.doc.name}
-                    className="w-16 h-16 object-contain rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 shrink-0"
+            {pendingJsonImport && (() => {
+              const jsonBytes = calculateTotalJsonBytes(pendingJsonImport.doc);
+              const jsonKb = Math.max(1, Math.round(jsonBytes / 1024));
+              const maxKb = Math.round(JSON_IMAGE_MAX_TOTAL_BYTES / 1024);
+              const isUnderOneMb = jsonBytes < JSON_IMAGE_HARD_ONE_MB_BYTES && jsonBytes <= JSON_IMAGE_MAX_TOTAL_BYTES;
+              const pct = Math.min(100, Math.round((jsonBytes / JSON_IMAGE_HARD_ONE_MB_BYTES) * 100));
+
+              return (
+                <div className="p-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-950 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <img
+                      src={pendingJsonImport.doc.dataUrl}
+                      alt={pendingJsonImport.doc.name}
+                      className="w-16 h-16 object-contain rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 shrink-0"
+                    />
+                    <div className="flex-1 min-w-[180px] space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                        <span className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                          {pendingJsonImport.doc.name}
+                        </span>
+                        <span
+                          className={
+                            isUnderOneMb
+                              ? 'text-emerald-700 dark:text-emerald-400 font-bold shrink-0'
+                              : 'text-rose-600 dark:text-rose-400 font-bold shrink-0'
+                          }
+                        >
+                          {jsonKb} KB / {maxKb} KB ({isUnderOneMb ? '< 1 MB ✓' : '> 1 MB!'})
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full transition-all ${
+                            isUnderOneMb ? 'bg-emerald-500' : 'bg-rose-500'
+                          }`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono">
+                        {pendingJsonImport.doc.width}×{pendingJsonImport.doc.height}px ·{' '}
+                        {pendingJsonImport.doc.outputFormat} · gravado em JSON e recompilado ao exibir o artigo/página
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isSavingPendingJson || isResizingPendingJson}
+                        onClick={() => {
+                          setPendingJsonImport(null);
+                          setJsonImportStatus(null);
+                        }}
+                        className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingPendingJson || isResizingPendingJson || !isUnderOneMb}
+                        onClick={() => void handleConfirmPendingJsonAttach(false)}
+                        className="px-2.5 py-1 rounded border border-emerald-400 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        Apenas Anexar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isSavingPendingJson || isResizingPendingJson || !isUnderOneMb}
+                        onClick={() => void handleConfirmPendingJsonAttach(true)}
+                        className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                      >
+                        <Check size={12} />
+                        <span>{isSavingPendingJson ? 'Gravando...' : 'Gravar JSON & Inserir'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+                    <label className="block space-y-0.5">
+                      <span className="text-slate-600 dark:text-slate-400 font-medium">Nome (.json)</span>
+                      <input
+                        type="text"
+                        value={pendingJsonImport.doc.name}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setPendingJsonImport((prev) =>
+                            prev ? { ...prev, doc: { ...prev.doc, name: raw, title: `Arquivo:${raw}` } } : null
+                          );
+                        }}
+                        className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="text-slate-600 dark:text-slate-400 font-medium">Legenda / Descrição</span>
+                      <input
+                        type="text"
+                        value={pendingJsonImport.doc.description}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setPendingJsonImport((prev) =>
+                            prev ? { ...prev, doc: { ...prev.doc, description: val } } : null
+                          );
+                        }}
+                        placeholder="Descrição da imagem"
+                        className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="text-slate-600 dark:text-slate-400 font-medium">Autor</span>
+                      <input
+                        type="text"
+                        value={pendingJsonImport.doc.author}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setPendingJsonImport((prev) =>
+                            prev ? { ...prev, doc: { ...prev.doc, author: val } } : null
+                          );
+                        }}
+                        className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="text-slate-600 dark:text-slate-400 font-medium">Fonte / Licença</span>
+                      <div className="flex gap-1">
+                        <input
+                          type="text"
+                          value={pendingJsonImport.doc.source}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPendingJsonImport((prev) =>
+                              prev ? { ...prev, doc: { ...prev.doc, source: val } } : null
+                            );
+                          }}
+                          className="min-w-0 flex-1 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px]"
+                        />
+                        <select
+                          value={pendingJsonImport.doc.license}
+                          onChange={(e) => {
+                            const val = e.target.value as WikiFileLicense;
+                            setPendingJsonImport((prev) =>
+                              prev ? { ...prev, doc: { ...prev.doc, license: val } } : null
+                            );
+                          }}
+                          className="px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px]"
+                          title="Licença"
+                        >
+                          <option value="own-work">Própria</option>
+                          <option value="cc-by-sa-4.0">CC BY-SA</option>
+                          <option value="cc-by-4.0">CC BY</option>
+                          <option value="cc0-public-domain">CC0</option>
+                          <option value="fair-use">Fair Use</option>
+                        </select>
+                      </div>
+                    </label>
+                  </div>
+
+                  <JsonImageResizePanel
+                    compact
+                    title="Redimensionar imagem JSON antes de gravar (< 1 MB)"
+                    currentWidth={pendingJsonImport.doc.width}
+                    currentHeight={pendingJsonImport.doc.height}
+                    originalWidth={pendingJsonImport.originalWidth}
+                    originalHeight={pendingJsonImport.originalHeight}
+                    isApplying={isResizingPendingJson}
+                    onApplyResize={handleResizePendingJson}
+                    onResetOriginal={handleResetPendingJson}
                   />
-                  <div className="flex-1 min-w-[160px]">
-                    <div className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                      {pendingJsonImport.doc.name}
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                      {pendingJsonImport.doc.width}×{pendingJsonImport.doc.height}px
-                      {pendingJsonImport.doc.resizeApplied ? ' (redimensionado)' : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={isSavingPendingJson || isResizingPendingJson}
-                      onClick={() => {
-                        setPendingJsonImport(null);
-                        setJsonImportStatus(null);
-                      }}
-                      className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-                    >
-                      Cancelar
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isSavingPendingJson || isResizingPendingJson}
-                      onClick={() => void handleConfirmPendingJsonAttach()}
-                      className="px-3 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                    >
-                      <Check size={12} />
-                      <span>{isSavingPendingJson ? 'Anexando...' : 'Anexar & Selecionar'}</span>
-                    </button>
-                  </div>
                 </div>
-                <JsonImageResizePanel
-                  compact
-                  title="Redimensionar JSON antes de anexar"
-                  currentWidth={pendingJsonImport.doc.width}
-                  currentHeight={pendingJsonImport.doc.height}
-                  originalWidth={pendingJsonImport.originalWidth}
-                  originalHeight={pendingJsonImport.originalHeight}
-                  isApplying={isResizingPendingJson}
-                  onApplyResize={handleResizePendingJson}
-                  onResetOriginal={handleResetPendingJson}
-                />
-              </div>
-            )}
+              );
+            })()}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <input

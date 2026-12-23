@@ -1521,12 +1521,18 @@ function renderMediaWikiImage(content: string, inlineMap?: Map<string, string>):
 
   let imageUrl = rawTarget;
   let isRegistered = false;
+  let isJsonImage = false;
   let fileDisplayName = cleanFileName;
+  let jsonSizeLabel = '';
 
   if (registeredFile) {
     isRegistered = true;
+    isJsonImage = registeredFile.mimeType === 'application/json';
+    if (isJsonImage && registeredFile.sizeBytes > 0) {
+      jsonSizeLabel = `${Math.max(1, Math.round(registeredFile.sizeBytes / 1024))} KB`;
+    }
     fileDisplayName = registeredFile.name;
-    // Seleciona a miniatura mais apropriada
+    // Seleciona a miniatura mais apropriada (imagens JSON são recompiladas direto da dataUrl armazenada)
     if (customWidthPx && customWidthPx <= 200) {
       imageUrl = registeredFile.thumbnails?.sm || registeredFile.url;
     } else if (customWidthPx && customWidthPx <= 450) {
@@ -1566,11 +1572,15 @@ function renderMediaWikiImage(content: string, inlineMap?: Map<string, string>):
 
   const fileTarget = `Arquivo:${fileDisplayName}`;
   const effectiveAlt = altText || caption || fileDisplayName;
+  const linkTitle = isJsonImage
+    ? `Imagem recompilada de JSON (${jsonSizeLabel || '< 1 MB'}) · Ver ${fileTarget}`
+    : `Ver detalhes do ficheiro ${fileTarget}`;
 
   const imageElement = `
     <img
       src="${escapeHtml(imageUrl)}"
       alt="${escapeHtml(effectiveAlt)}"
+      ${isJsonImage ? 'data-json-image="true"' : ''}
       class="w-full h-auto rounded object-cover border border-slate-200 dark:border-slate-700/60 transition group-hover:opacity-95"
       loading="lazy"
     />
@@ -1581,7 +1591,7 @@ function renderMediaWikiImage(content: string, inlineMap?: Map<string, string>):
       href="#file:${encodeURIComponent(fileDisplayName)}"
       data-wiki-target="${escapeHtml(fileTarget)}"
       class="wiki-file-link block group relative cursor-pointer"
-      title="Ver detalhes do ficheiro ${escapeHtml(fileTarget)}"
+      title="${escapeHtml(linkTitle)}"
     >
       ${imageElement}
       <div class="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors rounded pointer-events-none"></div>

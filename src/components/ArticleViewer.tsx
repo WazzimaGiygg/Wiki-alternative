@@ -57,6 +57,7 @@ import {
   WikiTemplate,
 } from '../types';
 import { parseWikitext, TocItem } from '../utils/wikitextParser';
+import { JsonImageService } from '../services/jsonImageService';
 import { templateService } from '../services/templateService';
 import { PageService } from '../services/PageService';
 import {
@@ -496,14 +497,23 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
     templateService.getCachedTemplatesSync()
   );
 
+  const [jsonImagesVersion, setJsonImagesVersion] = useState(0);
+
   useEffect(() => {
+    JsonImageService.hydrateLocalCacheSync();
+    const unsubJson = JsonImageService.subscribeJsonImages(() => {
+      setJsonImagesVersion((v) => v + 1);
+    });
     const unsubscribe = templateService.subscribe((updated) => {
       setCustomTemplates(updated);
     });
     templateService.refreshFromFirestore().catch(() => {
       // Fallback silencioso para cache local
     });
-    return unsubscribe;
+    return () => {
+      unsubJson();
+      unsubscribe();
+    };
   }, []);
 
   // Expande pré-definições MediaWiki ({{Nome|params}}) com parâmetros dinâmicos antes da renderização final
@@ -515,7 +525,7 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
   // Parse wikitext (with expanded templates, callouts, refs, categories, infoboxes, math, parser functions, redirects, toc controls)
   const { html, toc, references, categories, redirectTarget, hasNotoc, hasExplicitToc } = useMemo(
     () => parseWikitext(expandedContent, undefined, currentTitle, customTemplates),
-    [expandedContent, currentTitle, customTemplates]
+    [expandedContent, currentTitle, customTemplates, jsonImagesVersion]
   );
 
   // Calculate reading time estimate based on article text length

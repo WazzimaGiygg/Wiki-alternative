@@ -25,6 +25,9 @@ export const JSON_IMAGE_LOCAL_KEY = 'wikizero_json_images_v1';
 export const JSON_IMAGE_MAX_DATA_URL_CHARS = 840_000;
 export const JSON_IMAGE_MAX_THUMB_CHARS = 115_000;
 export const JSON_IMAGE_MAX_TOTAL_BYTES = 940_000;
+export const JSON_IMAGE_HARD_ONE_MB_BYTES = 1_000_000;
+export const JSON_IMAGE_METADATA_BUDGET_BYTES = 8_000;
+export const JSON_IMAGES_UPDATED_EVENT = 'wiki:json-images-updated';
 export const JSON_IMAGE_UPDATE_ID = 'WAL.15.C.1607.7EA' as const;
 
 export const DEFAULT_JSON_IMAGE_ADJUSTMENTS: JsonImageAdjustments = {
@@ -118,11 +121,71 @@ export function calculateResizedDimensions(
 }
 
 export function estimateJsonByteSize(obj: unknown): number {
-  const serialized = JSON.stringify(obj);
+  const serialized = typeof obj === 'string' ? obj : JSON.stringify(obj);
   if (typeof TextEncoder !== 'undefined') {
     return new TextEncoder().encode(serialized).length;
   }
   return serialized.length;
+}
+
+/**
+ * Calcula o tamanho exato em bytes do payload JSON final exportado (com formatação legível).
+ */
+export function calculateTotalJsonBytes(doc: JsonImageDocument): number {
+  return estimateJsonByteSize(createExportedJsonPayload(doc));
+}
+
+/**
+ * Recompila uma imagem armazenada em JSON (objeto JsonImageDocument ou string JSON bruta)
+ * em uma URL renderizável validada para exibição em artigos e páginas.
+ */
+export function recompileJsonImage(source: JsonImageDocument | string): {
+  valid: boolean;
+  src?: string;
+  width?: number;
+  height?: number;
+  outputFormat?: JsonImageOutputFormat;
+  sizeBytes?: number;
+  name?: string;
+  title?: string;
+  description?: string;
+  error?: string;
+} {
+  let doc: JsonImageDocument | null = null;
+  if (typeof source === 'string') {
+    const parsed = parseJsonImagePayload(source);
+    if (!parsed.valid || !parsed.document) {
+      return { valid: false, error: parsed.error || 'JSON de imagem inválido para recompilação.' };
+    }
+    doc = parsed.document;
+  } else if (source && typeof source === 'object') {
+    doc = source;
+  }
+
+  if (!doc || !doc.dataUrl || !DATA_URL_REGEX.test(doc.dataUrl)) {
+    return { valid: false, error: 'Dados de imagem base64 ausentes ou em formato não suportado.' };
+  }
+
+  const sizeBytes = calculateTotalJsonBytes(doc);
+  if (sizeBytes >= JSON_IMAGE_HARD_ONE_MB_BYTES) {
+    return {
+      valid: false,
+      sizeBytes,
+      error: `O JSON recompilado excede o limite de 1 MB (${Math.round(sizeBytes / 1024)} KB).`,
+    };
+  }
+
+  return {
+    valid: true,
+    src: doc.dataUrl,
+    width: doc.width,
+    height: doc.height,
+    outputFormat: doc.outputFormat,
+    sizeBytes,
+    name: doc.name,
+    title: doc.title || `Arquivo:${doc.name}`,
+    description: doc.description || '',
+  };
 }
 
 export function buildFilterCss(adj: JsonImageAdjustments): string {
@@ -474,91 +537,140 @@ export function createExportedJsonPayload(doc: JsonImageDocument): string {
   return JSON.stringify(clean, null, 2);
 }
 
+function buildCompactThumbnail(sourceCanvas: HTMLCanvasElement, maxThumbPx = 180): string {
+  const thumbCanvas = document.createElement('canvas');
+  let maxDim = maxThumbPx;
+  for (let pass = 0; pass < 4; pass++) {
+    const scale = Math.min(1, maxDim / Math.max(sourceCanvas.width, sourceCanvas.height, 1));
+    thumbCanvas.width = Math.max(16, Math.round(sourceCanvas.width * scale));
+    thumbCanvas.height = Math.max(16, Math.round(sourceCanvas.height * scale));
+    const ctx = thumbCanvas.getContext('2d');
+    if (!ctx) break;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, thumbCanvas.width, thumbCanvas.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(sourceCanvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
+
+    for (const q of [0.75, 0.58, 0.42]) {
+      let candidate = thumbCanvas.toDataURL('image/webp', q);
+      if (!DATA_URL_REGEX.test(candidate)) {
+        candidate = thumbCanvas.toDataURL('image/jpeg', q);
+      }
+      if (DATA_URL_REGEX.test(candidate) && candidate.length <= JSON_IMAGE_MAX_THUMB_CHARS) {
+        return candidate;
+      }
+    }
+    maxDim = Math.max(48, Math.round(maxDim * 0.7));
+  }
+  return thumbCanvas.toDataURL('image/jpeg', 0.35);
+}
+
 /**
- * Gera uma miniatura compacta em base64 e garante que dataUrl + thumbnailSm caibam no limite do Firestore.
+ * Gera uma miniatura compacta em base64 e garante que dataUrl + thumbnailSm + metadados
+ * caibam estritamente abaixo de 1 MB (JSON_IMAGE_MAX_TOTAL_BYTES = 940 KB) para o Firestore.
  */
 export function generateOptimizedRasterPair(
   sourceCanvas: HTMLCanvasElement,
   preferredFormat: JsonImageOutputFormat,
-  preferredQuality: number
+  preferredQuality: number,
+  totalBudgetBytes: number = JSON_IMAGE_MAX_TOTAL_BYTES
 ): {
   dataUrl: string;
   thumbnailSm: string;
   outputFormat: JsonImageOutputFormat;
   quality: number;
+  width: number;
+  height: number;
   warning?: string;
 } {
+  let workingCanvas = sourceCanvas;
   let activeFormat: JsonImageOutputFormat = preferredFormat;
   let activeQuality = Math.max(0.1, Math.min(1, preferredQuality));
-  let dataUrl = sourceCanvas.toDataURL(activeFormat, activeQuality);
   let warning: string | undefined;
+
+  const thumbnailSm = buildCompactThumbnail(sourceCanvas, 180);
+  const safeMainCharBudget = Math.min(
+    JSON_IMAGE_MAX_DATA_URL_CHARS,
+    Math.max(40_000, totalBudgetBytes - thumbnailSm.length - JSON_IMAGE_METADATA_BUDGET_BYTES)
+  );
+
+  let dataUrl = workingCanvas.toDataURL(activeFormat, activeQuality);
 
   // Alguns navegadores retornam image/png quando não suportam WebP
   if (!DATA_URL_REGEX.test(dataUrl)) {
     activeFormat = 'image/png';
-    dataUrl = sourceCanvas.toDataURL('image/png');
+    dataUrl = workingCanvas.toDataURL('image/png');
   }
 
-  // Se ultrapassar o limite seguro do Firestore, comprime progressivamente
-  if (dataUrl.length > JSON_IMAGE_MAX_DATA_URL_CHARS) {
+  // Passo 1: tenta comprimir qualidade em WebP/JPEG antes de reduzir dimensões
+  if (dataUrl.length > safeMainCharBudget) {
+    const candidateFormats: JsonImageOutputFormat[] =
+      activeFormat === 'image/webp' ? ['image/webp', 'image/jpeg'] : ['image/jpeg', 'image/webp'];
+    let fit = false;
+    for (const fmt of candidateFormats) {
+      for (const q of [0.82, 0.70, 0.58, 0.46, 0.34]) {
+        const candidate = workingCanvas.toDataURL(fmt, q);
+        if (DATA_URL_REGEX.test(candidate) && candidate.length <= safeMainCharBudget) {
+          dataUrl = candidate;
+          activeFormat = fmt;
+          activeQuality = q;
+          warning = `Imagem otimizada automaticamente em ${fmt === 'image/webp' ? 'WebP' : 'JPEG'} (${Math.round(q * 100)}%) para manter o JSON abaixo de 1 MB.`;
+          fit = true;
+          break;
+        }
+      }
+      if (fit) break;
+    }
+  }
+
+  // Passo 2: se ainda exceder o orçamento, reduz dimensões progressivamente até caber
+  let pass = 0;
+  while (dataUrl.length > safeMainCharBudget && pass < 8) {
+    pass++;
+    const ratio = Math.min(0.84, Math.sqrt(safeMainCharBudget / dataUrl.length) * 0.9);
+    const nextW = Math.max(64, Math.round(workingCanvas.width * ratio));
+    const nextH = Math.max(64, Math.round(workingCanvas.height * ratio));
+    if (nextW === workingCanvas.width && nextH === workingCanvas.height) break;
+
+    const tmp = document.createElement('canvas');
+    tmp.width = nextW;
+    tmp.height = nextH;
+    const ctx = tmp.getContext('2d');
+    if (!ctx) break;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, nextW, nextH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(workingCanvas, 0, 0, nextW, nextH);
+    workingCanvas = tmp;
+
     activeFormat = 'image/jpeg';
-    const attempts = [0.82, 0.68, 0.55, 0.42];
-    for (const q of attempts) {
-      const candidate = sourceCanvas.toDataURL('image/jpeg', q);
-      if (candidate.length <= JSON_IMAGE_MAX_DATA_URL_CHARS) {
+    for (const q of [0.76, 0.62, 0.48, 0.36]) {
+      const candidate = workingCanvas.toDataURL('image/jpeg', q);
+      if (DATA_URL_REGEX.test(candidate)) {
         dataUrl = candidate;
         activeQuality = q;
-        warning = `Imagem otimizada automaticamente em JPEG (${Math.round(q * 100)}%) para caber no limite de 1 MiB do banco de dados.`;
-        break;
+        if (candidate.length <= safeMainCharBudget) break;
       }
     }
+    warning = `Imagem redimensionada e comprimida automaticamente para ${workingCanvas.width}×${workingCanvas.height}px para garantir o JSON final abaixo de 1 MB.`;
   }
 
-  // Se ainda exceder, reamostra em um canvas menor
-  if (dataUrl.length > JSON_IMAGE_MAX_DATA_URL_CHARS) {
-    const scale = Math.sqrt(JSON_IMAGE_MAX_DATA_URL_CHARS / dataUrl.length) * 0.85;
-    const tmp = document.createElement('canvas');
-    tmp.width = Math.max(64, Math.round(sourceCanvas.width * scale));
-    tmp.height = Math.max(64, Math.round(sourceCanvas.height * scale));
-    const ctx = tmp.getContext('2d');
-    if (ctx) {
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(sourceCanvas, 0, 0, tmp.width, tmp.height);
-      dataUrl = tmp.toDataURL('image/jpeg', 0.72);
-      activeFormat = 'image/jpeg';
-      activeQuality = 0.72;
-      warning = `Imagem comprimida automaticamente para ${tmp.width}×${tmp.height}px para respeitar o limite do Firestore.`;
-    }
-  }
-
-  // Gera miniatura pequena (~180px)
-  const thumbCanvas = document.createElement('canvas');
-  const maxThumb = 180;
-  const thumbScale = Math.min(1, maxThumb / Math.max(sourceCanvas.width, sourceCanvas.height, 1));
-  thumbCanvas.width = Math.max(16, Math.round(sourceCanvas.width * thumbScale));
-  thumbCanvas.height = Math.max(16, Math.round(sourceCanvas.height * thumbScale));
-  const thumbCtx = thumbCanvas.getContext('2d');
-  let thumbnailSm = dataUrl;
-  if (thumbCtx) {
-    thumbCtx.imageSmoothingEnabled = true;
-    thumbCtx.imageSmoothingQuality = 'high';
-    thumbCtx.drawImage(sourceCanvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
-    thumbnailSm = thumbCanvas.toDataURL('image/webp', 0.75);
-    if (!DATA_URL_REGEX.test(thumbnailSm) || thumbnailSm.length > JSON_IMAGE_MAX_THUMB_CHARS) {
-      thumbnailSm = thumbCanvas.toDataURL('image/jpeg', 0.72);
-    }
-  }
-  if (thumbnailSm.length > JSON_IMAGE_MAX_THUMB_CHARS) {
-    thumbnailSm = dataUrl.slice(0, JSON_IMAGE_MAX_THUMB_CHARS);
-  }
-
-  return { dataUrl, thumbnailSm, outputFormat: activeFormat, quality: activeQuality, warning };
+  return {
+    dataUrl,
+    thumbnailSm,
+    outputFormat: activeFormat,
+    quality: activeQuality,
+    width: workingCanvas.width,
+    height: workingCanvas.height,
+    warning,
+  };
 }
 
 /**
  * Redimensiona qualquer imagem (dataUrl PNG/JPEG/WebP/GIF/SVG) para novas dimensões em pixels
- * com reamostragem de alta qualidade, pronta para exportar ou salvar em JSON no Firestore (< 1 MiB).
+ * com reamostragem de alta qualidade, garantindo JSON final < 1 MB para o Firestore.
  */
 export function resizeJsonImageDataUrl(
   sourceDataUrl: string,
@@ -598,17 +710,125 @@ export function resizeJsonImageDataUrl(
         ctx.drawImage(img, 0, 0, w, h);
 
         const optimized = generateOptimizedRasterPair(canvas, preferredFormat, preferredQuality);
-        resolve({
-          ...optimized,
-          width: w,
-          height: h,
-        });
+        resolve(optimized);
       } catch (err: any) {
         reject(new Error(err?.message || 'Erro ao redimensionar a imagem.'));
       }
     };
     img.onerror = () => reject(new Error('Não foi possível decodificar a imagem para redimensionamento.'));
     img.src = sourceDataUrl;
+  });
+}
+
+/**
+ * Converte um arquivo de imagem comum (PNG, JPG, GIF, WebP, SVG) em um JsonImageDocument
+ * garantidamente menor que 1 MB, pronto para edição/redimensionamento e gravação no Firestore.
+ */
+export function convertImageFileToJsonDoc(
+  file: File,
+  options: {
+    name?: string;
+    description?: string;
+    author?: string;
+    source?: string;
+    license?: WikiFileLicense;
+    categories?: string[];
+    maxDimension?: number;
+  },
+  user: UserProfile | null
+): Promise<{
+  doc: JsonImageDocument;
+  originalDataUrl: string;
+  originalWidth: number;
+  originalHeight: number;
+  jsonBytes: number;
+  warning?: string;
+}> {
+  const validMimes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/svg+xml'];
+  if (!validMimes.includes(file.type) && !/\.(jpe?g|png|gif|webp|svg)$/i.test(file.name)) {
+    return Promise.reject(
+      new Error('Formato não suportado. Envie PNG, JPG, GIF, WebP, SVG ou um arquivo .json já exportado.')
+    );
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    return Promise.reject(new Error('A imagem excede o limite de leitura de 25 MB.'));
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Não foi possível ler o arquivo de imagem selecionado.'));
+    reader.onload = async () => {
+      try {
+        const rawDataUrl = String(reader.result || '');
+        const img = new Image();
+        img.onerror = () => reject(new Error('Não foi possível decodificar a imagem para conversão em JSON.'));
+        img.onload = async () => {
+          try {
+            const origW = Math.max(16, img.naturalWidth || 800);
+            const origH = Math.max(16, img.naturalHeight || 600);
+            const maxDim = Math.max(128, Math.min(2048, options.maxDimension || 1280));
+            const scale = Math.min(1, maxDim / Math.max(origW, origH));
+            const targetW = Math.max(16, Math.round(origW * scale));
+            const targetH = Math.max(16, Math.round(origH * scale));
+
+            const optimized = await resizeJsonImageDataUrl(rawDataUrl, targetW, targetH, 'image/webp', 0.84);
+            const cleanName = sanitizeJsonImageName(options.name || file.name);
+            const now = new Date().toISOString();
+            const author = (options.author || user?.displayName || user?.username || 'Colaborador WikiWorldWeb').trim();
+            const source = (options.source || 'Trabalho próprio').trim();
+
+            const doc: JsonImageDocument = {
+              id: createJsonImageDocId(cleanName),
+              format: 'wzzm-image-json',
+              schemaVersion: '1.0',
+              updateId: JSON_IMAGE_UPDATE_ID,
+              name: cleanName,
+              title: `Arquivo:${cleanName}`,
+              description: (options.description || '').trim(),
+              mimeType: 'application/json',
+              outputFormat: optimized.outputFormat,
+              quality: Number(optimized.quality.toFixed(2)),
+              width: optimized.width,
+              height: optimized.height,
+              originalWidth: origW,
+              originalHeight: origH,
+              resizeApplied: optimized.width !== origW || optimized.height !== origH,
+              sizeBytes: 1,
+              dataUrl: optimized.dataUrl,
+              thumbnailSm: optimized.thumbnailSm,
+              adjustments: { ...DEFAULT_JSON_IMAGE_ADJUSTMENTS },
+              transform: { ...DEFAULT_JSON_IMAGE_TRANSFORM },
+              license: options.license || 'own-work',
+              author,
+              source,
+              categories: options.categories?.length ? options.categories : ['Imagens JSON'],
+              uploadedBy: user?.displayName || user?.username || author,
+              uploadedByUid: user?.uid || 'local',
+              createdAt: now,
+              updatedAt: now,
+            };
+
+            const jsonBytes = calculateTotalJsonBytes(doc);
+            doc.sizeBytes = jsonBytes;
+
+            resolve({
+              doc,
+              originalDataUrl: rawDataUrl,
+              originalWidth: origW,
+              originalHeight: origH,
+              jsonBytes,
+              warning: optimized.warning,
+            });
+          } catch (err: any) {
+            reject(new Error(err?.message || 'Falha ao converter imagem para JSON.'));
+          }
+        };
+        img.src = rawDataUrl;
+      } catch (err: any) {
+        reject(new Error(err?.message || 'Falha ao processar imagem.'));
+      }
+    };
+    reader.readAsDataURL(file);
   });
 }
 
@@ -688,12 +908,39 @@ export function jsonImageToWikiFile(doc: JsonImageDocument): WikiFile {
   };
 }
 
+export function notifyJsonImagesUpdated(): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(JSON_IMAGES_UPDATED_EVENT));
+}
+
+export function subscribeJsonImages(listener: () => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  window.addEventListener(JSON_IMAGES_UPDATED_EVENT, listener);
+  return () => window.removeEventListener(JSON_IMAGES_UPDATED_EVENT, listener);
+}
+
 export const JsonImageService = {
+  /**
+   * Hidrata síncronamente o catálogo local com todas as imagens JSON já em cache
+   * para que [[Arquivo:Nome.json]] seja recompilado imediatamente ao abrir artigos/páginas.
+   */
+  hydrateLocalCacheSync(): JsonImageDocument[] {
+    const localItems = readLocalCache();
+    localItems.forEach((item) => {
+      if (item && item.dataUrl && DATA_URL_REGEX.test(item.dataUrl)) {
+        FileStorageService.upsertJsonWikiFileSync(jsonImageToWikiFile(item));
+      }
+    });
+    return localItems;
+  },
+
+  subscribeJsonImages,
+
   /**
    * Lista imagens JSON salvas no Firestore (com mesclagem do cache local).
    */
   async listJsonImages(): Promise<JsonImageDocument[]> {
-    const localItems = readLocalCache();
+    const localItems = this.hydrateLocalCacheSync();
     const db = getDbSafe();
     if (!db) {
       return localItems;
@@ -718,7 +965,6 @@ export const JsonImageService = {
       const mergedMap = new Map<string, JsonImageDocument>();
       remoteItems.forEach((item) => {
         mergedMap.set(item.id, item);
-        FileStorageService.upsertJsonWikiFileSync(jsonImageToWikiFile(item));
       });
       localItems.forEach((item) => {
         if (!mergedMap.has(item.id)) {
@@ -729,7 +975,12 @@ export const JsonImageService = {
       const merged = Array.from(mergedMap.values()).sort(
         (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
       );
+      // Garante que TODOS os itens (Firestore + cache local) estejam prontos p/ recompilação
+      merged.forEach((item) => {
+        FileStorageService.upsertJsonWikiFileSync(jsonImageToWikiFile(item));
+      });
       writeLocalCache(merged);
+      notifyJsonImagesUpdated();
       return merged;
     } catch (err) {
       console.warn('[JsonImageService] Falha ao listar wiki_json_images do Firestore, usando cache local:', err);
@@ -816,12 +1067,13 @@ export const JsonImageService = {
 
     const computedSize = estimateJsonByteSize(payloadWithoutSize);
     payloadWithoutSize.sizeBytes = Math.min(computedSize, JSON_IMAGE_MAX_TOTAL_BYTES);
+    const prettySize = estimateJsonByteSize(createExportedJsonPayload(payloadWithoutSize));
 
-    if (computedSize > JSON_IMAGE_MAX_TOTAL_BYTES) {
+    if (computedSize > JSON_IMAGE_MAX_TOTAL_BYTES || prettySize >= JSON_IMAGE_HARD_ONE_MB_BYTES) {
       return {
         success: false,
         savedToFirestore: false,
-        error: `O arquivo JSON (${Math.round(computedSize / 1024)} KB) excede o limite de segurança do Firestore (~940 KB). Use a opção Redimensionar imagem para diminuir as dimensões.`,
+        error: `O arquivo JSON final (${Math.round(prettySize / 1024)} KB) deve ser menor que 1 MB (máximo ${Math.round(JSON_IMAGE_MAX_TOTAL_BYTES / 1024)} KB). Redimensione ou reduza a qualidade da imagem.`,
       };
     }
 
@@ -853,6 +1105,7 @@ export const JsonImageService = {
 
     const wikiFile = jsonImageToWikiFile(storedDoc);
     FileStorageService.upsertJsonWikiFileSync(wikiFile);
+    notifyJsonImagesUpdated();
 
     return {
       success: true,
@@ -893,6 +1146,7 @@ export const JsonImageService = {
 
     writeLocalCache(cached.filter((item) => item.id !== id));
     FileStorageService.removeFileByIdSync(id);
+    notifyJsonImagesUpdated();
     return { success: true };
   },
 

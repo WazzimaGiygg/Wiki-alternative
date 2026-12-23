@@ -138,4 +138,96 @@ describe('JSON Image Editor (WAL.15.C.1607.7EA & WAL.15.C.160721.7EA)', () => {
       })
     ).toBeNull();
   });
+
+  it('recompiles valid JSON image documents and raw JSON strings under 1 MB', async () => {
+    const { calculateTotalJsonBytes, recompileJsonImage, JSON_IMAGE_HARD_ONE_MB_BYTES } = await import(
+      '../src/services/jsonImageService'
+    );
+    const doc: JsonImageDocument = {
+      id: 'jimg_recompile_01',
+      format: 'wzzm-image-json',
+      schemaVersion: '1.0',
+      updateId: JSON_IMAGE_UPDATE_ID,
+      name: 'Ilustracao_Recompilada.json',
+      title: 'Arquivo:Ilustracao_Recompilada.json',
+      description: 'Teste de recompilação JSON para imagem.',
+      mimeType: 'application/json',
+      outputFormat: 'image/png',
+      quality: 0.9,
+      width: 320,
+      height: 180,
+      originalWidth: 640,
+      originalHeight: 360,
+      resizeApplied: true,
+      sizeBytes: 500,
+      dataUrl: SAMPLE_PNG_DATA_URL,
+      thumbnailSm: SAMPLE_PNG_DATA_URL,
+      adjustments: { ...DEFAULT_JSON_IMAGE_ADJUSTMENTS },
+      transform: { ...DEFAULT_JSON_IMAGE_TRANSFORM },
+      license: 'own-work',
+      author: 'Editor Teste',
+      source: 'Trabalho próprio',
+      categories: ['Imagens JSON'],
+      uploadedBy: 'Editor Teste',
+      uploadedByUid: 'uid_recompile',
+      createdAt: '2026-12-23T10:30:00.000Z',
+      updatedAt: '2026-12-23T10:30:00.000Z',
+    };
+
+    const bytes = calculateTotalJsonBytes(doc);
+    expect(bytes).toBeGreaterThan(0);
+    expect(bytes).toBeLessThan(JSON_IMAGE_HARD_ONE_MB_BYTES);
+
+    const fromObj = recompileJsonImage(doc);
+    expect(fromObj.valid).toBe(true);
+    expect(fromObj.src).toBe(SAMPLE_PNG_DATA_URL);
+    expect(fromObj.width).toBe(320);
+    expect(fromObj.height).toBe(180);
+
+    const fromRaw = recompileJsonImage(createExportedJsonPayload(doc));
+    expect(fromRaw.valid).toBe(true);
+    expect(fromRaw.src).toBe(SAMPLE_PNG_DATA_URL);
+    expect(fromRaw.name).toBe('Ilustracao_Recompilada.json');
+  });
+
+  it('rejects JSON images whose final serialized JSON reaches or exceeds 1 MB', async () => {
+    const { recompileJsonImage, JsonImageService } = await import('../src/services/jsonImageService');
+    const oversizedBase64 = 'A'.repeat(1_000_050);
+    const oversizedDataUrl = `data:image/png;base64,${oversizedBase64}`;
+
+    const oversizedDoc: JsonImageDocument = {
+      id: 'jimg_huge_01',
+      format: 'wzzm-image-json',
+      schemaVersion: '1.0',
+      updateId: JSON_IMAGE_UPDATE_ID,
+      name: 'Gigante.json',
+      title: 'Arquivo:Gigante.json',
+      description: 'Acima de 1 MB',
+      mimeType: 'application/json',
+      outputFormat: 'image/png',
+      quality: 1,
+      width: 2048,
+      height: 2048,
+      originalWidth: 2048,
+      originalHeight: 2048,
+      resizeApplied: false,
+      sizeBytes: 1_000_100,
+      dataUrl: oversizedDataUrl,
+      thumbnailSm: SAMPLE_PNG_DATA_URL,
+      adjustments: { ...DEFAULT_JSON_IMAGE_ADJUSTMENTS },
+      transform: { ...DEFAULT_JSON_IMAGE_TRANSFORM },
+      license: 'own-work',
+      author: 'Editor Teste',
+      source: 'Trabalho próprio',
+      categories: ['Imagens JSON'],
+      uploadedBy: 'Editor Teste',
+      uploadedByUid: 'uid_huge',
+      createdAt: '2026-12-23T10:30:00.000Z',
+      updatedAt: '2026-12-23T10:30:00.000Z',
+    };
+
+    expect(recompileJsonImage(oversizedDoc).valid).toBe(false);
+    const saveRes = await JsonImageService.saveJsonImage(oversizedDoc, null);
+    expect(saveRes.success).toBe(false);
+  });
 });
