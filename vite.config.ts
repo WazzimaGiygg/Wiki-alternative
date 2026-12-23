@@ -150,10 +150,20 @@ export default defineConfig(() => {
     ],
     build: {
       chunkSizeWarningLimit: 1200,
+      reportCompressedSize: false,
       rollupOptions: {
         output: {
           manualChunks(id) {
             const normalized = id.replace(/\\/g, '/');
+            if (normalized.includes('/src/data/importedRepoTemplates')) {
+              return 'data-templates';
+            }
+            if (normalized.includes('/src/utils/nmwBuiltinTemplates')) {
+              return 'data-nmw-templates';
+            }
+            if (normalized.includes('/src/data/nmwCatalogData')) {
+              return 'data-nmw-catalog';
+            }
             if (normalized.includes('/node_modules/')) {
               if (
                 normalized.includes('/node_modules/react/') ||
