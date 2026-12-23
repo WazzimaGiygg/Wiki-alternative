@@ -369,6 +369,10 @@ export const StorageService = {
             articleCount: 0,
             icon: data.icon || '📄',
             tags: Array.isArray(data.tags) ? data.tags : [],
+            autor: data.autor,
+            parentUid: typeof data.parentUid === 'string' && data.parentUid.trim() ? data.parentUid.trim() : undefined,
+            isSubcollection: Boolean(data.isSubcollection || (typeof data.parentUid === 'string' && data.parentUid.trim())),
+            ordem: typeof data.ordem === 'number' ? data.ordem : undefined,
           });
         });
 
@@ -423,33 +427,63 @@ export const StorageService = {
 
   async createPage(page: Omit<WikiPage, 'criadoEm' | 'articleCount'>): Promise<WikiPage> {
     const pages = await this.getPages();
+    const cleanParentUid = page.parentUid?.trim() || undefined;
+    const isSub = Boolean(page.isSubcollection || cleanParentUid);
+    const existingIdx = pages.findIndex((p) => p.uid.toLowerCase() === page.uid.toLowerCase());
     const newPage: WikiPage = {
       ...page,
-      criadoEm: new Date().toISOString(),
-      articleCount: 0,
-      status: 'ativo',
+      ...(cleanParentUid ? { parentUid: cleanParentUid } : {}),
+      isSubcollection: isSub,
+      criadoEm: existingIdx >= 0 ? pages[existingIdx].criadoEm : new Date().toISOString(),
+      articleCount: existingIdx >= 0 ? pages[existingIdx].articleCount : 0,
+      status: page.status || 'ativo',
     };
 
-    pages.unshift(newPage);
+    if (existingIdx >= 0) {
+      pages[existingIdx] = newPage;
+    } else {
+      pages.unshift(newPage);
+    }
     localStorage.setItem(STORAGE_KEYS.PAGES, JSON.stringify(pages));
 
     if (firebaseActive && db) {
       try {
-        await setDoc(doc(db, 'documentos', newPage.uid), {
+        const payload: Record<string, any> = {
           titulo: newPage.titulo,
           descricao: newPage.descricao,
           categoria: newPage.categoria,
           criadoEm: serverTimestamp(),
-          status: 'ativo',
+          status: newPage.status || 'ativo',
           uid: newPage.uid,
-          nome: `Coleção ${newPage.uid}`,
-        });
+          nome: isSub ? `Subcoleção ${newPage.uid}` : `Coleção ${newPage.uid}`,
+          icon: newPage.icon || (isSub ? '📂' : '📚'),
+          tags: Array.isArray(newPage.tags) ? newPage.tags : [],
+          isSubcollection: isSub,
+        };
+        if (newPage.autor) payload.autor = newPage.autor;
+        if (cleanParentUid) payload.parentUid = cleanParentUid;
+        if (typeof newPage.ordem === 'number') payload.ordem = newPage.ordem;
+
+        await setDoc(doc(db, 'documentos', newPage.uid), payload, { merge: true });
       } catch (err) {
         console.warn('Firestore createPage background sync error:', err);
       }
     }
 
     return newPage;
+  },
+
+  async ensureCollection(page: Omit<WikiPage, 'criadoEm' | 'articleCount'>): Promise<WikiPage> {
+    const pages = await this.getPages();
+    const existing = pages.find((p) => p.uid.toLowerCase() === page.uid.toLowerCase());
+    if (existing) {
+      const needsHierarchyBackfill =
+        (!existing.parentUid && page.parentUid) ||
+        (existing.isSubcollection === undefined && page.isSubcollection !== undefined) ||
+        (existing.ordem === undefined && page.ordem !== undefined);
+      if (!needsHierarchyBackfill) return existing;
+    }
+    return this.createPage(page);
   },
 
   // === ARTICLES ===
@@ -766,6 +800,10 @@ export const StorageService = {
               articleCount: 0,
               icon: data.icon || '📄',
               tags: Array.isArray(data.tags) ? data.tags : [],
+              autor: data.autor,
+              parentUid: typeof data.parentUid === 'string' && data.parentUid.trim() ? data.parentUid.trim() : undefined,
+              isSubcollection: Boolean(data.isSubcollection || (typeof data.parentUid === 'string' && data.parentUid.trim())),
+              ordem: typeof data.ordem === 'number' ? data.ordem : undefined,
             });
           });
           let currentArticles: WikiArticle[] = safeGetArray<WikiArticle>(STORAGE_KEYS.ARTICLES, []);
@@ -2315,26 +2353,30 @@ export const StorageService = {
     return deduplicated;
   },
 
-  async fetchNotificationsFromFirestore(): Promise<NotificationItem[]> {
-    if (firebaseActive && db) {
+  async fetchNotificationsFromFirestore(userUid?: string): Promise<NotificationItem[]> {
+    if (firebaseActive && db && userUid) {
       try {
-        const snap = await getDocs(collection(db, 'notifications'));
-        const list: NotificationItem[] = [];
-        const seenIds = new Set<string>();
+        const snap = await getDocs(
+          query(collection(db, 'notifications'), where('recipientUid', '==', userUid), limit(50))
+        );
+        const remoteList: NotificationItem[] = [];
         snap.forEach((d) => {
           const item = d.data() as NotificationItem;
           if (item) {
-            let itemId = item.id || d.id;
-            if (seenIds.has(itemId)) {
-              itemId = `${itemId}-${Math.random().toString(36).slice(2, 6)}`;
-            }
-            seenIds.add(itemId);
-            list.push({ ...item, id: itemId });
+            remoteList.push({ ...item, id: item.id || d.id });
           }
         });
-        list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-        localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
-        return list;
+        const localOnly = this.getNotifications().filter(
+          (n) => n.category !== 'user_mention' && !remoteList.some((r) => r.id === n.id)
+        );
+        const merged = [...remoteList, ...localOnly];
+        merged.sort((a, b) => {
+          const ta = Date.parse(a.date);
+          const tb = Date.parse(b.date);
+          return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+        });
+        localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(merged));
+        return merged;
       } catch (err) {
         console.warn('Firestore fetchNotifications error:', err);
       }
@@ -2342,31 +2384,45 @@ export const StorageService = {
     return this.getNotifications();
   },
 
-  subscribeToNotifications(callback: (notifications: NotificationItem[]) => void): () => void {
-    if (!firebaseActive || !db) {
+  subscribeToNotifications(
+    callback: (notifications: NotificationItem[]) => void,
+    userUid?: string
+  ): () => void {
+    if (!firebaseActive || !db || !userUid) {
       callback(this.getNotifications());
       return () => {};
     }
     try {
-      const q = query(collection(db, 'notifications'));
+      const q = query(
+        collection(db, 'notifications'),
+        where('recipientUid', '==', userUid),
+        limit(50)
+      );
       return onSnapshot(
         q,
         (snap) => {
-          const list: NotificationItem[] = [];
+          const remoteList: NotificationItem[] = [];
           const seenIds = new Set<string>();
           snap.forEach((d) => {
             const item = d.data() as NotificationItem;
-            if (item) {
-              let itemId = item.id || d.id;
-              if (seenIds.has(itemId)) {
-                itemId = `${itemId}-${Math.random().toString(36).slice(2, 6)}`;
-              }
-              seenIds.add(itemId);
-              list.push({ ...item, id: itemId });
-            }
+            if (!item) return;
+            const itemId = item.id || d.id;
+            if (seenIds.has(itemId)) return;
+            seenIds.add(itemId);
+            remoteList.push({ ...item, id: itemId });
           });
-          localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
-          callback(list);
+
+          const localOnly = this.getNotifications().filter(
+            (n) => n.category !== 'user_mention' && !seenIds.has(n.id)
+          );
+          const merged = [...remoteList, ...localOnly];
+          merged.sort((a, b) => {
+            const ta = Date.parse(a.date);
+            const tb = Date.parse(b.date);
+            return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+          });
+          localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(merged));
+          callback(merged);
         },
         (err) => {
           console.warn('[StorageService] onSnapshot notifications error:', err);
@@ -2379,13 +2435,92 @@ export const StorageService = {
     }
   },
 
-  markNotificationsAsRead(): NotificationItem[] {
-    const list = this.getNotifications().map((n) => ({ ...n, read: true }));
+  async sendUserMentionNotification(params: {
+    recipient: UserProfile;
+    sender: UserProfile;
+    articleId: string;
+    articleTitle: string;
+    excerpt?: string;
+  }): Promise<NotificationItem | null> {
+    if (!params.recipient?.uid || !params.sender?.uid) return null;
+    if (params.recipient.uid === params.sender.uid) return null;
+
+    const senderLabel = params.sender.displayName || params.sender.username || params.sender.uid;
+    const notifId = `mention-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const nowIso = new Date().toISOString();
+
+    const item: NotificationItem = {
+      id: notifId,
+      title: `${senderLabel} mencionou você em "${params.articleTitle}"`,
+      message: params.excerpt
+        ? `Você foi referenciado(a) neste artigo: "${params.excerpt}"`
+        : `Você foi referenciado(a) no artigo "${params.articleTitle}". Clique para abrir.`,
+      date: nowIso,
+      read: false,
+      link: params.articleTitle,
+      type: 'info',
+      category: 'user_mention',
+      recipientUid: params.recipient.uid,
+      userId: params.recipient.uid,
+      senderUid: params.sender.uid,
+      senderName: senderLabel,
+      articleId: params.articleId,
+      articleTitle: params.articleTitle,
+      ...(params.excerpt ? { excerpt: params.excerpt } : {}),
+    };
+
+    if (firebaseActive && db) {
+      try {
+        await setDoc(doc(db, 'notifications', notifId), item);
+      } catch (err) {
+        console.warn('[StorageService] Falha ao enviar notificação de menção ao Firestore:', err);
+        throw err;
+      }
+    }
+
+    return item;
+  },
+
+  async markNotificationRead(notificationId: string, userUid?: string): Promise<NotificationItem[]> {
+    const list = this.getNotifications().map((n) =>
+      n.id === notificationId ? { ...n, read: true } : n
+    );
     localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
+
+    if (firebaseActive && db && userUid) {
+      const target = list.find((n) => n.id === notificationId);
+      if (target && (target.recipientUid === userUid || target.userId === userUid)) {
+        try {
+          await updateDoc(doc(db, 'notifications', notificationId), { read: true });
+        } catch (err) {
+          console.warn('[StorageService] Erro ao marcar notificação como lida:', err);
+        }
+      }
+    }
+    return list;
+  },
+
+  markNotificationsAsRead(userUid?: string): NotificationItem[] {
+    const current = this.getNotifications();
+    const unreadRemote = current.filter(
+      (n) => !n.read && userUid && (n.recipientUid === userUid || n.userId === userUid)
+    );
+    const list = current.map((n) => ({ ...n, read: true }));
+    localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
+
+    if (firebaseActive && db && unreadRemote.length > 0) {
+      for (const n of unreadRemote) {
+        updateDoc(doc(db, 'notifications', n.id), { read: true }).catch((err) => {
+          console.warn('[StorageService] Erro ao atualizar notificação lida:', err);
+        });
+      }
+    }
     return list;
   },
 
   addNotification(notif: Omit<NotificationItem, 'id' | 'date' | 'read'>): NotificationItem[] {
+    const isMentionNotif = notif.category === 'user_mention';
+
     const isLgpdNotif =
       notif.link === '#mydata' ||
       notif.link === 'mydata' ||
@@ -2401,8 +2536,9 @@ export const StorageService = {
       notif.title.toLowerCase().includes('edição') ||
       notif.title.toLowerCase().includes('mudança');
 
-    // Restrito a notas de versão, atualizações do sistema, notificações oficiais de privacidade LGPD e últimas modificações
+    // Restrito a menções a usuários, notas de versão, atualizações do sistema, notificações oficiais de privacidade LGPD e últimas modificações
     const isAllowedNotification =
+      isMentionNotif ||
       isLgpdNotif ||
       isRecentChangeNotif ||
       notif.link === 'site-updates' ||
@@ -2426,12 +2562,14 @@ export const StorageService = {
     const randomSalt = Math.random().toString(36).substring(2, 8);
     const item: NotificationItem = {
       ...notif,
-      id: isLgpdNotif
+      id: isMentionNotif
+        ? `mention-${Date.now()}-${randomSalt}`
+        : isLgpdNotif
         ? `lgpd-notif-${Date.now()}-${randomSalt}`
         : isRecentChangeNotif
         ? `rc-notif-${Date.now()}-${randomSalt}`
         : `upd-notif-${Date.now()}-${randomSalt}`,
-      date: 'Agora',
+      date: new Date().toISOString(),
       read: false,
       link: notif.link || (isLgpdNotif ? '#mydata' : isRecentChangeNotif ? 'recentchanges' : 'site-updates'),
     };

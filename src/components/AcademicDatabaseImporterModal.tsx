@@ -19,19 +19,15 @@ import {
 import { AcademicPublication } from '../types/academic';
 import {
   CORE_SCHOLAR_PACKS,
-  ExternalRepoId,
+  WAZZIMA_ACADEMIC_SOURCES,
+  WAZZIMA_CATEGORY_LABELS,
+  WAZZIMA_CORE_SOURCE_IDS,
+  WAZZIMA_SOURCES_BY_ID,
+  WAZZIMA_SOURCE_REPO_URL,
+  type WazzimaSourceCategory,
   fetchCorePackWorks,
+  searchAcademicSourceById,
   searchAllActiveReposStreaming,
-  searchScieloArticles,
-  searchGoogleScholarIntegrated,
-  searchOpenAlexWorks,
-  searchEuropePmc,
-  searchDoajArticles,
-  searchCrossrefWorks,
-  searchArxivPapers,
-  searchZenodoRecords,
-  searchPlosArticles,
-  searchHalArchives,
   RepoSearchParams,
 } from '../services/academicRepoService';
 import {
@@ -60,34 +56,35 @@ interface AcademicDatabaseImporterModalProps {
   onFirestoreImported: (count: number) => void;
 }
 
-type RepoSelectorOption = 'streaming' | ExternalRepoId;
+type RepoSelectorOption = 'streaming' | string;
 
-const REPO_OPTIONS: Array<{ id: RepoSelectorOption; label: string; badge: string }> = [
-  { id: 'streaming', label: 'Todos em Tempo Real (Streaming Multi-Bases)', badge: '10 bases' },
-  { id: 'scielo', label: 'SciELO (Brasil & América Latina - FapUNIFESP)', badge: 'SciELO' },
-  { id: 'scholar', label: 'Google Acadêmico Integrado', badge: 'Scholar' },
-  { id: 'openalex', label: 'OpenAlex Global (250M+ obras)', badge: 'OA' },
-  { id: 'epmc', label: 'Europe PMC / PubMed Central', badge: 'Saúde' },
-  { id: 'doaj', label: 'DOAJ (Directory of Open Access Journals)', badge: 'DOAJ' },
-  { id: 'crossref', label: 'Crossref Metadata (DOI)', badge: 'DOI' },
-  { id: 'arxiv', label: 'arXiv Preprints', badge: 'Preprint' },
-  { id: 'zenodo', label: 'Zenodo / CERN OpenAIRE', badge: 'CERN' },
-  { id: 'plos', label: 'PLOS Open Science', badge: 'PLOS' },
-  { id: 'hal', label: 'HAL Open Archives (CNRS)', badge: 'HAL' },
+const DEFAULT_CORE_STREAM_IDS: string[] = [...WAZZIMA_CORE_SOURCE_IDS];
+
+const CATEGORY_ORDER: Array<'all' | WazzimaSourceCategory> = [
+  'all',
+  'globais',
+  'brasil_latam',
+  'saude_bio',
+  'preprints_abertos',
+  'fisica_espaco',
+  'politicas_economia',
+  'dataverse',
+  'universidades',
 ];
 
-const ALL_STREAM_REPOS: ExternalRepoId[] = [
-  'scielo',
-  'scholar',
-  'openalex',
-  'epmc',
-  'doaj',
-  'crossref',
-  'arxiv',
-  'zenodo',
-  'plos',
-  'hal',
-];
+function resolveSourcePortalHref(sourceId: string, query: string): string | null {
+  const src = WAZZIMA_SOURCES_BY_ID[sourceId === 'openalex' ? 'global' : sourceId];
+  if (!src) return null;
+  const q = encodeURIComponent(query.trim() || src.defaultTerm || 'science');
+  if (src.portalUrl) {
+    return src.portalUrl.endsWith('=') || src.portalUrl.endsWith('/')
+      ? `${src.portalUrl}${q}`
+      : src.portalUrl;
+  }
+  if (src.fallbackHandleOrigin) return src.fallbackHandleOrigin;
+  if (src.baseUrl) return src.baseUrl.replace(/\/api\/?$/i, '');
+  return null;
+}
 
 export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterModalProps> = ({
   isOpen,
@@ -106,9 +103,11 @@ export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterMod
     }
   }, [isOpen, initialTab]);
 
-  // Estado Tab 1: Bases Científicas & SciELO
+  // Estado Tab 1: Bases Científicas (344 fontes WazzimaGiygg Acadêmico)
   const [selectedRepo, setSelectedRepo] = useState<RepoSelectorOption>('scielo');
-  const [streamRepos, setStreamRepos] = useState<ExternalRepoId[]>(ALL_STREAM_REPOS);
+  const [streamRepos, setStreamRepos] = useState<string[]>(DEFAULT_CORE_STREAM_IDS);
+  const [sourceSearch, setSourceSearch] = useState('');
+  const [sourceCategory, setSourceCategory] = useState<'all' | WazzimaSourceCategory>('all');
   const [repoQuery, setRepoQuery] = useState('');
   const [languageFilter, setLanguageFilter] = useState<'all' | 'pt-BR' | 'en-US' | 'es-ES'>('pt-BR');
   const [sortBy, setSortBy] = useState<ScholarSortOrder>('relevance');
@@ -151,6 +150,27 @@ export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterMod
 
   const detectedKind = useMemo(() => classifyScholarInput(scholarInput), [scholarInput]);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: WAZZIMA_ACADEMIC_SOURCES.length };
+    for (const src of WAZZIMA_ACADEMIC_SOURCES) {
+      counts[src.category] = (counts[src.category] || 0) + 1;
+    }
+    return counts;
+  }, []);
+
+  const filteredSources = useMemo(() => {
+    const term = sourceSearch.trim().toLowerCase();
+    return WAZZIMA_ACADEMIC_SOURCES.filter((src) => {
+      if (sourceCategory !== 'all' && src.category !== sourceCategory) return false;
+      if (!term) return true;
+      return (
+        src.label.toLowerCase().includes(term) ||
+        src.id.toLowerCase().includes(term) ||
+        (src.defaultJournal || '').toLowerCase().includes(term)
+      );
+    });
+  }, [sourceCategory, sourceSearch]);
+
   if (!isOpen) return null;
 
   const isAuthenticatedUser = Boolean(
@@ -169,10 +189,18 @@ export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterMod
     if (bannerMsg) setStatusSuccess(bannerMsg);
   };
 
-  const toggleStreamRepo = (repoId: ExternalRepoId) => {
+  const toggleStreamRepo = (repoId: string) => {
     setStreamRepos((prev) =>
       prev.includes(repoId) ? prev.filter((r) => r !== repoId) : [...prev, repoId]
     );
+  };
+
+  const applyPresetSelection = (preset: 'core' | 'brasil_latam' | 'saude_bio' | 'dataverse' | 'filtered' | 'clear') => {
+    if (preset === 'core') setStreamRepos([...DEFAULT_CORE_STREAM_IDS]);
+    else if (preset === 'clear') setStreamRepos([]);
+    else if (preset === 'filtered') setStreamRepos(filteredSources.map((s) => s.id));
+    else setStreamRepos(WAZZIMA_ACADEMIC_SOURCES.filter((s) => s.category === preset).map((s) => s.id));
+    setSelectedRepo('streaming');
   };
 
   const executeRepoSearch = async (params: RepoSearchParams, repoMode: RepoSelectorOption) => {
@@ -184,39 +212,27 @@ export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterMod
 
     try {
       if (repoMode === 'streaming') {
-        const activeList = streamRepos.length > 0 ? streamRepos : ALL_STREAM_REPOS;
+        const activeList = streamRepos.length > 0 ? streamRepos : DEFAULT_CORE_STREAM_IDS;
         const result = await searchAllActiveReposStreaming(params, activeList, (partial) => {
           setStreamProgress({ done: partial.completedRepos, total: partial.totalRepos });
           setCandidates(partial.items);
         });
         applyNewCandidates(
           result.items,
-          `Streaming concluído across ${activeList.length} bases: ${result.items.length} artigos distintos encontrados.`
+          `Streaming concluído em ${activeList.length} fonte(s): ${result.items.length} artigos distintos encontrados.`
         );
         return;
       }
 
-      const mapFn: Record<ExternalRepoId, () => Promise<any>> = {
-        scielo: () => searchScieloArticles(params),
-        scholar: () => searchGoogleScholarIntegrated(params),
-        openalex: () => searchOpenAlexWorks(params),
-        epmc: () => searchEuropePmc(params),
-        doaj: () => searchDoajArticles(params),
-        crossref: () => searchCrossrefWorks(params),
-        arxiv: () => searchArxivPapers(params),
-        zenodo: () => searchZenodoRecords(params),
-        plos: () => searchPlosArticles(params),
-        hal: () => searchHalArchives(params),
-      };
-
-      const res = await mapFn[repoMode]();
+      const res = await searchAcademicSourceById(repoMode, params);
       if (res.externalPortalUrl) setExternalPortalHint(res.externalPortalUrl);
+      const srcLabel = WAZZIMA_SOURCES_BY_ID[repoMode === 'openalex' ? 'global' : repoMode]?.label || repoMode;
       const fallbackNote = res.usedFederatedFallback
-        ? ' (Google Acadêmico complementado via federação SciELO/OpenAlex/Crossref)'
+        ? ` (${srcLabel} complementado via federação OpenAlex)`
         : '';
       applyNewCandidates(
         res.items || [],
-        `${(res.items || []).length} publicação(ões) retornada(s)${fallbackNote}.`
+        `${(res.items || []).length} publicação(ões) retornada(s) de ${srcLabel}${fallbackNote}.`
       );
     } catch (err: any) {
       setStatusError(err?.message || 'Erro ao consultar repositório científico.');
@@ -460,10 +476,10 @@ export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterMod
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-serif font-bold text-slate-900 dark:text-slate-50">
-                Importar SciELO, Google Acadêmico & Repositórios Científicos
+                Importar Fontes Acadêmicas ({WAZZIMA_ACADEMIC_SOURCES.length} Bases & Repositórios)
               </h2>
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Busque artigos reais no SciELO, Google Acadêmico, OpenAlex, Crossref, Europe PMC, DOAJ, arXiv, Zenodo, PLOS e HAL ou importe arquivos BibTeX / RIS / CSV.
+                Catálogo completo da Biblioteca Científica WazzimaGiygg Acadêmico: SciELO, Google Acadêmico, OpenAlex, BDTD, PubMed, arXiv, Dataverse, DSpace universitários e importação BibTeX / RIS / CSV.
               </p>
             </div>
           </div>
@@ -489,7 +505,7 @@ export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterMod
             }`}
           >
             <Globe className="w-4 h-4" />
-            <span>SciELO & Bases Científicas</span>
+            <span>{WAZZIMA_ACADEMIC_SOURCES.length} Fontes & SciELO</span>
           </button>
 
           <button
@@ -575,17 +591,24 @@ export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterMod
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
                   <div className="md:col-span-5">
                     <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                      Fonte / Repositório
+                      Fonte / Repositório ({WAZZIMA_ACADEMIC_SOURCES.length} disponíveis)
                     </label>
                     <select
                       value={selectedRepo}
                       onChange={(e) => setSelectedRepo(e.target.value as RepoSelectorOption)}
                       className="w-full px-3 py-2 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100"
                     >
-                      {REPO_OPTIONS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.label}
-                        </option>
+                      <option value="streaming">
+                        Streaming Multi-Bases ({streamRepos.length} selecionada{streamRepos.length === 1 ? '' : 's'})
+                      </option>
+                      {CATEGORY_ORDER.filter((c): c is WazzimaSourceCategory => c !== 'all').map((cat) => (
+                        <optgroup key={cat} label={`${WAZZIMA_CATEGORY_LABELS[cat]} (${categoryCounts[cat] || 0})`}>
+                          {WAZZIMA_ACADEMIC_SOURCES.filter((s) => s.category === cat).map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </optgroup>
                       ))}
                     </select>
                   </div>
@@ -634,31 +657,148 @@ export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterMod
                   </div>
                 </div>
 
-                {selectedRepo === 'streaming' && (
-                  <div className="flex flex-wrap gap-2 pt-1">
-                    {ALL_STREAM_REPOS.map((repoId) => {
-                      const active = streamRepos.includes(repoId);
-                      return (
-                        <label
-                          key={repoId}
-                          className={`px-2.5 py-1 rounded-md text-[11px] font-mono cursor-pointer border transition-colors ${
-                            active
-                              ? 'bg-blue-50 dark:bg-blue-950/60 border-blue-300 dark:border-blue-700 text-blue-800 dark:text-blue-300 font-semibold'
-                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={active}
-                            onChange={() => toggleStreamRepo(repoId)}
-                            className="sr-only"
-                          />
-                          <span>{repoId.toUpperCase()}</span>
-                        </label>
-                      );
-                    })}
+                {/* Diretório pesquisável das 344 fontes científicas */}
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                      Diretório de Fontes ({filteredSources.length}/{WAZZIMA_ACADEMIC_SOURCES.length}) · {streamRepos.length} ativa(s) no streaming
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => applyPresetSelection('core')}
+                        className="px-2 py-1 rounded border border-blue-300 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 font-semibold hover:bg-blue-100"
+                      >
+                        Principais ({DEFAULT_CORE_STREAM_IDS.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetSelection('brasil_latam')}
+                        className="px-2 py-1 rounded border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 font-semibold hover:bg-emerald-100"
+                      >
+                        Brasil & LatAm ({categoryCounts.brasil_latam || 0})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetSelection('saude_bio')}
+                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-semibold hover:bg-slate-100"
+                      >
+                        Saúde & Bio ({categoryCounts.saude_bio || 0})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetSelection('dataverse')}
+                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-semibold hover:bg-slate-100"
+                      >
+                        Dataverse ({categoryCounts.dataverse || 0})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetSelection('filtered')}
+                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100"
+                      >
+                        Marcar filtradas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyPresetSelection('clear')}
+                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:bg-slate-100"
+                      >
+                        Limpar
+                      </button>
+                    </div>
                   </div>
-                )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <div className="sm:col-span-7 relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={sourceSearch}
+                        onChange={(e) => setSourceSearch(e.target.value)}
+                        placeholder="Filtrar 344 fontes por nome ou sigla (ex: USP, MIT, SciELO, PubMed, CERN)..."
+                        className="w-full pl-8 pr-3 py-1.5 text-[11px] rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <select
+                        value={sourceCategory}
+                        onChange={(e) => setSourceCategory(e.target.value as 'all' | WazzimaSourceCategory)}
+                        className="w-full px-2.5 py-1.5 text-[11px] rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                      >
+                        {CATEGORY_ORDER.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat === 'all' ? 'Todas as Categorias' : WAZZIMA_CATEGORY_LABELS[cat]} ({categoryCounts[cat] || 0})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="max-h-40 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800">
+                    {filteredSources.length === 0 ? (
+                      <div className="p-3 text-center text-[11px] text-slate-500">
+                        Nenhuma fonte encontrada para "{sourceSearch}".
+                      </div>
+                    ) : (
+                      filteredSources.map((src) => {
+                        const checked = streamRepos.includes(src.id);
+                        const isSelectedSingle = selectedRepo === src.id;
+                        const portalHref = resolveSourcePortalHref(src.id, repoQuery);
+                        return (
+                          <div
+                            key={src.id}
+                            className={`px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] ${
+                              isSelectedSingle ? 'bg-blue-50/70 dark:bg-blue-950/30' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleStreamRepo(src.id)}
+                                className="rounded text-blue-600 shrink-0"
+                              />
+                              <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                {src.label}
+                              </span>
+                              <span className="hidden sm:inline text-[10px] font-mono text-slate-400 shrink-0">
+                                {src.id}
+                              </span>
+                            </label>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="hidden md:inline text-[10px] text-slate-500 dark:text-slate-400">
+                                {WAZZIMA_CATEGORY_LABELS[src.category]}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedRepo(src.id)}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                  isSelectedSingle
+                                    ? 'bg-blue-700 text-white border-blue-700'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-blue-400'
+                                }`}
+                              >
+                                Usar
+                              </button>
+                              {portalHref && (
+                                <a
+                                  href={portalHref}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-slate-400 hover:text-blue-600"
+                                  title={`Abrir ${src.label}`}
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
 
                 <div className="flex flex-col sm:flex-row gap-2">
                   <div className="relative flex-1">
@@ -714,6 +854,15 @@ export const AcademicDatabaseImporterModal: React.FC<AcademicDatabaseImporterMod
                       className="inline-flex items-center gap-1 font-semibold text-blue-700 dark:text-blue-400 hover:underline"
                     >
                       <span>Google Acadêmico</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href={WAZZIMA_SOURCE_REPO_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-slate-600 dark:text-slate-300 hover:underline"
+                    >
+                      <span>Repositório Origem (344 fontes)</span>
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   </div>

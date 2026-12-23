@@ -642,10 +642,10 @@ export const AcademicCatalogView: React.FC<AcademicCatalogViewProps> = ({
             type="button"
             onClick={() => setImporterModalState({ open: true, initialTab: 'repos' })}
             className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white shadow-xs transition-colors"
-            title="Buscar e importar artigos reais do SciELO, OpenAlex, Crossref, Europe PMC, DOAJ e arXiv"
+            title="Buscar e importar artigos reais de 344 fontes científicas (SciELO, Google Acadêmico, OpenAlex, BDTD, PubMed, arXiv, Dataverse e universidades)"
           >
             <Globe className="w-3.5 h-3.5" />
-            <span>Importar SciELO & Bases</span>
+            <span>Importar 344 Fontes</span>
           </button>
 
           <button

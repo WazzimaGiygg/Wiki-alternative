@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   History,
   GitCompare,
@@ -7,24 +7,32 @@ import {
   Eye,
   Calendar,
   User,
-  FileText,
   Search,
-  Filter,
-  CheckCircle2,
   AlertCircle,
-  Clock,
-  Sparkles,
+  Share2,
+  Check,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { WikiArticle, ArticleHistoryItem } from '../types';
 import { parseWikitext } from '../utils/wikitextParser';
-import { computeLineDiff, DiffLine } from '../utils/diffUtils';
 import { sanitizeHtml } from '../utils/sanitizeHtml';
+import { VersionDiff } from './VersionDiff';
+import {
+  buildDiffPermalink,
+  copyDiffShareLink,
+  findMatchingRevisionPair,
+  getNormalizedArticleHistory,
+} from '../utils/diffLinks';
 
 interface ArticleHistoryViewProps {
   article: WikiArticle;
   onRestoreRevision?: (historyItem: ArticleHistoryItem) => void;
   onEditArticle?: () => void;
   onNavigateToUser?: (identifier: string) => void;
+  initialOldRevisionId?: string;
+  initialNewRevisionId?: string;
+  initialSubView?: 'list' | 'diff' | 'preview';
+  onDiffSelectionChange?: (oldId: string, newId: string, isViewingDiff: boolean) => void;
 }
 
 export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
@@ -32,38 +40,57 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
   onRestoreRevision,
   onEditArticle,
   onNavigateToUser,
+  initialOldRevisionId,
+  initialNewRevisionId,
+  initialSubView = 'list',
+  onDiffSelectionChange,
 }) => {
   // Normalize history list
-  const rawHistory = article.historico || [];
-  const historyList: ArticleHistoryItem[] =
-    rawHistory.length > 0
-      ? rawHistory
-      : [
-          {
-            id: 'h-init',
-            data: article.dataCriacao,
-            autor: article.autor || 'Colaborador',
-            autorEmail: article.autorEmail,
-            resumo: 'Criação inicial do artigo',
-            tamanho: article.descricao ? article.descricao.length : 0,
-            deltaBytes: article.descricao ? article.descricao.length : 0,
-            versao: 1,
-            conteudo: article.descricao,
-          },
-        ];
+  const historyList: ArticleHistoryItem[] = useMemo(
+    () => getNormalizedArticleHistory(article),
+    [article]
+  );
 
   // Selected revisions for diff
+  const defaultNewId = historyList[0]?.id || '';
+  const defaultOldId = historyList.length > 1 ? historyList[1]?.id || defaultNewId : defaultNewId;
+
   const [selectedOldId, setSelectedOldId] = useState<string>(
-    historyList.length > 1 ? historyList[1]?.id || historyList[0]?.id : historyList[0]?.id
+    initialOldRevisionId || defaultOldId
   );
-  const [selectedNewId, setSelectedNewId] = useState<string>(historyList[0]?.id || '');
+  const [selectedNewId, setSelectedNewId] = useState<string>(
+    initialNewRevisionId || defaultNewId
+  );
 
   // Active sub-views: 'list' | 'diff' | 'preview'
-  const [activeSubView, setActiveSubView] = useState<'list' | 'diff' | 'preview'>('list');
+  const [activeSubView, setActiveSubView] = useState<'list' | 'diff' | 'preview'>(
+    initialSubView
+  );
   const [previewRevision, setPreviewRevision] = useState<ArticleHistoryItem | null>(null);
-  const [diffMode, setDiffMode] = useState<'unified' | 'split'>('unified');
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMinor, setFilterMinor] = useState<boolean | null>(null);
+  const [sharedRowId, setSharedRowId] = useState<string | null>(null);
+
+  // Synchronize selection when navigated via shared Diff permalink or from RecentChanges
+  useEffect(() => {
+    if (initialNewRevisionId || initialOldRevisionId) {
+      const pair = findMatchingRevisionPair(article, {
+        oldRevisionId: initialOldRevisionId,
+        revisionId: initialNewRevisionId,
+      });
+      setSelectedOldId(pair.oldRev.id);
+      setSelectedNewId(pair.newRev.id);
+      if (initialSubView === 'diff') {
+        setActiveSubView('diff');
+        onDiffSelectionChange?.(pair.oldRev.id, pair.newRev.id, true);
+      }
+      return;
+    }
+
+    setSelectedOldId(defaultOldId);
+    setSelectedNewId(defaultNewId);
+    setActiveSubView(initialSubView);
+  }, [article.id, initialOldRevisionId, initialNewRevisionId, initialSubView]);
 
   // Filtered history list
   const safeHistoryList = Array.isArray(historyList) ? historyList : [];
@@ -84,29 +111,72 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
 
   const getRevisionContent = (item?: ArticleHistoryItem | null): string => {
     if (!item) return '';
-    if (item.conteudo) return item.conteudo;
-    // Fallback: If it's the current latest revision, use article.descricao
-    if (item.id === historyList[0]?.id) return article.descricao;
-    // Otherwise return a placeholder or excerpt
-    return article.descricao;
+    if (typeof item.conteudo === 'string' && item.conteudo.length > 0) return item.conteudo;
+    return article.descricao || '';
   };
 
-  const oldRevision = historyList.find((h) => h.id === selectedOldId) || historyList[historyList.length - 1];
-  const newRevision = historyList.find((h) => h.id === selectedNewId) || historyList[0];
+  const revisionPair = useMemo(
+    () =>
+      findMatchingRevisionPair(article, {
+        oldRevisionId: selectedOldId,
+        revisionId: selectedNewId,
+      }),
+    [article, selectedOldId, selectedNewId]
+  );
 
-  const oldContent = getRevisionContent(oldRevision);
-  const newContent = getRevisionContent(newRevision);
-  const diffLines = computeLineDiff(oldContent, newContent);
+  const oldRevision = revisionPair.oldRev;
+  const newRevision = revisionPair.newRev;
+  const oldContent = revisionPair.oldContent;
+  const newContent = revisionPair.newContent;
+
+  const missingSnapshotNotice =
+    !revisionPair.oldHasSnapshot || !revisionPair.newHasSnapshot
+      ? 'Uma das revisões antigas selecionadas não possui snapshot completo armazenado; o conteúdo atual do artigo foi usado como referência.'
+      : null;
+
+  const currentDiffShareUrl = buildDiffPermalink(
+    article.id,
+    oldRevision.id,
+    newRevision.id
+  );
 
   const handleStartDiff = (oldId: string, newId: string) => {
     setSelectedOldId(oldId);
     setSelectedNewId(newId);
     setActiveSubView('diff');
+    onDiffSelectionChange?.(oldId, newId, true);
+  };
+
+  const handleCloseDiff = () => {
+    setActiveSubView('list');
+    onDiffSelectionChange?.(selectedOldId, selectedNewId, false);
+  };
+
+  const handleSwapRevisions = () => {
+    const nextOld = selectedNewId;
+    const nextNew = selectedOldId;
+    setSelectedOldId(nextOld);
+    setSelectedNewId(nextNew);
+    onDiffSelectionChange?.(nextOld, nextNew, true);
+  };
+
+  const handleShareRowDiff = async (rowId: string, oldId: string, newId: string) => {
+    const url = buildDiffPermalink(article.id, oldId, newId);
+    const result = await copyDiffShareLink(
+      url,
+      `Diff: ${article.titulo}`,
+      `Veja a comparação de alterações no artigo "${article.titulo}".`
+    );
+    if (result === 'copied' || result === 'shared') {
+      setSharedRowId(rowId);
+      setTimeout(() => setSharedRowId((curr) => (curr === rowId ? null : curr)), 2000);
+    }
   };
 
   const handlePreviewRevision = (item: ArticleHistoryItem) => {
     setPreviewRevision(item);
     setActiveSubView('preview');
+    onDiffSelectionChange?.(selectedOldId, selectedNewId, false);
   };
 
   // Preview content rendering
@@ -135,8 +205,8 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
           <div className="flex items-center gap-2">
             {activeSubView !== 'list' ? (
               <button
-                onClick={() => setActiveSubView('list')}
-                className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold flex items-center gap-1.5 transition"
+                onClick={handleCloseDiff}
+                className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 font-semibold flex items-center gap-1.5 transition cursor-pointer"
               >
                 <ArrowLeft size={13} /> Voltar ao Histórico
               </button>
@@ -144,7 +214,7 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
               <button
                 onClick={() => handleStartDiff(selectedOldId, selectedNewId)}
                 disabled={historyList.length < 2 || selectedOldId === selectedNewId}
-                className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold flex items-center gap-1.5 transition shadow-xs"
+                className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold flex items-center gap-1.5 transition shadow-xs cursor-pointer disabled:cursor-not-allowed"
               >
                 <GitCompare size={13} /> Comparar Versões Selecionadas
               </button>
@@ -365,10 +435,38 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
                       </button>
                     )}
 
+                    {/* Quick Share Diff button on every revision row */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleShareRowDiff(
+                          item.id,
+                          prevItem ? prevItem.id : item.id,
+                          item.id
+                        )
+                      }
+                      title="Copiar link direto para compartilhar o diff desta revisão"
+                      className={`px-2 py-1 rounded border font-medium transition text-[11px] flex items-center gap-1 cursor-pointer ${
+                        sharedRowId === item.id
+                          ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                          : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {sharedRowId === item.id ? (
+                        <>
+                          <Check size={11} /> Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Share2 size={11} /> <span className="hidden sm:inline">Compartilhar</span>
+                        </>
+                      )}
+                    </button>
+
                     <button
                       onClick={() => handlePreviewRevision(item)}
                       title="Visualizar conteúdo desta versão"
-                      className="px-2.5 py-1 rounded border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 font-semibold transition text-[11px] flex items-center gap-1"
+                      className="px-2.5 py-1 rounded border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900 font-semibold transition text-[11px] flex items-center gap-1 cursor-pointer"
                     >
                       <Eye size={11} /> Ver Versão
                     </button>
@@ -377,7 +475,7 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
                       <button
                         onClick={() => onRestoreRevision(item)}
                         title="Reverter artigo para o conteúdo desta revisão"
-                        className="px-2.5 py-1 rounded border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900 font-semibold transition text-[11px] flex items-center gap-1"
+                        className="px-2.5 py-1 rounded border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900 font-semibold transition text-[11px] flex items-center gap-1 cursor-pointer"
                       >
                         <RotateCcw size={11} /> Reverter
                       </button>
@@ -402,39 +500,26 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
                 </h3>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Linhas em <span className="text-red-600 dark:text-red-400 font-bold">vermelho (-)</span> foram removidas na versão anterior e linhas em <span className="text-emerald-600 dark:text-emerald-400 font-bold">verde (+)</span> foram adicionadas na versão mais recente.
+                Compare lado a lado ou no modo unificado e compartilhe o link permanente desta alteração.
               </p>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-0.5 rounded border border-slate-200 dark:border-slate-700 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {historyList.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => setDiffMode('unified')}
-                  className={`px-2.5 py-0.5 rounded font-medium transition ${
-                    diffMode === 'unified'
-                      ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 font-bold shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
+                  onClick={handleSwapRevisions}
+                  className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-medium transition text-xs flex items-center gap-1 cursor-pointer"
+                  title="Inverter ordem das revisões comparadas"
                 >
-                  Unificado
+                  <ArrowLeftRight size={12} /> Inverter
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setDiffMode('split')}
-                  className={`px-2.5 py-0.5 rounded font-medium transition ${
-                    diffMode === 'split'
-                      ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 font-bold shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  Lado a Lado
-                </button>
-              </div>
+              )}
 
               <button
-                onClick={() => setActiveSubView('list')}
-                className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold transition text-xs"
+                type="button"
+                onClick={handleCloseDiff}
+                className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold transition text-xs cursor-pointer"
               >
                 Fechar Comparação
               </button>
@@ -449,7 +534,7 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
                 <span>Versão Anterior (Base)</span>
                 <span>v.{oldRevision?.versao || '?'}</span>
               </div>
-              <div className="text-slate-600 dark:text-slate-400 flex items-center gap-1">
+              <div className="text-slate-600 dark:text-slate-400 flex items-center gap-1 flex-wrap">
                 <span>{oldRevision?.data ? new Date(oldRevision.data).toLocaleString('pt-BR') : 'Data não informada'} por</span>
                 {onNavigateToUser && oldRevision?.autor ? (
                   <button
@@ -465,7 +550,7 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
                 )}
               </div>
               <div className="text-slate-700 dark:text-slate-300 italic">
-                "{oldRevision?.resumo || 'Sem descrição'}"
+                &ldquo;{oldRevision?.resumo || 'Sem descrição'}&rdquo;
               </div>
             </div>
 
@@ -475,7 +560,7 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
                 <span>Versão Mais Recente (Destino)</span>
                 <span>v.{newRevision?.versao || '?'}</span>
               </div>
-              <div className="text-slate-600 dark:text-slate-400 flex items-center gap-1">
+              <div className="text-slate-600 dark:text-slate-400 flex items-center gap-1 flex-wrap">
                 <span>{newRevision?.data ? new Date(newRevision.data).toLocaleString('pt-BR') : 'Data não informada'} por</span>
                 {onNavigateToUser && newRevision?.autor ? (
                   <button
@@ -491,75 +576,46 @@ export const ArticleHistoryView: React.FC<ArticleHistoryViewProps> = ({
                 )}
               </div>
               <div className="text-slate-700 dark:text-slate-300 italic">
-                "{newRevision?.resumo || 'Sem descrição'}"
+                &ldquo;{newRevision?.resumo || 'Sem descrição'}&rdquo;
               </div>
             </div>
           </div>
 
-          {/* Diff Content Rendering */}
-          {diffMode === 'unified' ? (
-            <div className="font-mono text-[11px] bg-slate-50 dark:bg-slate-950 p-2.5 rounded border border-slate-300 dark:border-slate-800 overflow-x-auto max-h-[500px]">
-              {diffLines.length === 0 ? (
-                <div className="py-6 text-center text-slate-400">
-                  Nenhuma diferença de texto encontrada entre estas duas versões.
-                </div>
-              ) : (
-                <table className="w-full border-collapse">
-                  <tbody>
-                    {diffLines.map((line, idx) => {
-                      const isAdded = line.type === 'added';
-                      const isRemoved = line.type === 'removed';
-                      return (
-                        <tr
-                          key={idx}
-                          className={`${
-                            isAdded
-                              ? 'bg-emerald-100/70 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-200'
-                              : isRemoved
-                              ? 'bg-red-100/70 dark:bg-red-950/40 text-red-950 dark:text-red-200'
-                              : 'text-slate-700 dark:text-slate-300'
-                          }`}
-                        >
-                          <td className="w-8 px-1.5 py-0.5 text-right select-none text-slate-400 font-mono text-[10px]">
-                            {line.oldLineNumber || ''}
-                          </td>
-                          <td className="w-8 px-1.5 py-0.5 text-right select-none text-slate-400 font-mono text-[10px] border-r border-slate-200 dark:border-slate-800">
-                            {line.newLineNumber || ''}
-                          </td>
-                          <td className="w-6 px-1.5 py-0.5 select-none font-bold text-center">
-                            {isAdded ? '+' : isRemoved ? '-' : ' '}
-                          </td>
-                          <td className="px-2 py-0.5 whitespace-pre-wrap break-all font-mono">
-                            {line.content || ' '}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          ) : (
-            /* Split / Side-by-Side Diff View */
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 font-mono text-[11px]">
-              <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded border border-slate-300 dark:border-slate-800 overflow-x-auto max-h-[450px]">
-                <div className="text-[10px] font-bold text-slate-500 mb-1.5 pb-1 border-b border-slate-200 dark:border-slate-800">
-                  VERSÃO ANTERIOR (v.{oldRevision?.versao || '?'})
-                </div>
-                <pre className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-all">
-                  {oldContent}
-                </pre>
-              </div>
-              <div className="bg-slate-50 dark:bg-slate-950 p-2.5 rounded border border-slate-300 dark:border-slate-800 overflow-x-auto max-h-[450px]">
-                <div className="text-[10px] font-bold text-slate-500 mb-1.5 pb-1 border-b border-slate-200 dark:border-slate-800">
-                  VERSÃO MAIS RECENTE (v.{newRevision?.versao || '?'})
-                </div>
-                <pre className="text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-all">
-                  {newContent}
-                </pre>
-              </div>
-            </div>
-          )}
+          {/* Rich Diff Viewer with Split/Unified toggle, copy patch, and shareable permalink */}
+          <VersionDiff
+            oldContent={oldContent}
+            newContent={newContent}
+            oldVersionLabel={`v.${oldRevision?.versao || '?'}`}
+            newVersionLabel={`v.${newRevision?.versao || '?'}`}
+            oldVersion={{
+              versionNumber: oldRevision?.versao || 1,
+              userName: oldRevision?.autor || 'Colaborador',
+              userId: oldRevision?.autorEmail || oldRevision?.autor || 'user',
+              timestamp: new Date(oldRevision?.data || Date.now()).getTime(),
+              comment: oldRevision?.resumo,
+              content: oldContent,
+              id: oldRevision?.id || 'old',
+            } as any}
+            newVersion={{
+              versionNumber: newRevision?.versao || 1,
+              userName: newRevision?.autor || 'Colaborador',
+              userId: newRevision?.autorEmail || newRevision?.autor || 'user',
+              timestamp: new Date(newRevision?.data || Date.now()).getTime(),
+              comment: newRevision?.resumo,
+              content: newContent,
+              id: newRevision?.id || 'new',
+            } as any}
+            onRevert={
+              onRestoreRevision && oldRevision && oldRevision.id !== historyList[0]?.id
+                ? () => onRestoreRevision(oldRevision)
+                : undefined
+            }
+            shareUrl={currentDiffShareUrl}
+            shareTitle={`Diff: ${article.titulo} (v.${oldRevision?.versao || '?'} → v.${newRevision?.versao || '?'})`}
+            shareText={`Confira as alterações entre v.${oldRevision?.versao || '?'} e v.${newRevision?.versao || '?'} no artigo "${article.titulo}".`}
+            missingSnapshotNotice={missingSnapshotNotice}
+            initialViewMode="split"
+          />
         </div>
       )}
 

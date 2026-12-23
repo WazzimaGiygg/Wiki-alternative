@@ -11,6 +11,7 @@ import fs from 'fs';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
+import { WAZZIMA_SOURCES_BY_ID } from './src/data/wazzimaAcademicSources';
 import {
   normalizeText,
   tokenizeWords,
@@ -4500,6 +4501,614 @@ app.post('/api/academic/repos/arxiv', async (req: Request, res: Response) => {
   } catch (err: any) {
     return res.status(502).json({
       error: err?.message || 'Erro ao consultar arXiv.',
+      totalCount: 0,
+      items: [],
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// Proxy Universal de Fontes Acadêmicas (344 fontes - WazzimaGiygg Acadêmico)
+// Origens estritamente restritas ao catálogo interno WAZZIMA_SOURCES_BY_ID
+// -------------------------------------------------------------
+interface NormalizedProxyAcademicItem {
+  id: string;
+  doi?: string;
+  title: string;
+  summary: string;
+  authors: string[];
+  published: string;
+  journal?: string;
+  landingUrl: string;
+  pdfUrl?: string;
+  keywords?: string[];
+  openAccess?: boolean;
+}
+
+async function fetchProxyJson(url: string, timeoutMs = 8500): Promise<{ ok: boolean; status: number; data: any }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const upstream = await fetch(url, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'WikiWorldWeb-WazzimaAcademico/1.0',
+      },
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      return { ok: false, status: upstream.status, data: null };
+    }
+    const data = await upstream.json();
+    return { ok: true, status: upstream.status, data };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function fetchProxyText(url: string, accept = 'application/xml, text/xml, text/html', timeoutMs = 8500): Promise<{ ok: boolean; status: number; text: string }> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const upstream = await fetch(url, {
+      headers: {
+        Accept: accept,
+        'User-Agent': 'WikiWorldWeb-WazzimaAcademico/1.0',
+      },
+      signal: controller.signal,
+    });
+    if (!upstream.ok) {
+      return { ok: false, status: upstream.status, text: '' };
+    }
+    const text = await upstream.text();
+    return { ok: true, status: upstream.status, text };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function sanitizeProxyDoi(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = String(raw)
+    .trim()
+    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
+    .replace(/^doi:\s*/i, '')
+    .trim();
+  return /^10\.\d{4,}\/\S+$/.test(cleaned) ? cleaned : undefined;
+}
+
+function parseProxyPagination(body: any) {
+  const rawQuery = typeof body?.queryText === 'string' ? body.queryText.trim().slice(0, 240) : '';
+  const rawPage = Number(body?.page);
+  const page = Number.isInteger(rawPage) && rawPage >= 1 && rawPage <= 20 ? rawPage : 1;
+  const rawPerPage = Number(body?.perPage);
+  const perPage = Number.isInteger(rawPerPage) && rawPerPage >= 1 && rawPerPage <= 25 ? rawPerPage : 10;
+  return { rawQuery, page, perPage };
+}
+
+async function handleDspace7AcademicProxy(
+  res: Response,
+  config: { baseUrl: string; fallbackHandleOrigin?: string; defaultTerm: string; label: string },
+  body: any
+) {
+  const { rawQuery, page, perPage } = parseProxyPagination(body);
+  const cleanTerm = (rawQuery || config.defaultTerm).replace(/[()"]/g, ' ').trim();
+  const origin = (config.fallbackHandleOrigin || config.baseUrl).replace(/\/+$/, '');
+  const targetUrl = new URL(`${config.baseUrl.replace(/\/+$/, '')}/server/api/discover/search/objects`);
+  targetUrl.searchParams.set('query', cleanTerm);
+  targetUrl.searchParams.set('page', String(page - 1));
+  targetUrl.searchParams.set('size', String(perPage));
+
+  const result = await fetchProxyJson(targetUrl.toString());
+  if (!result.ok || !result.data) {
+    res.status(502).json({ totalCount: 0, items: [], error: `${config.label} HTTP ${result.status}` });
+    return;
+  }
+
+  const sr = result.data?._embedded?.searchResult;
+  const objs = Array.isArray(sr?._embedded?.objects) ? sr._embedded.objects : [];
+  const items: NormalizedProxyAcademicItem[] = objs
+    .map((entry: any) => entry?._embedded?.indexableObject)
+    .filter((obj: any) => Boolean(obj?.name?.trim() || obj?.metadata?.['dc.title']?.[0]?.value?.trim()))
+    .slice(0, perPage)
+    .map((obj: any) => {
+      const md = obj.metadata || {};
+      const title = stripAcademicTags(obj.name || md['dc.title']?.[0]?.value || '').trim();
+      const uri = md['dc.identifier.uri']?.[0]?.value;
+      const doi = sanitizeProxyDoi(
+        md['dc.identifier.doi']?.[0]?.value || md['dc.identifier']?.[0]?.value || uri
+      );
+      const abstractText = stripAcademicTags(
+        md['dc.description.abstract']?.[0]?.value || md['dc.description']?.[0]?.value || ''
+      );
+      const authors = (md['dc.contributor.author'] || md['dc.creator'] || [])
+        .map((a: any) => stripAcademicTags(a?.value || ''))
+        .filter(Boolean)
+        .slice(0, 12);
+      const published = String(
+        md['dc.date.issued']?.[0]?.value || md['dc.date.available']?.[0]?.value || ''
+      ).trim();
+      const journal = stripAcademicTags(
+        md['dc.publisher']?.[0]?.value || md['dc.source']?.[0]?.value || config.label
+      );
+      const keywords = (md['dc.subject'] || [])
+        .map((s: any) => stripAcademicTags(s?.value || ''))
+        .filter(Boolean)
+        .slice(0, 6);
+      const landingUrl =
+        uri && /^https?:\/\//i.test(uri)
+          ? uri
+          : obj.handle
+          ? `${origin}/handle/${obj.handle}`
+          : doi
+          ? `https://doi.org/${doi}`
+          : `${origin}/`;
+      return {
+        id: String(obj.id || obj.handle || doi || title).slice(0, 80),
+        doi,
+        title,
+        summary: abstractText,
+        authors,
+        published,
+        journal,
+        landingUrl,
+        keywords,
+        openAccess: true,
+      };
+    });
+
+  res.json({
+    totalCount: Number(sr?.page?.totalElements) || items.length,
+    items,
+  });
+}
+
+async function handleInvenioRdmAcademicProxy(
+  res: Response,
+  config: { apiBaseUrl: string; fallbackOrigin?: string; defaultTerm: string; label: string },
+  body: any
+) {
+  const { rawQuery, page, perPage } = parseProxyPagination(body);
+  const cleanTerm = (rawQuery || config.defaultTerm).replace(/[()"]/g, ' ').trim();
+  const base = config.apiBaseUrl.replace(/\/+$/, '');
+  const origin = (config.fallbackOrigin || base.replace(/\/api$/i, '')).replace(/\/+$/, '');
+  const targetUrl = new URL(`${base}/records`);
+  targetUrl.searchParams.set('q', cleanTerm);
+  targetUrl.searchParams.set('page', String(page));
+  targetUrl.searchParams.set('size', String(perPage));
+
+  const result = await fetchProxyJson(targetUrl.toString());
+  if (!result.ok || !result.data) {
+    res.status(502).json({ totalCount: 0, items: [], error: `${config.label} HTTP ${result.status}` });
+    return;
+  }
+
+  const hits = Array.isArray(result.data?.hits?.hits) ? result.data.hits.hits : [];
+  const items: NormalizedProxyAcademicItem[] = hits.slice(0, perPage).map((h: any) => {
+    const md = h?.metadata || {};
+    const doi = sanitizeProxyDoi(h?.pids?.doi?.identifier || md?.doi);
+    const authors = (Array.isArray(md.creators) ? md.creators : Array.isArray(md.authors) ? md.authors : [])
+      .map((c: any) => stripAcademicTags(c?.person_or_org?.name || c?.name || ''))
+      .filter(Boolean)
+      .slice(0, 12);
+    const keywords = (Array.isArray(md.subjects) ? md.subjects : Array.isArray(md.keywords) ? md.keywords : [])
+      .map((s: any) => stripAcademicTags(typeof s === 'string' ? s : s?.subject || ''))
+      .filter(Boolean)
+      .slice(0, 6);
+    const landingUrl =
+      h?.links?.self_html && /^https?:\/\//i.test(h.links.self_html)
+        ? h.links.self_html
+        : h?.links?.html && /^https?:\/\//i.test(h.links.html)
+        ? h.links.html
+        : doi
+        ? `https://doi.org/${doi}`
+        : `${origin}/`;
+    return {
+      id: String(h?.id || doi || md.title || Math.random()).slice(0, 80),
+      doi,
+      title: stripAcademicTags(md.title || '').trim(),
+      summary: stripAcademicTags(md.description || md.abstract || ''),
+      authors,
+      published: String(md.publication_date || md.date_published || h?.created || '').trim(),
+      journal: stripAcademicTags(md.publisher || config.label),
+      landingUrl,
+      keywords,
+      openAccess: true,
+    };
+  }).filter((it: NormalizedProxyAcademicItem) => Boolean(it.title));
+
+  res.json({
+    totalCount: Number(result.data?.hits?.total) || items.length,
+    items,
+  });
+}
+
+async function handleDataverseAcademicProxy(
+  res: Response,
+  config: { apiOrigin: string; defaultTerm: string; label: string },
+  body: any
+) {
+  const { rawQuery, page, perPage } = parseProxyPagination(body);
+  const cleanTerm = (rawQuery || config.defaultTerm).replace(/[()"]/g, ' ').trim();
+  const origin = config.apiOrigin.replace(/\/+$/, '');
+  const dvUrl = new URL(`${origin}/api/search`);
+  dvUrl.searchParams.set('q', cleanTerm);
+  dvUrl.searchParams.set('type', 'dataset');
+  dvUrl.searchParams.set('start', String((page - 1) * perPage));
+  dvUrl.searchParams.set('per_page', String(perPage));
+
+  const result = await fetchProxyJson(dvUrl.toString());
+  if (!result.ok || !result.data) {
+    res.status(502).json({ totalCount: 0, items: [], error: `${config.label} HTTP ${result.status}` });
+    return;
+  }
+
+  const rows = Array.isArray(result.data?.data?.items) ? result.data.data.items : [];
+  const items: NormalizedProxyAcademicItem[] = rows
+    .filter((r: any) => r && r.name)
+    .slice(0, perPage)
+    .map((r: any) => {
+      const doi = sanitizeProxyDoi(r.global_id);
+      const landingUrl =
+        r.url && /^https?:\/\//i.test(r.url)
+          ? r.url
+          : doi
+          ? `https://doi.org/${doi}`
+          : `${origin}/`;
+      const keywords = [...(r.keywords || []), ...(r.subjects || [])]
+        .map((k: any) => stripAcademicTags(String(k)))
+        .filter(Boolean)
+        .slice(0, 6);
+      return {
+        id: String(doi || r.name).replace(/[^a-zA-Z0-9]+/g, '-').slice(-64),
+        doi,
+        title: stripAcademicTags(String(r.name)).trim(),
+        summary: stripAcademicTags(String(r.description || '')),
+        authors: Array.isArray(r.authors) ? r.authors.map((a: any) => stripAcademicTags(String(a))).filter(Boolean) : [],
+        published: String(r.published_at || '').trim(),
+        journal: stripAcademicTags(String(r.name_of_dataverse || r.publisher || config.label)),
+        landingUrl,
+        keywords,
+        openAccess: true,
+      };
+    });
+
+  res.json({
+    totalCount: Number(result.data?.data?.total_count) || items.length,
+    items,
+  });
+}
+
+app.post('/api/academic/repos/:repoId', async (req: Request, res: Response) => {
+  const repoId = String(req.params.repoId || '').trim();
+  const source = WAZZIMA_SOURCES_BY_ID[repoId];
+  if (!source) {
+    return res.status(404).json({ error: `Fonte acadêmica desconhecida: ${repoId}`, totalCount: 0, items: [] });
+  }
+
+  const { rawQuery, page, perPage } = parseProxyPagination(req.body);
+  const cleanTerm = (rawQuery || source.defaultTerm || 'science').replace(/[()"]/g, ' ').trim();
+
+  try {
+    if (source.protocol === 'dspace7' && source.baseUrl) {
+      await handleDspace7AcademicProxy(
+        res,
+        {
+          baseUrl: source.baseUrl,
+          fallbackHandleOrigin: source.fallbackHandleOrigin,
+          defaultTerm: source.defaultTerm || 'science',
+          label: source.label,
+        },
+        req.body
+      );
+      return;
+    }
+
+    if (source.protocol === 'dataverse' && source.baseUrl) {
+      await handleDataverseAcademicProxy(
+        res,
+        {
+          apiOrigin: source.baseUrl,
+          defaultTerm: source.defaultTerm || 'science',
+          label: source.label,
+        },
+        req.body
+      );
+      return;
+    }
+
+    if (source.protocol === 'inveniordm' && source.baseUrl) {
+      await handleInvenioRdmAcademicProxy(
+        res,
+        {
+          apiBaseUrl: source.baseUrl,
+          fallbackOrigin: source.fallbackHandleOrigin,
+          defaultTerm: source.defaultTerm || 'science',
+          label: source.label,
+        },
+        req.body
+      );
+      return;
+    }
+
+    // Handlers customizados das fontes especializadas do repositório WazzimaGiygg
+    if (repoId === 'mitdspace') {
+      await handleDspace7AcademicProxy(
+        res,
+        { baseUrl: 'https://dspace.mit.edu', fallbackHandleOrigin: 'https://dspace.mit.edu', defaultTerm: 'artificial intelligence', label: 'MIT DSpace' },
+        req.body
+      );
+      return;
+    }
+
+    if (repoId === 'cernopendata') {
+      await handleInvenioRdmAcademicProxy(
+        res,
+        { apiBaseUrl: 'https://opendata.cern.ch/api', fallbackOrigin: 'https://opendata.cern.ch', defaultTerm: 'higgs', label: 'CERN Open Data' },
+        req.body
+      );
+      return;
+    }
+
+    if (repoId === 'osf') {
+      const url = new URL('https://api.osf.io/v2/preprints/');
+      url.searchParams.set('filter[title]', cleanTerm);
+      url.searchParams.set('page', String(page));
+      url.searchParams.set('page[size]', String(perPage));
+      const { ok, status, data } = await fetchProxyJson(url.toString());
+      if (!ok || !data) return res.status(502).json({ totalCount: 0, items: [], error: `OSF HTTP ${status}` });
+      const rows = Array.isArray(data.data) ? data.data : [];
+      const items: NormalizedProxyAcademicItem[] = rows.map((r: any) => ({
+        id: String(r.id || ''),
+        doi: sanitizeProxyDoi(r?.links?.preprint_doi),
+        title: stripAcademicTags(r?.attributes?.title || ''),
+        summary: stripAcademicTags(r?.attributes?.description || ''),
+        authors: [],
+        published: String(r?.attributes?.date_published || r?.attributes?.date_created || ''),
+        journal: 'OSF Preprints',
+        landingUrl: r?.links?.html || `https://osf.io/preprints/${r.id}`,
+        openAccess: true,
+      })).filter((it: NormalizedProxyAcademicItem) => Boolean(it.title));
+      return res.json({ totalCount: Number(data?.links?.meta?.total) || items.length, items });
+    }
+
+    if (repoId === 'nasa') {
+      const url = new URL('https://ntrs.nasa.gov/api/citations/search');
+      url.searchParams.set('q', cleanTerm);
+      url.searchParams.set('page[size]', String(perPage));
+      url.searchParams.set('page[from]', String((page - 1) * perPage));
+      const { ok, status, data } = await fetchProxyJson(url.toString());
+      if (!ok || !data) return res.status(502).json({ totalCount: 0, items: [], error: `NASA NTRS HTTP ${status}` });
+      const rows = Array.isArray(data.results) ? data.results : [];
+      const items: NormalizedProxyAcademicItem[] = rows.map((r: any) => ({
+        id: String(r.id || ''),
+        title: stripAcademicTags(r.title || ''),
+        summary: stripAcademicTags(r.abstract || ''),
+        authors: (Array.isArray(r.authorAffiliations) ? r.authorAffiliations : [])
+          .map((a: any) => stripAcademicTags(a?.meta?.author?.name || ''))
+          .filter(Boolean),
+        published: String(r.publicationDate || r.distributionDate || ''),
+        journal: 'NASA NTRS',
+        landingUrl: r.id ? `https://ntrs.nasa.gov/citations/${r.id}` : 'https://ntrs.nasa.gov/',
+        openAccess: true,
+      })).filter((it: NormalizedProxyAcademicItem) => Boolean(it.title));
+      return res.json({ totalCount: Number(data?.stats?.total) || items.length, items });
+    }
+
+    if (repoId === 'worldbank') {
+      const url = new URL('https://search.worldbank.org/api/v2/wds');
+      url.searchParams.set('format', 'json');
+      url.searchParams.set('qterm', cleanTerm);
+      url.searchParams.set('rows', String(perPage));
+      url.searchParams.set('os', String((page - 1) * perPage));
+      const { ok, status, data } = await fetchProxyJson(url.toString());
+      if (!ok || !data) return res.status(502).json({ totalCount: 0, items: [], error: `World Bank HTTP ${status}` });
+      const docsObj = data.documents && typeof data.documents === 'object' ? data.documents : {};
+      const items: NormalizedProxyAcademicItem[] = Object.values(docsObj)
+        .filter((d: any) => d && typeof d === 'object' && d.display_title)
+        .slice(0, perPage)
+        .map((d: any) => ({
+          id: String(d.id || d.display_title),
+          title: stripAcademicTags(String(d.display_title)),
+          summary: stripAcademicTags(String(d.abstracts?.['cdata!'] || d.docty || '')),
+          authors: d.authr ? [stripAcademicTags(String(d.authr))] : ['World Bank'],
+          published: String(d.docdt || ''),
+          journal: 'World Bank Documents & Reports',
+          landingUrl: d.url || 'https://openknowledge.worldbank.org/',
+          pdfUrl: d.pdfurl,
+          openAccess: true,
+        }));
+      return res.json({ totalCount: Number(data.total) || items.length, items });
+    }
+
+    if (repoId === 'dryad') {
+      const url = new URL('https://datadryad.org/api/v2/search');
+      url.searchParams.set('q', cleanTerm);
+      url.searchParams.set('page', String(page));
+      url.searchParams.set('per_page', String(perPage));
+      const { ok, status, data } = await fetchProxyJson(url.toString());
+      if (!ok || !data) return res.status(502).json({ totalCount: 0, items: [], error: `Dryad HTTP ${status}` });
+      const rows = Array.isArray(data?._embedded?.['stash:datasets']) ? data._embedded['stash:datasets'] : [];
+      const items: NormalizedProxyAcademicItem[] = rows.map((d: any) => {
+        const doi = sanitizeProxyDoi(d.identifier);
+        return {
+          id: String(d.id || doi || d.title),
+          doi,
+          title: stripAcademicTags(d.title || ''),
+          summary: stripAcademicTags(d.abstract || ''),
+          authors: (Array.isArray(d.authors) ? d.authors : [])
+            .map((a: any) => `${a.firstName || ''} ${a.lastName || ''}`.trim())
+            .filter(Boolean),
+          published: String(d.publicationDate || ''),
+          journal: 'Dryad Digital Repository',
+          landingUrl: d.sharingLink || (doi ? `https://doi.org/${doi}` : 'https://datadryad.org/'),
+          keywords: Array.isArray(d.keywords) ? d.keywords.slice(0, 6) : [],
+          openAccess: true,
+        };
+      }).filter((it: NormalizedProxyAcademicItem) => Boolean(it.title));
+      return res.json({ totalCount: Number(data.total) || items.length, items });
+    }
+
+    if (repoId === 'osti') {
+      const url = new URL('https://www.osti.gov/api/v1/records');
+      url.searchParams.set('q', cleanTerm);
+      url.searchParams.set('page', String(page));
+      url.searchParams.set('rows', String(perPage));
+      const { ok, status, data } = await fetchProxyJson(url.toString());
+      if (!ok || !data) return res.status(502).json({ totalCount: 0, items: [], error: `OSTI HTTP ${status}` });
+      const rows = Array.isArray(data) ? data : [];
+      const items: NormalizedProxyAcademicItem[] = rows.slice(0, perPage).map((r: any) => {
+        const doi = sanitizeProxyDoi(r.doi);
+        return {
+          id: String(r.osti_id || doi || r.title),
+          doi,
+          title: stripAcademicTags(r.title || ''),
+          summary: stripAcademicTags(r.description || ''),
+          authors: Array.isArray(r.authors) ? r.authors.slice(0, 12) : [],
+          published: String(r.publication_date || ''),
+          journal: r.journal_name || 'OSTI / US DOE',
+          landingUrl: doi ? `https://doi.org/${doi}` : `https://www.osti.gov/biblio/${r.osti_id || ''}`,
+          keywords: Array.isArray(r.subjects) ? r.subjects.slice(0, 6) : [],
+          openAccess: true,
+        };
+      }).filter((it: NormalizedProxyAcademicItem) => Boolean(it.title));
+      return res.json({ totalCount: items.length, items });
+    }
+
+    if (repoId === 'usgs') {
+      const url = new URL('https://pubs.er.usgs.gov/pubs-services/publication/');
+      url.searchParams.set('q', cleanTerm);
+      url.searchParams.set('page_number', String(page));
+      url.searchParams.set('page_size', String(perPage));
+      url.searchParams.set('mimeType', 'json');
+      const { ok, status, data } = await fetchProxyJson(url.toString());
+      if (!ok || !data) return res.status(502).json({ totalCount: 0, items: [], error: `USGS HTTP ${status}` });
+      const rows = Array.isArray(data.records) ? data.records : [];
+      const items: NormalizedProxyAcademicItem[] = rows.slice(0, perPage).map((r: any) => {
+        const doi = sanitizeProxyDoi(r.doi);
+        return {
+          id: String(r.indexId || r.id || doi || r.title),
+          doi,
+          title: stripAcademicTags(r.title || ''),
+          summary: stripAcademicTags(r.docAbstract || ''),
+          authors: (Array.isArray(r?.contributors?.authors) ? r.contributors.authors : [])
+            .map((a: any) => a.text || a.family || '')
+            .filter(Boolean),
+          published: String(r.publicationYear || ''),
+          journal: r.seriesTitle?.text || 'USGS Publications Warehouse',
+          landingUrl: doi ? `https://doi.org/${doi}` : `https://pubs.usgs.gov/publication/${r.indexId || ''}`,
+          openAccess: true,
+        };
+      }).filter((it: NormalizedProxyAcademicItem) => Boolean(it.title));
+      return res.json({ totalCount: Number(data.recordCount) || items.length, items });
+    }
+
+    if (repoId === 'nber') {
+      const url = new URL('https://www.nber.org/api/v1/working_page_listing/contentType/working_paper/_/_/search');
+      url.searchParams.set('q', cleanTerm);
+      url.searchParams.set('page', String(page));
+      url.searchParams.set('perPage', String(perPage));
+      const { ok, status, data } = await fetchProxyJson(url.toString());
+      if (!ok || !data) return res.status(502).json({ totalCount: 0, items: [], error: `NBER HTTP ${status}` });
+      const rows = Array.isArray(data.results) ? data.results : [];
+      const items: NormalizedProxyAcademicItem[] = rows.slice(0, perPage).map((r: any) => ({
+        id: String(r.id || r.url || r.title),
+        title: stripAcademicTags(r.title || ''),
+        summary: stripAcademicTags(r.abstract || ''),
+        authors: (Array.isArray(r.authors) ? r.authors : []).map((a: any) => stripAcademicTags(String(a?.name || a || ''))).filter(Boolean),
+        published: String(r.displaydate || ''),
+        journal: 'NBER Working Papers',
+        landingUrl: r.url ? (r.url.startsWith('http') ? r.url : `https://www.nber.org${r.url}`) : 'https://www.nber.org/',
+        openAccess: true,
+      })).filter((it: NormalizedProxyAcademicItem) => Boolean(it.title));
+      return res.json({ totalCount: Number(data.totalResults) || items.length, items });
+    }
+
+    if (repoId === 'medlineplus') {
+      const url = new URL('https://wsearch.nlm.nih.gov/ws/query');
+      url.searchParams.set('db', 'healthTopics');
+      url.searchParams.set('term', cleanTerm);
+      url.searchParams.set('retmax', String(perPage));
+      url.searchParams.set('retstart', String((page - 1) * perPage));
+      const { ok, status, text } = await fetchProxyText(url.toString());
+      if (!ok || !text) return res.status(502).json({ totalCount: 0, items: [], error: `MedlinePlus HTTP ${status}` });
+      const docs = [...text.matchAll(/<document[^>]*url="([^"]+)"[^>]*>([\s\S]*?)<\/document>/gi)];
+      const items: NormalizedProxyAcademicItem[] = docs.slice(0, perPage).map((m, idx) => {
+        const docUrl = m[1];
+        const inner = m[2];
+        const title = stripAcademicTags(/<content name="title">([\s\S]*?)<\/content>/i.exec(inner)?.[1] || '');
+        const summary = stripAcademicTags(/<content name="FullSummary">([\s\S]*?)<\/content>/i.exec(inner)?.[1] || '');
+        return {
+          id: `medlineplus-${page}-${idx}`,
+          title,
+          summary,
+          authors: ['MedlinePlus / NLM'],
+          published: String(new Date().getFullYear()),
+          journal: 'MedlinePlus Health Topics (NIH)',
+          landingUrl: docUrl,
+          openAccess: true,
+        };
+      }).filter((it) => Boolean(it.title));
+      const countMatch = /<count>(\d+)<\/count>/i.exec(text);
+      return res.json({ totalCount: countMatch ? Number(countMatch[1]) : items.length, items });
+    }
+
+    if (repoId === 'jstage') {
+      const url = new URL('https://api.jstage.jst.go.jp/searchapi/do');
+      url.searchParams.set('service', '3');
+      url.searchParams.set('keyword', cleanTerm);
+      url.searchParams.set('count', String(perPage));
+      url.searchParams.set('start', String((page - 1) * perPage + 1));
+      const { ok, status, text } = await fetchProxyText(url.toString());
+      if (!ok || !text) return res.status(502).json({ totalCount: 0, items: [], error: `J-STAGE HTTP ${status}` });
+      const entries = [...text.matchAll(/<entry>([\s\S]*?)<\/entry>/gi)];
+      const items: NormalizedProxyAcademicItem[] = entries.slice(0, perPage).map((m, idx) => {
+        const inner = m[1];
+        const title = stripAcademicTags(/<article_title>[\s\S]*?<en>([\s\S]*?)<\/en>/i.exec(inner)?.[1] || /<title>([\s\S]*?)<\/title>/i.exec(inner)?.[1] || '');
+        const link = /<article_link>[\s\S]*?<en>([\s\S]*?)<\/en>/i.exec(inner)?.[1]?.trim() || /<link[^>]*href="([^"]+)"/i.exec(inner)?.[1] || 'https://www.jstage.jst.go.jp/';
+        const doi = sanitizeProxyDoi(/<prism:doi>([\s\S]*?)<\/prism:doi>/i.exec(inner)?.[1]);
+        const pubyear = /<pubyear>(\d{4})<\/pubyear>/i.exec(inner)?.[1] || '';
+        const journal = stripAcademicTags(/<material_title>[\s\S]*?<en>([\s\S]*?)<\/en>/i.exec(inner)?.[1] || 'J-STAGE');
+        return {
+          id: doi || `jstage-${page}-${idx}`,
+          doi,
+          title,
+          summary: '',
+          authors: [],
+          published: pubyear,
+          journal,
+          landingUrl: link,
+          openAccess: true,
+        };
+      }).filter((it) => Boolean(it.title));
+      return res.json({ totalCount: items.length, items });
+    }
+
+    if (repoId === 'undl') {
+      const url = new URL('https://digitallibrary.un.org/search');
+      url.searchParams.set('p', cleanTerm);
+      url.searchParams.set('of', 'recjson');
+      url.searchParams.set('rg', String(perPage));
+      url.searchParams.set('jrec', String((page - 1) * perPage + 1));
+      const { ok, status, data } = await fetchProxyJson(url.toString());
+      if (!ok || !Array.isArray(data)) return res.status(502).json({ totalCount: 0, items: [], error: `UN Digital Library HTTP ${status}` });
+      const items: NormalizedProxyAcademicItem[] = data.slice(0, perPage).map((r: any) => ({
+        id: String(r.recid || r.title || ''),
+        title: stripAcademicTags(String(r.title || '')),
+        summary: stripAcademicTags(String(r.abstract || '')),
+        authors: Array.isArray(r.authors) ? r.authors.map((a: any) => String(a.first_name ? `${a.first_name} ${a.last_name || ''}`.trim() : a)).filter(Boolean) : ['United Nations'],
+        published: String(r.publication_date || r.creation_date || ''),
+        journal: 'UN Digital Library',
+        landingUrl: r.recid ? `https://digitallibrary.un.org/record/${r.recid}` : 'https://digitallibrary.un.org/',
+        openAccess: true,
+      })).filter((it) => Boolean(it.title));
+      return res.json({ totalCount: items.length, items });
+    }
+
+    return res.json({ totalCount: 0, items: [] });
+  } catch (err: any) {
+    return res.status(502).json({
+      error: err?.message || `Erro ao consultar ${source.label}.`,
       totalCount: 0,
       items: [],
     });

@@ -3,6 +3,7 @@ import {
   Home,
   Search,
   History,
+  Bell,
   Shuffle,
   PlusCircle,
   Edit3,
@@ -23,6 +24,7 @@ import {
   HelpCircle,
   ExternalLink,
   Layers,
+  FolderTree,
   UserX,
   Scale,
   Vote,
@@ -95,6 +97,7 @@ interface SidebarProps {
   onSelectArticle?: (articleId: string) => void;
   onOpenHelp?: () => void;
   onOpenChecklist?: () => void;
+  unreadNotificationsCount?: number;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -118,6 +121,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectArticle,
   onOpenHelp,
   onOpenChecklist,
+  unreadNotificationsCount = 0,
 }) => {
   const { currentLanguage, t } = useLanguage();
 
@@ -294,6 +298,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Shuffle size={15} className="text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
               {!isCollapsed && <span className="truncate">{t('sidebar.random')}</span>}
+            </button>
+
+            <button
+              id="btn-sidebar-collections"
+              onClick={() => onNavigate('collections')}
+              title="Coleções & Subcoleções"
+              className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded text-xs transition ${
+                currentView === 'collections'
+                  ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 font-bold border border-slate-200 dark:border-slate-700 shadow-xs'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+              }`}
+            >
+              <FolderTree size={15} className="text-blue-600 dark:text-blue-400 flex-shrink-0" />
+              {!isCollapsed && <span className="truncate">Coleções &amp; Subcoleções</span>}
             </button>
 
             <button
@@ -566,6 +584,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Shield size={15} className="text-amber-500 flex-shrink-0" />
               {!isCollapsed && <span className="truncate">WazzimaGiygg</span>}
+            </button>
+
+            <button
+              id="btn-sidebar-notifications"
+              onClick={() => onNavigate('notifications')}
+              title="Página de Notificações & Menções (@)"
+              className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded text-xs transition ${
+                currentView === 'notifications'
+                  ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 font-bold border border-slate-200 dark:border-slate-700 shadow-xs'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+              }`}
+            >
+              <Bell size={15} className="text-indigo-600 dark:text-indigo-400 flex-shrink-0" />
+              {!isCollapsed && (
+                <div className="flex items-center justify-between w-full truncate">
+                  <span className="truncate">Notificações</span>
+                  {unreadNotificationsCount > 0 && (
+                    <span className="text-[9px] bg-indigo-600 text-white font-mono font-bold px-1.5 rounded-full">
+                      {unreadNotificationsCount}
+                    </span>
+                  )}
+                </div>
+              )}
             </button>
 
             <button

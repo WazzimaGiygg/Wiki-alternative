@@ -16,6 +16,12 @@ import { CustomContextMenu } from './components/CustomContextMenu';
 import { UserChatFloatingButton } from './components/UserChatFloatingButton';
 import { FullTextSearchService } from './services/fullTextSearchService';
 import { JsonImageService } from './services/jsonImageService';
+import { findTaxonomyItem } from './data/collectionsTaxonomy';
+import {
+  buildMentionExcerpt,
+  diffNewMentionedUsers,
+  parseUserTargetFromWikiLink,
+} from './utils/userMentions';
 
 // Lazy-loaded routes, modals and heavy views to keep initial bundle < 1 MB
 const LazyFallbackSpinner = () => (
@@ -28,6 +34,8 @@ const LazyFallbackSpinner = () => (
 const RecentChanges = React.lazy(() => import('./components/RecentChanges').then((m) => ({ default: m.RecentChanges })));
 const ArticleViewer = React.lazy(() => import('./components/ArticleViewer').then((m) => ({ default: m.ArticleViewer })));
 const CategoryListView = React.lazy(() => import('./components/CategoryListView').then((m) => ({ default: m.CategoryListView })));
+const CollectionsDirectoryView = React.lazy(() => import('./components/CollectionsDirectoryView').then((m) => ({ default: m.CollectionsDirectoryView })));
+const NotificationsView = React.lazy(() => import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView })));
 const WikitextEditor = React.lazy(() => import('./components/WikitextEditor').then((m) => ({ default: m.WikitextEditor })));
 const SpecialPagesView = React.lazy(() => import('./components/SpecialPagesView').then((m) => ({ default: m.SpecialPagesView })));
 const UserPageView = React.lazy(() => import('./components/UserPageView').then((m) => ({ default: m.UserPageView })));
@@ -151,6 +159,7 @@ import {
   getFriendlyUidLabel,
   buildUidPermalink,
 } from './utils/urlRouter';
+import { buildDiffUid } from './utils/diffLinks';
 
 export default function App() {
   const { currentLanguage, setLanguage, isRTL } = useLanguage();
@@ -215,6 +224,7 @@ export default function App() {
   const [cookieConsent, setCookieConsent] = useState<CookieConsent | null>(null);
   const [showLgpdModal, setShowLgpdModal] = useState<boolean>(false);
   const [showCreatePageModal, setShowCreatePageModal] = useState<boolean>(false);
+  const [createPageInitialParentUid, setCreatePageInitialParentUid] = useState<string | null>(null);
   const [showMyDataModal, setShowMyDataModal] = useState<boolean>(false);
   const [showLanguageModal, setShowLanguageModal] = useState<boolean>(false);
   const [showLoginModal, setShowLoginModal] = useState<boolean>(false);
@@ -364,6 +374,12 @@ export default function App() {
   }, [currentView]);
   const [selectedPageUid, setSelectedPageUid] = useState<string | null>(null);
   const [selectedArticleId, setSelectedArticleId] = useState<string | null>(null);
+  const [pendingDiffTarget, setPendingDiffTarget] = useState<{
+    articleId: string;
+    oldId?: string;
+    newId: string;
+  } | null>(null);
+  const [activeDiffUid, setActiveDiffUid] = useState<string | null>(null);
   const [selectedCategoryName, setSelectedCategoryName] = useState<string>('');
   const [editingArticle, setEditingArticle] = useState<WikiArticle | null>(null);
   const [editorHasUnsavedChanges, setEditorHasUnsavedChanges] = useState<boolean>(false);
@@ -703,10 +719,37 @@ export default function App() {
         handleShowNotFound(target.query, 'generic');
         break;
       case 'article':
+        setPendingDiffTarget(null);
+        setActiveDiffUid(null);
         setSelectedArticleId(target.articleId);
         StorageService.incrementArticleViews(target.articleId);
         setCurrentView('article');
         break;
+
+      case 'diff': {
+        const diffArticle = allEncyclopediaArticles.find(
+          (a) => a.id.toLowerCase() === target.articleId.toLowerCase()
+        );
+        if (!diffArticle) {
+          handleShowNotFound(target.articleId, 'article');
+          break;
+        }
+        setSelectedArticleId(diffArticle.id);
+        setPendingDiffTarget({
+          articleId: diffArticle.id,
+          oldId: target.oldRevisionId,
+          newId: target.newRevisionId,
+        });
+        setActiveDiffUid(
+          buildDiffUid(
+            diffArticle.id,
+            target.oldRevisionId || target.newRevisionId,
+            target.newRevisionId
+          )
+        );
+        setCurrentView('article');
+        break;
+      }
 
       case 'category':
         setSelectedCategoryName(target.categoryName);
@@ -833,10 +876,36 @@ export default function App() {
             handleShowNotFound(target.query, 'generic');
             break;
           case 'article':
+            setPendingDiffTarget(null);
+            setActiveDiffUid(null);
             setSelectedArticleId(target.articleId);
             StorageService.incrementArticleViews(target.articleId);
             setCurrentView('article');
             break;
+          case 'diff': {
+            const diffArt = (a || []).find(
+              (item) => item && item.id.toLowerCase() === target.articleId.toLowerCase()
+            );
+            if (!diffArt) {
+              handleShowNotFound(target.articleId, 'article');
+              break;
+            }
+            setSelectedArticleId(diffArt.id);
+            setPendingDiffTarget({
+              articleId: diffArt.id,
+              oldId: target.oldRevisionId,
+              newId: target.newRevisionId,
+            });
+            setActiveDiffUid(
+              buildDiffUid(
+                diffArt.id,
+                target.oldRevisionId || target.newRevisionId,
+                target.newRevisionId
+              )
+            );
+            setCurrentView('article');
+            break;
+          }
           case 'category':
             setSelectedCategoryName(target.categoryName);
             setCurrentView('category');
@@ -1043,6 +1112,7 @@ export default function App() {
       selectedFileName,
       uploadInitialTargetName,
       notFoundQuery,
+      activeDiffUid,
     });
 
     if (isTraversingHistoryRef.current) {
@@ -1076,6 +1146,7 @@ export default function App() {
     allEncyclopediaArticles,
     pages,
     uidHistoryIndex,
+    activeDiffUid,
   ]);
 
   // 3.05.6.d: Controles de Navegação por UID (Retornar e Avançar)
@@ -1096,6 +1167,7 @@ export default function App() {
     selectedFileName,
     uploadInitialTargetName,
     notFoundQuery,
+    activeDiffUid,
   });
 
   const handleGoBack = () => {
@@ -1353,8 +1425,35 @@ export default function App() {
         handleShowNotFound(articleId, 'article');
         return;
       }
+      setPendingDiffTarget(null);
+      setActiveDiffUid(null);
       setSelectedArticleId(art.id);
       StorageService.incrementArticleViews(art.id);
+      setCurrentView('article');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  };
+
+  const handleOpenArticleDiff = (
+    articleId: string,
+    oldRevisionId: string,
+    newRevisionId: string
+  ) => {
+    confirmNavigationIfDirty(() => {
+      const art = allEncyclopediaArticles.find(
+        (a) => a.id.toLowerCase() === articleId.toLowerCase()
+      );
+      if (!art) {
+        handleShowNotFound(articleId, 'article');
+        return;
+      }
+      setSelectedArticleId(art.id);
+      setPendingDiffTarget({
+        articleId: art.id,
+        oldId: oldRevisionId,
+        newId: newRevisionId,
+      });
+      setActiveDiffUid(buildDiffUid(art.id, oldRevisionId, newRevisionId));
       setCurrentView('article');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
@@ -1363,6 +1462,16 @@ export default function App() {
   const handleNavigateToArticleByTitle = async (title: string) => {
     confirmNavigationIfDirty(async () => {
       const cleanRaw = title.trim().replace(/^:\s*/, '').replace(/_/g, ' ');
+
+      // Handle User namespace navigation (Usuário:... / User:... / Usuario:...)
+      const mentionedUserTarget = parseUserTargetFromWikiLink(cleanRaw);
+      if (mentionedUserTarget) {
+        setTargetUserIdentifier(mentionedUserTarget);
+        setUserPageInitialTab('profile');
+        setCurrentView('user-page');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
 
       // Handle Category namespace navigation (Categoria:... / Category:...)
       const categoryName = parseCategoryPageTitle(cleanRaw);
@@ -1627,13 +1736,39 @@ export default function App() {
     setUser(null);
   };
 
+  // Sincronização em tempo real de notificações do usuário (incluindo menções em artigos)
+  useEffect(() => {
+    const activeUid = user && !user.isGuest ? user.uid : undefined;
+    const unsubscribe = StorageService.subscribeToNotifications((list) => {
+      setNotifications(list);
+    }, activeUid);
+    return () => {
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, [user?.uid, user?.isGuest]);
+
   // Notifications
   const handleMarkNotificationsAsRead = () => {
-    const updated = StorageService.markNotificationsAsRead();
+    const updated = StorageService.markNotificationsAsRead(user && !user.isGuest ? user.uid : undefined);
+    setNotifications(updated);
+  };
+
+  const handleMarkSingleNotificationRead = async (notificationId: string) => {
+    const updated = await StorageService.markNotificationRead(
+      notificationId,
+      user && !user.isGuest ? user.uid : undefined
+    );
     setNotifications(updated);
   };
 
   const handleNotificationClick = (notif: NotificationItem) => {
+    if (!notif.read) {
+      void handleMarkSingleNotificationRead(notif.id);
+    }
+    if (notif.articleId) {
+      handleSelectArticle(notif.articleId);
+      return;
+    }
     if (notif.link) {
       if (notif.link === '#mydata' || notif.link === 'mydata') {
         setShowMyDataModal(true);
@@ -1716,13 +1851,77 @@ export default function App() {
   };
 
   // Content Handlers
+  const ensureTaxonomyHierarchyPersisted = async (targetUid: string) => {
+    const taxonomyItem = findTaxonomyItem(targetUid);
+    if (!taxonomyItem) return;
+    if (taxonomyItem.parentUid) {
+      const parentTpl = findTaxonomyItem(taxonomyItem.parentUid);
+      if (parentTpl && !pages.some((p) => p.uid.toLowerCase() === parentTpl.uid.toLowerCase())) {
+        await StorageService.ensureCollection({
+          uid: parentTpl.uid,
+          titulo: parentTpl.titulo,
+          descricao: parentTpl.descricao,
+          categoria: parentTpl.categoria,
+          icon: parentTpl.icon,
+          tags: parentTpl.tags,
+          ordem: parentTpl.ordem,
+          isSubcollection: false,
+          autor: user?.displayName || user?.username || 'Colaborador WikiWorldWeb',
+          status: 'ativo',
+        });
+      }
+    }
+    if (!pages.some((p) => p.uid.toLowerCase() === taxonomyItem.uid.toLowerCase())) {
+      await StorageService.ensureCollection({
+        uid: taxonomyItem.uid,
+        titulo: taxonomyItem.titulo,
+        descricao: taxonomyItem.descricao,
+        categoria: taxonomyItem.categoria,
+        icon: taxonomyItem.icon,
+        tags: taxonomyItem.tags,
+        parentUid: taxonomyItem.parentUid,
+        isSubcollection: Boolean(taxonomyItem.isSubcollection),
+        ordem: taxonomyItem.ordem,
+        autor: user?.displayName || user?.username || 'Colaborador WikiWorldWeb',
+        status: 'ativo',
+      });
+    }
+  };
+
+  const handlePublishTaxonomyBatch = async (
+    items: Omit<WikiPage, 'criadoEm' | 'articleCount'>[]
+  ): Promise<number> => {
+    let published = 0;
+    // Garante que coleções principais sejam criadas antes das subcoleções
+    const ordered = [...items].sort(
+      (a, b) => Number(Boolean(a.parentUid)) - Number(Boolean(b.parentUid))
+    );
+    for (const item of ordered) {
+      await StorageService.ensureCollection(item);
+      published += 1;
+    }
+    const updatedPages = await StorageService.getPages();
+    setPages(updatedPages);
+    handleNotify(`${published} coleção(ões) e subcoleção(ões) publicadas com sucesso.`, 'success');
+    return published;
+  };
+
   const handleCreatePage = async (pageData: Omit<WikiPage, 'criadoEm' | 'articleCount'>) => {
+    // Se for subcoleção vinculada a uma raiz padrão ainda não persistida, cria a raiz primeiro
+    if (pageData.parentUid) {
+      await ensureTaxonomyHierarchyPersisted(pageData.parentUid);
+    }
     const newPage = await StorageService.createPage(pageData);
     const updatedPages = await StorageService.getPages();
     setPages(updatedPages);
     setSelectedPageUid(newPage.uid);
+    setCreatePageInitialParentUid(null);
     setEditingArticle(null);
     setCurrentView('editor');
+  };
+
+  const handleCreateArticleInCollection = (collection: WikiPage) => {
+    handleOpenNewEditor(collection.uid);
   };
 
   const handleSaveArticle = async (
@@ -1735,6 +1934,13 @@ export default function App() {
       forceOverwrite?: boolean;
     }
   ) => {
+    const previousArticle =
+      (articleData.id
+        ? articles.find((a) => a.id === articleData.id) || editingArticle
+        : null) || null;
+    const previousWikitext = previousArticle?.descricao || '';
+
+    await ensureTaxonomyHierarchyPersisted(articleData.pageUid);
     const saved = await StorageService.saveArticle(articleData, user, editSummary, isMinor, conflictOptions);
     const updatedArticles = await StorageService.getArticles();
     const updatedPages = await StorageService.getPages();
@@ -1746,6 +1952,44 @@ export default function App() {
     setEditingArticle(null);
     setEditorHasUnsavedChanges(false);
     setCurrentView('article');
+
+    // Dispara notificações automáticas para usuários recém-referenciados neste artigo
+    if (user && !user.isGuest && /@|usu[aá]rio:|user:/i.test(articleData.descricao || '')) {
+      StorageService.getCommunityUsers()
+        .then(async (communityUsers) => {
+          const newlyMentioned = diffNewMentionedUsers(
+            previousWikitext,
+            articleData.descricao || '',
+            communityUsers,
+            user.uid
+          );
+          if (newlyMentioned.length === 0) return;
+
+          let sentCount = 0;
+          for (const recipient of newlyMentioned) {
+            try {
+              const excerpt = buildMentionExcerpt(articleData.descricao || '', recipient);
+              const sent = await StorageService.sendUserMentionNotification({
+                recipient,
+                sender: user,
+                articleId: saved.id,
+                articleTitle: saved.titulo,
+                excerpt,
+              });
+              if (sent) sentCount += 1;
+            } catch (err) {
+              console.warn('[App] Erro ao notificar usuário mencionado:', recipient.uid, err);
+            }
+          }
+          if (sentCount > 0) {
+            handleNotify(
+              `${sentCount} usuário(s) referenciado(s) foram notificados sobre este artigo.`,
+              'success'
+            );
+          }
+        })
+        .catch((e) => console.warn('[App] Erro ao processar menções de usuários:', e));
+    }
 
     // 3.05.8.b.b: Concede 0.20 pontos por contribuição (edição ou criação de verbete)
     if (user && !user.isGuest && ExtensionManager.getInstance().isDailyChecklistEnabled()) {
@@ -2010,6 +2254,7 @@ export default function App() {
           onSelectArticle={handleSelectArticle}
           onOpenHelp={() => setShowHelpModal(true)}
           onOpenChecklist={() => setShowChecklistModal(true)}
+          unreadNotificationsCount={notifications.filter((n) => !n.read).length}
         />
 
         {/* Content Body Container */}
@@ -2148,6 +2393,7 @@ export default function App() {
               onOpenNewEditor={(uid) => handleOpenNewEditor(uid)}
               onCreatePageClick={() => setShowCreatePageModal(true)}
               onNavigateToUser={handleNavigateToUser}
+              onOpenArticleDiff={handleOpenArticleDiff}
             />
           )}
 
@@ -2172,6 +2418,34 @@ export default function App() {
                 }
                 onOpenLanguagesModal={() => setShowLanguageModal(true)}
                 onOpenLoginModal={handleLoginClick}
+                initialTab={
+                  pendingDiffTarget && pendingDiffTarget.articleId === activeArticle.id
+                    ? 'history'
+                    : undefined
+                }
+                initialDiffOldId={
+                  pendingDiffTarget && pendingDiffTarget.articleId === activeArticle.id
+                    ? pendingDiffTarget.oldId
+                    : undefined
+                }
+                initialDiffNewId={
+                  pendingDiffTarget && pendingDiffTarget.articleId === activeArticle.id
+                    ? pendingDiffTarget.newId
+                    : undefined
+                }
+                initialHistorySubView={
+                  pendingDiffTarget && pendingDiffTarget.articleId === activeArticle.id
+                    ? 'diff'
+                    : undefined
+                }
+                onDiffSelectionChange={(oldId, newId, isViewingDiff) => {
+                  if (isViewingDiff) {
+                    setActiveDiffUid(buildDiffUid(activeArticle.id, oldId, newId));
+                  } else {
+                    setPendingDiffTarget(null);
+                    setActiveDiffUid(null);
+                  }
+                }}
               />
             ) : (
               <NotFoundView
@@ -2250,6 +2524,43 @@ export default function App() {
                 });
               }}
               onBack={() => handleNavigate('hub')}
+            />
+          )}
+
+          {currentView === 'collections' && (
+            <CollectionsDirectoryView
+              pages={pages}
+              articles={allEncyclopediaArticles}
+              user={user}
+              onBack={() => handleNavigate('hub')}
+              onSelectArticle={handleSelectArticle}
+              onSelectPage={handleSelectPage}
+              onCreateArticleInCollection={handleCreateArticleInCollection}
+              onOpenCreateCollectionModal={(parentUid) => {
+                setCreatePageInitialParentUid(parentUid || null);
+                setShowCreatePageModal(true);
+              }}
+              onPublishTaxonomy={handlePublishTaxonomyBatch}
+              onRequireLogin={(msg) => {
+                handleNotify(msg, 'warning');
+                setShowLoginModal(true);
+              }}
+            />
+          )}
+
+          {currentView === 'notifications' && (
+            <NotificationsView
+              notifications={notifications}
+              user={user}
+              onBack={() => handleNavigate('hub')}
+              onMarkAllRead={handleMarkNotificationsAsRead}
+              onMarkRead={(id) => {
+                void handleMarkSingleNotificationRead(id);
+              }}
+              onNotificationClick={handleNotificationClick}
+              onOpenUserPage={(identifier) => handleNavigateToUser(identifier, 'profile')}
+              onOpenLoginModal={() => setShowLoginModal(true)}
+              onOpenMyData={() => setShowMyDataModal(true)}
             />
           )}
 
@@ -3172,7 +3483,12 @@ export default function App() {
       <CreatePageModal
         isOpen={showCreatePageModal}
         user={user}
-        onClose={() => setShowCreatePageModal(false)}
+        existingPages={pages}
+        initialParentUid={createPageInitialParentUid}
+        onClose={() => {
+          setShowCreatePageModal(false);
+          setCreatePageInitialParentUid(null);
+        }}
         onCreate={handleCreatePage}
       />
 

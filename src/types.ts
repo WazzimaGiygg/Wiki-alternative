@@ -56,6 +56,10 @@ export interface WikiPage {
   icon?: string;
   tags?: string[];
   status?: 'ativo' | 'rascunho' | 'arquivado';
+  // Hierarquia de Coleções e Subcoleções (igual a Categorias e Subcategorias)
+  parentUid?: string;
+  isSubcollection?: boolean;
+  ordem?: number;
   // Moderação e Proteção da Coleção contra novos artigos/edições de usuários comuns
   isLocked?: boolean;
   lockedBy?: string;
@@ -383,6 +387,14 @@ export interface NotificationItem {
   read: boolean;
   link?: string;
   type: 'info' | 'success' | 'warning' | 'edit';
+  category?: 'system' | 'lgpd' | 'recent_change' | 'user_mention' | 'talk';
+  recipientUid?: string;
+  userId?: string;
+  senderUid?: string;
+  senderName?: string;
+  articleId?: string;
+  articleTitle?: string;
+  excerpt?: string;
 }
 
 export interface CookieConsent {
@@ -632,6 +644,8 @@ export type ViewMode =
   | 'hub'
   | 'article'
   | 'category'
+  | 'collections'
+  | 'notifications'
   | 'search'
   | 'editor'
   | 'create-page'

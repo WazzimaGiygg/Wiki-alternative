@@ -4,6 +4,7 @@ import {
   Plus,
   Edit3,
   Layers,
+  FolderTree,
   ArrowRight,
   TrendingUp,
   Tag,
@@ -22,6 +23,7 @@ import { WikiPage, WikiArticle, UserProfile } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 import { ALL_LANGUAGES, getLanguageByCode } from '../utils/languages';
 import { getCleanExcerpt } from '../utils/wikitextParser';
+import { getCollectionPathLabel, findTaxonomyItem } from '../data/collectionsTaxonomy';
 import { ModerationLockModal } from './ModerationLockModal';
 import { StorageService } from '../services/storageService';
 const WikiStatisticsPanel = React.lazy(() =>
@@ -406,12 +408,23 @@ export const WikiHub: React.FC<WikiHubProps> = ({
                 Coleções persistentes no banco de dados Firestore (`documentos`)
               </p>
             </div>
-            <button
-              onClick={onCreatePageClick}
-              className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-            >
-              <Plus size={13} /> Nova Coleção
-            </button>
+            <div className="flex items-center gap-3 flex-wrap justify-end">
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('collections')}
+                  className="text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:underline flex items-center gap-1 cursor-pointer"
+                >
+                  <FolderTree size={13} /> Ver Coleções &amp; Subcoleções
+                </button>
+              )}
+              <button
+                onClick={onCreatePageClick}
+                className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <Plus size={13} /> Nova Coleção
+              </button>
+            </div>
           </div>
 
           {filteredPages.length === 0 ? (
@@ -487,6 +500,11 @@ export const WikiHub: React.FC<WikiHubProps> = ({
                         </div>
                       </div>
 
+                      {(page.parentUid || findTaxonomyItem(page.uid)?.parentUid) && (
+                        <div className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 mb-0.5 truncate">
+                          {getCollectionPathLabel(page.uid, safePages)}
+                        </div>
+                      )}
                       <h3
                         onClick={() => onSelectPage(page.uid)}
                         className="text-sm font-bold text-slate-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer font-serif-heading transition leading-snug"

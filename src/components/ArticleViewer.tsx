@@ -107,6 +107,11 @@ interface ArticleViewerProps {
   onArticleUpdated?: (article: WikiArticle) => void;
   onOpenLanguagesModal?: () => void;
   onOpenLoginModal?: () => void;
+  initialTab?: 'article' | 'talk' | 'source' | 'history' | 'what-links-here' | 'info' | 'timeline';
+  initialDiffOldId?: string;
+  initialDiffNewId?: string;
+  initialHistorySubView?: 'list' | 'diff' | 'preview';
+  onDiffSelectionChange?: (oldId: string, newId: string, isViewingDiff: boolean) => void;
 }
 
 export const ArticleViewer: React.FC<ArticleViewerProps> = ({
@@ -126,6 +131,11 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
   onArticleUpdated,
   onOpenLanguagesModal,
   onOpenLoginModal,
+  initialTab,
+  initialDiffOldId,
+  initialDiffNewId,
+  initialHistorySubView,
+  onDiffSelectionChange,
 }) => {
   const [fontSize, setFontSize] = useState<number>(15);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
@@ -134,7 +144,7 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
   const [showToc, setShowToc] = useState(true);
   const [activeTab, setActiveTab] = useState<
     'article' | 'talk' | 'source' | 'history' | 'what-links-here' | 'info' | 'timeline'
-  >('article');
+  >(initialTab || (initialDiffNewId ? 'history' : 'article'));
   const [sourceCopied, setSourceCopied] = useState(false);
   const [isWatched, setIsWatched] = useState(() => StorageService.isWatched(article.id));
   const [isBookmarked, setIsBookmarked] = useState(() =>
@@ -640,6 +650,17 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
       }
     }
   }, [article.id]);
+
+  // Sync activeTab when arriving via shared Diff permalink or switching articles
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    } else if (initialDiffNewId) {
+      setActiveTab('history');
+    } else {
+      setActiveTab('article');
+    }
+  }, [article.id, initialTab, initialDiffNewId, initialDiffOldId]);
 
   // Intercept internal wiki links
   useEffect(() => {
@@ -2044,6 +2065,10 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
           onRestoreRevision={handleRestore}
           onEditArticle={() => onEdit(article)}
           onNavigateToUser={onNavigateToUser}
+          initialOldRevisionId={initialDiffOldId}
+          initialNewRevisionId={initialDiffNewId}
+          initialSubView={initialHistorySubView || (initialDiffNewId ? 'diff' : 'list')}
+          onDiffSelectionChange={onDiffSelectionChange}
         />
       )}
 

@@ -9,6 +9,7 @@ import {
   List,
   ListOrdered,
   Link as LinkIcon,
+  AtSign,
   Image,
   Code,
   Quote,
@@ -78,6 +79,12 @@ import { FULL_MODEL_ARTICLE_WIKITEXT } from '../data/curatedArticles';
 import { SaveReasonModal } from './SaveReasonModal';
 import { PdfExportModal } from './PdfExportModal';
 import { PdfPreviewModal } from './PdfPreviewModal';
+import { buildCollectionTree, getCollectionPathLabel } from '../data/collectionsTaxonomy';
+import {
+  extractUserMentionTokens,
+  formatUserMentionWikitext,
+  resolveMentionedUsers,
+} from '../utils/userMentions';
 import { UnsavedChangesModal } from './UnsavedChangesModal';
 import { GeminiChatbotDrawer } from './GeminiChatbotDrawer';
 import { ResearchEthicsFormSection } from './ResearchEthicsFormSection';
@@ -145,10 +152,45 @@ export const WikitextEditor: React.FC<WikitextEditorProps> = ({
 }) => {
   const [titulo, setTitulo] = useState(initialArticle?.titulo || '');
   const [pageUid, setPageUid] = useState(
-    initialArticle?.pageUid || defaultPageUid || pages[0]?.uid || 'metro_sp'
+    initialArticle?.pageUid || defaultPageUid || pages[0]?.uid || 'ecossistema_wiki'
   );
   const [categoria, setCategoria] = useState(initialArticle?.categoria || 'Geral');
   const [idioma, setIdioma] = useState(initialArticle?.idioma || 'Português');
+
+  const collectionTree = useMemo(() => buildCollectionTree(pages, [], true), [pages]);
+
+  const currentCollectionEntry = useMemo(
+    () =>
+      collectionTree.entries.find(
+        (e) => e.uid.toLowerCase() === (pageUid || '').toLowerCase()
+      ),
+    [collectionTree.entries, pageUid]
+  );
+
+  const selectedRootUid = useMemo(() => {
+    if (!currentCollectionEntry) return '';
+    if (currentCollectionEntry.parentUid) return currentCollectionEntry.parentUid;
+    return currentCollectionEntry.uid;
+  }, [currentCollectionEntry]);
+
+  const selectedRootNode = useMemo(
+    () =>
+      collectionTree.roots.find(
+        (n) => n.entry.uid.toLowerCase() === selectedRootUid.toLowerCase()
+      ),
+    [collectionTree.roots, selectedRootUid]
+  );
+
+  const availableSubcollections = selectedRootNode?.subcollections || [];
+  const selectedSubUid =
+    currentCollectionEntry?.parentUid && currentCollectionEntry.uid
+      ? currentCollectionEntry.uid
+      : '';
+
+  const collectionPathLabel = useMemo(
+    () => (pageUid ? getCollectionPathLabel(pageUid, pages) : ''),
+    [pageUid, pages]
+  );
 
   // Rastreamento da revisão-base ao abrir o editor para detecção de conflitos de concorrência
   const baseVersionRef = useRef<number>(initialArticle?.versao || 1);
@@ -278,8 +320,11 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
     orderedList: false,
   });
 
-  // Drawers interativos da barra de formatação (Link, Tabela, Imagem) sem window.prompt
-  const [activeToolbarDrawer, setActiveToolbarDrawer] = useState<'none' | 'link' | 'table' | 'image'>('none');
+  // Drawers interativos da barra de formatação (Link, Tabela, Imagem, Menção) sem window.prompt
+  const [activeToolbarDrawer, setActiveToolbarDrawer] = useState<'none' | 'link' | 'table' | 'image' | 'mention'>('none');
+  const [mentionSearch, setMentionSearch] = useState('');
+  const [communityUsers, setCommunityUsers] = useState<UserProfile[]>([]);
+  const [isLoadingMentionUsers, setIsLoadingMentionUsers] = useState(false);
   const [quickLinkType, setQuickLinkType] = useState<'internal' | 'external'>('internal');
   const [quickLinkTarget, setQuickLinkTarget] = useState('');
   const [quickLinkLabel, setQuickLinkLabel] = useState('');
@@ -328,6 +373,53 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
       active = false;
     };
   }, [activeToolbarDrawer]);
+
+  useEffect(() => {
+    let active = true;
+    const needsUsers = activeToolbarDrawer === 'mention' || descricao.includes('@') || /usu[aá]rio:|user:/i.test(descricao);
+    if (!needsUsers || communityUsers.length > 0) return;
+    setIsLoadingMentionUsers(true);
+    StorageService.getCommunityUsers()
+      .then((list) => {
+        if (!active) return;
+        setCommunityUsers(Array.isArray(list) ? list.filter((u) => u && u.uid && !u.accountDeletedLGPD) : []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setIsLoadingMentionUsers(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeToolbarDrawer, descricao, communityUsers.length]);
+
+  const detectedMentionedUsers = useMemo(() => {
+    const tokens = extractUserMentionTokens(descricao);
+    if (!tokens.length || !communityUsers.length) return [];
+    return resolveMentionedUsers(tokens, communityUsers);
+  }, [descricao, communityUsers]);
+
+  const filteredMentionUsers = useMemo(() => {
+    const q = mentionSearch.trim().toLowerCase();
+    return communityUsers
+      .filter((u) => {
+        if (!u || !u.uid) return false;
+        if (!q) return true;
+        return (
+          u.uid.toLowerCase().includes(q) ||
+          (u.username || '').toLowerCase().includes(q) ||
+          (u.displayName || '').toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 18);
+  }, [communityUsers, mentionSearch]);
+
+  const handleInsertUserMention = (targetUser: UserProfile) => {
+    const snippet = `${formatUserMentionWikitext(targetUser)} `;
+    insertFormattedWikitextSnippet(snippet, 'inline');
+    setActiveToolbarDrawer('none');
+    setMentionSearch('');
+  };
 
   const handleQuickImportJsonImage = (file: File) => {
     setJsonImportStatus(null);
@@ -1993,7 +2085,7 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
         )}
 
         {/* High Density Form Inputs */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
           <div className="sm:col-span-2">
             <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-0.5 font-mono">
               Título do Artigo *
@@ -2009,20 +2101,75 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
 
           <div>
             <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-0.5 font-mono">
-              Coleção / Tópico *
+              Coleção Principal *
             </label>
             <select
-              value={pageUid}
-              onChange={(e) => setPageUid(e.target.value)}
+              value={selectedRootUid}
+              onChange={(e) => {
+                const nextRootUid = e.target.value;
+                if (!nextRootUid) return;
+                setPageUid(nextRootUid);
+                const rootMatch = collectionTree.roots.find(
+                  (n) => n.entry.uid === nextRootUid
+                );
+                if (rootMatch?.entry.categoria && !initialArticle?.id) {
+                  setCategoria(rootMatch.entry.categoria);
+                }
+              }}
               className="w-full px-2.5 py-1 text-xs rounded bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:ring-1 focus:ring-blue-500 focus:border-blue-500"
             >
-              {pages.map((p) => (
-                <option key={p.uid} value={p.uid}>
-                  {p.titulo} ({p.uid})
+              {!selectedRootUid && (
+                <option value="">
+                  {pageUid ? `Personalizada (${pageUid})` : 'Selecione a coleção...'}
+                </option>
+              )}
+              {collectionTree.roots.map(({ entry, subcollections }) => (
+                <option key={entry.uid} value={entry.uid}>
+                  {entry.icon || '📚'} {entry.titulo}
+                  {subcollections.length > 0 ? ` (${subcollections.length})` : ''}
                 </option>
               ))}
             </select>
           </div>
+
+          <div>
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-0.5 font-mono">
+              Subcoleção (opcional)
+            </label>
+            <select
+              value={selectedSubUid}
+              disabled={!selectedRootUid || availableSubcollections.length === 0}
+              onChange={(e) => {
+                const nextSub = e.target.value;
+                setPageUid(nextSub || selectedRootUid);
+              }}
+              className="w-full px-2.5 py-1 text-xs rounded bg-slate-50 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:ring-1 focus:ring-blue-500 focus:border-blue-500 disabled:opacity-60"
+            >
+              <option value="">
+                {availableSubcollections.length === 0
+                  ? 'Sem subcoleções'
+                  : '— Raiz da coleção'}
+              </option>
+              {availableSubcollections.map((sub) => (
+                <option key={sub.uid} value={sub.uid}>
+                  {sub.icon || '📂'} {sub.titulo}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {collectionPathLabel && (
+            <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+              <span className="truncate">
+                Destino: <strong className="text-blue-700 dark:text-blue-300">{collectionPathLabel}</strong> ({pageUid})
+              </span>
+              {currentCollectionEntry && !currentCollectionEntry.isPersisted && (
+                <span className="text-amber-700 dark:text-amber-300">
+                  Será registrada automaticamente em <code>documentos</code> ao salvar o artigo.
+                </span>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -2243,6 +2390,20 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
           </button>
           <button
             type="button"
+            id="btn-editor-mention-user"
+            onClick={() => setActiveToolbarDrawer((prev) => (prev === 'mention' ? 'none' : 'mention'))}
+            title="Referenciar / Mencionar Usuário (@) — o usuário será notificado ao salvar"
+            className={`px-1.5 py-1 rounded border text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition ${
+              activeToolbarDrawer === 'mention'
+                ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                : 'border-indigo-300/80 dark:border-indigo-800 bg-indigo-50/80 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
+            }`}
+          >
+            <AtSign size={12} />
+            <span className="hidden sm:inline">Mencionar</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveToolbarDrawer((prev) => (prev === 'image' ? 'none' : 'image'))}
             title="Inserir Imagem ou Enviar Imagem em JSON (< 1 MB)"
             className={`p-1.5 rounded cursor-pointer transition ${
@@ -2441,7 +2602,82 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
           </button>
         </div>
 
-        {/* Interactive Toolbar Drawers: Construtor de Link, Construtor de Tabela, Inserir Imagem */}
+        {/* Live strip of detected mentioned users */}
+        {detectedMentionedUsers.length > 0 && (
+          <div className="bg-indigo-50/60 dark:bg-indigo-950/30 border-b border-indigo-200/80 dark:border-indigo-800/70 px-3 py-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="inline-flex items-center gap-1 font-semibold text-indigo-800 dark:text-indigo-300 mr-1">
+              <AtSign size={12} /> Usuários referenciados ({detectedMentionedUsers.length}):
+            </span>
+            {detectedMentionedUsers.map((u) => (
+              <span
+                key={u.uid}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 font-medium text-[10px]"
+                title={user && u.uid === user.uid ? 'Você mesmo (sem auto-notificação)' : 'Será notificado em sua página de notificações se for uma nova referência'}
+              >
+                @{u.displayName || u.username || u.uid}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Interactive Toolbar Drawers: Mencionar Usuário, Construtor de Link, Construtor de Tabela, Inserir Imagem */}
+        {activeToolbarDrawer === 'mention' && (
+          <div className="bg-indigo-50/90 dark:bg-indigo-950/40 border-b border-indigo-200 dark:border-indigo-800/80 p-2.5 text-xs space-y-2 animate-in fade-in">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                <AtSign size={13} /> Referenciar Usuário no Artigo (gera notificação ao salvar)
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveToolbarDrawer('none')}
+                className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            <input
+              type="text"
+              value={mentionSearch}
+              onChange={(e) => setMentionSearch(e.target.value)}
+              placeholder="Buscar usuário por nome, @username ou UID..."
+              className="w-full px-2.5 py-1.5 rounded bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            />
+            <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+              {isLoadingMentionUsers ? (
+                <div className="col-span-full text-[11px] text-indigo-700 dark:text-indigo-300 py-2">
+                  Carregando usuários cadastrados...
+                </div>
+              ) : filteredMentionUsers.length === 0 ? (
+                <div className="col-span-full text-[11px] text-slate-500 dark:text-slate-400 py-2">
+                  Nenhum usuário encontrado para essa busca. Você também pode digitar{' '}
+                  <code>[[Usuário:uid|@Nome]]</code> ou <code>@username</code>.
+                </div>
+              ) : (
+                filteredMentionUsers.map((u) => (
+                  <button
+                    key={u.uid}
+                    type="button"
+                    onClick={() => handleInsertUserMention(u)}
+                    className="flex items-center gap-2 px-2 py-1.5 rounded bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 hover:border-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-900/50 text-left transition cursor-pointer"
+                  >
+                    <span className="w-6 h-6 rounded-full bg-indigo-100 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold flex items-center justify-center flex-shrink-0 uppercase">
+                      {(u.displayName || u.username || u.uid).slice(0, 1)}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                        {u.displayName || u.username || u.uid}
+                      </span>
+                      <span className="block text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        @{u.username || u.uid}
+                      </span>
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
         {activeToolbarDrawer === 'link' && (
           <div className="bg-blue-50/80 dark:bg-blue-950/30 border-b border-blue-200 dark:border-blue-800/80 p-2.5 text-xs space-y-2 animate-in fade-in">
             <div className="flex items-center justify-between gap-2">

@@ -12,6 +12,28 @@ import {
   buildGoogleScholarExternalSearchUrl,
 } from '../utils/scholarQuery';
 
+import {
+  WAZZIMA_ACADEMIC_SOURCES,
+  WAZZIMA_SOURCES_BY_ID,
+  WAZZIMA_CATEGORY_LABELS,
+  WAZZIMA_SOURCE_REPO_URL,
+  WAZZIMA_CORE_SOURCE_IDS,
+  type WazzimaAcademicSource,
+  type WazzimaSourceCategory,
+  type WazzimaSourceProtocol,
+} from '../data/wazzimaAcademicSources';
+
+export {
+  WAZZIMA_ACADEMIC_SOURCES,
+  WAZZIMA_SOURCES_BY_ID,
+  WAZZIMA_CATEGORY_LABELS,
+  WAZZIMA_SOURCE_REPO_URL,
+  WAZZIMA_CORE_SOURCE_IDS,
+  type WazzimaAcademicSource,
+  type WazzimaSourceCategory,
+  type WazzimaSourceProtocol,
+};
+
 const OPENALEX_BASE = 'https://api.openalex.org';
 const MAILTO = 'academico@wikiworldweb.org';
 
@@ -1432,36 +1454,871 @@ export async function searchHalArchives(params: RepoSearchParams): Promise<RepoS
   return { items, totalCount: data.response?.numFound || items.length };
 }
 
+function mapWazzimaTypeToAcademicType(raw?: string): AcademicPublicationType {
+  if (!raw) return 'artigo_periodico';
+  const low = raw.toLowerCase();
+  if (low.includes('tese') || low.includes('dissert')) return 'tese_doutorado';
+  if (low.includes('livro')) return 'livro_academico';
+  if (low.includes('preprint')) return 'preprint';
+  if (low.includes('dataset')) return 'dataset_pesquisa';
+  return 'artigo_periodico';
+}
+
+function buildSourcePortalUrl(source: WazzimaAcademicSource | undefined, queryText: string): string | undefined {
+  if (!source) return undefined;
+  const q = encodeURIComponent(queryText.trim() || source.defaultTerm || 'science');
+  if (source.portalUrl) {
+    return source.portalUrl.endsWith('=') || source.portalUrl.endsWith('/')
+      ? `${source.portalUrl}${q}`
+      : source.portalUrl;
+  }
+  if (source.fallbackHandleOrigin) {
+    return source.fallbackHandleOrigin;
+  }
+  if (source.baseUrl) {
+    return source.baseUrl.replace(/\/api\/?$/i, '');
+  }
+  return undefined;
+}
+
+function makeNormalizedPublication(input: {
+  idPrefix: string;
+  idSeed: string;
+  title: string;
+  summary?: string;
+  authors?: string[];
+  published?: string;
+  journal?: string;
+  doi?: string;
+  landingUrl?: string;
+  pdfUrl?: string;
+  keywords?: string[];
+  language?: string;
+  repoLabel: string;
+  type?: AcademicPublicationType;
+  openAccess?: boolean;
+}): AcademicPublication {
+  const cleanTitle = stripHtmlTags(input.title || 'Trabalho Científico').trim();
+  const rawDate = (input.published || '').trim();
+  let yr = new Date().getFullYear();
+  let isoDate = `${yr}-01-01`;
+  const yearMatch = rawDate.match(/\b(18|19|20)\d{2}\b/);
+  if (yearMatch) {
+    yr = Number(yearMatch[0]);
+    const fullMatch = rawDate.match(/^(\d{4}-\d{2}-\d{2})/);
+    isoDate = fullMatch ? fullMatch[1] : `${yr}-01-01`;
+  }
+  const cleanDoi = input.doi
+    ? input.doi.replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').replace(/^doi:\s*/i, '').trim()
+    : undefined;
+  const resumo = stripHtmlTags(input.summary || '').trim() || `Publicação indexada em ${input.repoLabel} (${yr}).`;
+  const authorsList = (input.authors || []).map((n) => stripHtmlTags(n).trim()).filter(Boolean);
+  return {
+    id: makeSlugId(input.idPrefix, cleanDoi || input.idSeed || cleanTitle),
+    tipo: input.type || 'artigo_periodico',
+    titulo: cleanTitle,
+    autores: authorsList.length > 0 ? authorsList.map((nome) => ({ nome })) : [{ nome: input.repoLabel }],
+    universidadeOuInstituicao: input.journal || input.repoLabel,
+    periodicoOuEvento: input.journal || input.repoLabel,
+    anoPublicacao: yr,
+    dataPublicacao: isoDate,
+    doi: cleanDoi || undefined,
+    resumo,
+    palavrasChave: (input.keywords || []).map((k) => stripHtmlTags(k).trim()).filter(Boolean).slice(0, 6),
+    areaConhecimentoCnpq: 'Multidisciplinar',
+    statusAcesso: input.openAccess === false ? 'restricted' : 'open_access',
+    licenca: input.openAccess === false ? 'Editorial' : 'Open Access',
+    pdfUrl: input.pdfUrl,
+    repositorioUrl: input.landingUrl || (cleanDoi ? `https://doi.org/${cleanDoi}` : undefined),
+    totalCitacoes: 0,
+    statusRevisao: input.type === 'preprint' ? 'preprint_open' : 'peer_reviewed',
+    fonteRepositorio: input.repoLabel,
+    idioma: mapLang(input.language),
+    conteudoCompletoHtml: `<p>${resumo}</p>`,
+    dataCriacao: `${isoDate}T00:00:00.000Z`,
+  };
+}
+
 /**
- * Consulta em tempo real com streaming incremental entre SciELO, Google Acadêmico, OpenAlex, Europe PMC, DOAJ, Crossref, arXiv, Zenodo, PLOS e HAL
+ * Helper compartilhado para NCBI E-utilities (PubMed, PMC, NCBI Bookshelf)
+ */
+async function searchNcbiEutils(
+  db: 'pubmed' | 'pmc' | 'books',
+  params: RepoSearchParams,
+  repoLabel: string,
+  portalPrefix: string,
+  defaultType: AcademicPublicationType = 'artigo_periodico'
+): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', yearStart = '', yearEnd = '', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const baseQ = buildEffectiveQuery(queryText, scope);
+  const termParts = [
+    scope === 'title'
+      ? `(${baseQ})[Title]`
+      : scope === 'author'
+        ? `(${baseQ})[Author]`
+        : scope === 'abstract' && db !== 'books'
+          ? `(${baseQ})[Abstract]`
+          : db === 'books'
+            ? `(${baseQ}) AND (book[rtype] OR chapter[rtype])`
+            : baseQ,
+  ];
+  if (db !== 'books' && (yearStart.trim() || yearEnd.trim())) {
+    termParts.push(`("${yearStart.trim() || '1800'}"[Date - Publication] : "${yearEnd.trim() || '3000'}"[Date - Publication])`);
+  }
+  const fullTerm = termParts.join(' AND ');
+  const retstart = Math.max(0, (page - 1) * perPage);
+
+  const searchUrl = new URL('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi');
+  searchUrl.searchParams.set('db', db);
+  searchUrl.searchParams.set('term', fullTerm);
+  searchUrl.searchParams.set('retstart', String(retstart));
+  searchUrl.searchParams.set('retmax', String(perPage));
+  searchUrl.searchParams.set('retmode', 'json');
+  if (db !== 'books') {
+    searchUrl.searchParams.set('sort', sortBy === 'recent' ? 'pub_date' : 'relevance');
+  }
+
+  const sRes = await fetch(searchUrl.toString());
+  if (!sRes.ok) throw new Error(`${repoLabel} error (${sRes.status})`);
+  const sData = (await sRes.json()) as { esearchresult?: { count?: string; idlist?: string[] } };
+  const ids = sData.esearchresult?.idlist || [];
+  const totalCount = Number(sData.esearchresult?.count || 0) || ids.length;
+  const portalUrl = `${portalPrefix}${encodeURIComponent(baseQ)}`;
+  if (!ids.length) return { items: [], totalCount: 0, externalPortalUrl: portalUrl };
+
+  const sumUrl = new URL('https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi');
+  sumUrl.searchParams.set('db', db);
+  sumUrl.searchParams.set('id', ids.join(','));
+  sumUrl.searchParams.set('retmode', 'json');
+  const sumRes = await fetch(sumUrl.toString());
+  if (!sumRes.ok) throw new Error(`${repoLabel} summary error (${sumRes.status})`);
+  const sumData = (await sumRes.json()) as { result?: Record<string, any> };
+  const resMap = sumData.result || {};
+
+  const items: AcademicPublication[] = ids
+    .map((id) => resMap[id])
+    .filter(Boolean)
+    .map((r: any) => {
+      const aidList = Array.isArray(r.articleids) ? r.articleids : [];
+      const doiEntry = aidList.find((a: any) => a.idtype === 'doi');
+      const pmcEntry = aidList.find((a: any) => a.idtype === 'pmc');
+      const authors = Array.isArray(r.authors) ? r.authors.map((a: any) => a.name || '').filter(Boolean) : [];
+      const landing =
+        db === 'pubmed'
+          ? `https://pubmed.ncbi.nlm.nih.gov/${r.uid}/`
+          : db === 'pmc'
+            ? `https://pmc.ncbi.nlm.nih.gov/articles/PMC${String(r.uid).replace(/^PMC/i, '')}/`
+            : `https://www.ncbi.nlm.nih.gov/books/${r.accessionid || r.uid}/`;
+      const pdfUrl =
+        db === 'pmc'
+          ? `https://pmc.ncbi.nlm.nih.gov/articles/PMC${String(r.uid).replace(/^PMC/i, '')}/pdf/`
+          : pmcEntry?.value
+            ? `https://pmc.ncbi.nlm.nih.gov/articles/${pmcEntry.value}/pdf/`
+            : undefined;
+      return makeNormalizedPublication({
+        idPrefix: db,
+        idSeed: String(r.uid || r.title),
+        title: r.title || r.booktitle || `${repoLabel} #${r.uid}`,
+        summary: r.source || r.fulljournalname || r.publishername || '',
+        authors,
+        published: r.pubdate || r.epubdate || r.sortpubdate || '',
+        journal: r.fulljournalname || r.source || r.publishername || repoLabel,
+        doi: doiEntry?.value,
+        landingUrl: landing,
+        pdfUrl,
+        language: Array.isArray(r.lang) ? r.lang[0] : 'en',
+        repoLabel,
+        type: defaultType,
+        openAccess: db !== 'pubmed' || Boolean(pdfUrl),
+      });
+    });
+
+  return { items, totalCount, externalPortalUrl: portalUrl };
+}
+
+/**
+ * Helper compartilhado para API VuFind (BDTD Brasil e LA Referencia)
+ */
+async function searchVufindRepository(
+  apiUrl: string,
+  params: RepoSearchParams,
+  repoLabel: string,
+  portalUrl: string,
+  defaultLanguage: string,
+  defaultType: AcademicPublicationType
+): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL(apiUrl);
+  url.searchParams.set('lookfor', q);
+  url.searchParams.set('type', scope === 'title' ? 'Title' : scope === 'author' ? 'Author' : 'AllFields');
+  url.searchParams.set('page', String(page));
+  url.searchParams.set('limit', String(perPage));
+  if (sortBy === 'recent') url.searchParams.set('sort', 'year');
+  else if (sortBy === 'oldest') url.searchParams.set('sort', 'year asc');
+  ['id', 'title', 'authors', 'publicationDates', 'summary', 'urls', 'languages', 'institutions', 'subjects'].forEach((f) =>
+    url.searchParams.append('field[]', f)
+  );
+
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`${repoLabel} error (${res.status})`);
+  const data = (await res.json()) as { resultCount?: number; records?: Array<any> };
+  const items = (data.records || []).map((rec: any, idx: number) => {
+    const primaryAuthors = rec.authors?.primary ? Object.keys(rec.authors.primary) : [];
+    const secondaryAuthors = rec.authors?.secondary ? Object.keys(rec.authors.secondary) : [];
+    const subjects = (rec.subjects || []).flatMap((s: any) => (Array.isArray(s) ? s : [String(s)])).slice(0, 6);
+    const firstUrl = rec.urls?.[0]?.url;
+    return makeNormalizedPublication({
+      idPrefix: normalizeTitleForDedupe(repoLabel).slice(0, 8) || 'vf',
+      idSeed: rec.id || `${page}-${idx}-${rec.title}`,
+      title: rec.title || `${repoLabel} #${idx + 1}`,
+      summary: Array.isArray(rec.summary) ? rec.summary.join(' ') : '',
+      authors: [...primaryAuthors, ...secondaryAuthors].slice(0, 10),
+      published: rec.publicationDates?.[0] || '',
+      journal: rec.institutions?.[0] || repoLabel,
+      landingUrl: firstUrl,
+      keywords: subjects,
+      language: rec.languages?.[0] || defaultLanguage,
+      repoLabel,
+      type: defaultType,
+      openAccess: true,
+    });
+  });
+
+  return { items, totalCount: data.resultCount || items.length, externalPortalUrl: portalUrl };
+}
+
+export async function searchPubMedArticles(params: RepoSearchParams): Promise<RepoSearchResult> {
+  return searchNcbiEutils('pubmed', params, 'PubMed (NCBI/NLM)', 'https://pubmed.ncbi.nlm.nih.gov/?term=');
+}
+
+export async function searchPmcFullText(params: RepoSearchParams): Promise<RepoSearchResult> {
+  return searchNcbiEutils('pmc', params, 'PubMed Central (PMC)', 'https://pmc.ncbi.nlm.nih.gov/search/?term=');
+}
+
+export async function searchNcbiBookshelf(params: RepoSearchParams): Promise<RepoSearchResult> {
+  return searchNcbiEutils('books', params, 'NCBI Bookshelf', 'https://www.ncbi.nlm.nih.gov/books/?term=', 'livro_academico');
+}
+
+export async function searchBdtdTheses(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const q = encodeURIComponent(buildEffectiveQuery(params.queryText, params.scope));
+  return searchVufindRepository(
+    'https://bdtd.ibict.br/vufind/api/v1/search',
+    params,
+    'BDTD Brasil (IBICT)',
+    `https://bdtd.ibict.br/vufind/Search/Results?lookfor=${q}`,
+    'pt-BR',
+    'tese_doutorado'
+  );
+}
+
+export async function searchLaReferenciaWorks(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const q = encodeURIComponent(buildEffectiveQuery(params.queryText, params.scope));
+  return searchVufindRepository(
+    'https://www.lareferencia.info/vufind/api/v1/search',
+    params,
+    'LA Referencia',
+    `https://www.lareferencia.info/vufind/Search/Results?lookfor=${q}`,
+    'es-ES',
+    'artigo_periodico'
+  );
+}
+
+export async function searchOpenAirePublications(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://api.openaire.eu/search/publications');
+  url.searchParams.set(scope === 'title' ? 'title' : scope === 'author' ? 'author' : 'keywords', q);
+  url.searchParams.set('page', String(page));
+  url.searchParams.set('size', String(perPage));
+  url.searchParams.set('format', 'json');
+  if (sortBy === 'recent') url.searchParams.set('sortBy', 'resultdateofacceptance,descending');
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`OpenAIRE error (${res.status})`);
+  const data = (await res.json()) as any;
+  const rows = data?.response?.results?.result || [];
+  const arr = Array.isArray(rows) ? rows : [rows];
+  const pickStr = (v: any): string => {
+    if (!v) return '';
+    if (typeof v === 'string') return v;
+    if (typeof v.$ === 'string') return v.$;
+    if (Array.isArray(v)) return pickStr(v[0]);
+    return '';
+  };
+  const items = arr
+    .map((entry: any) => {
+      const r = entry?.metadata?.['oaf:entity']?.['oaf:result'];
+      if (!r) return null;
+      const creators = Array.isArray(r.creator) ? r.creator : r.creator ? [r.creator] : [];
+      const pids = Array.isArray(r.pid) ? r.pid : r.pid ? [r.pid] : [];
+      const doiObj = pids.find((p: any) => String(p?.['@classid'] || '').toLowerCase() === 'doi');
+      return makeNormalizedPublication({
+        idPrefix: 'openaire',
+        idSeed: pickStr(entry?.header?.['dri:objIdentifier']) || pickStr(r.title),
+        title: pickStr(r.title) || 'Publicação OpenAIRE',
+        summary: pickStr(r.description),
+        authors: creators.map((c: any) => pickStr(c)).filter(Boolean),
+        published: pickStr(r.dateofacceptance),
+        journal: pickStr(r.publisher) || 'OpenAIRE Graph',
+        doi: pickStr(doiObj),
+        repoLabel: 'OpenAIRE',
+        openAccess: true,
+      });
+    })
+    .filter(Boolean) as AcademicPublication[];
+  return {
+    items,
+    totalCount: Number(data?.response?.header?.total?.$) || items.length,
+    externalPortalUrl: `https://explore.openaire.eu/search/find/publications?fv0=${encodeURIComponent(q)}`,
+  };
+}
+
+export async function searchEricArticles(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const ericQ = scope === 'title' ? `title:${q}` : scope === 'author' ? `author:${q}` : scope === 'abstract' ? `description:${q}` : q;
+  const url = new URL('https://api.ies.ed.gov/eric/');
+  url.searchParams.set('search', ericQ);
+  url.searchParams.set('rows', String(perPage));
+  url.searchParams.set('start', String(Math.max(0, (page - 1) * perPage)));
+  url.searchParams.set('format', 'json');
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`ERIC API error (${res.status})`);
+  const data = (await res.json()) as { response?: { numFound?: number; docs?: Array<any> } };
+  const items = (data.response?.docs || []).map((d: any) =>
+    makeNormalizedPublication({
+      idPrefix: 'eric',
+      idSeed: d.id,
+      title: d.title || d.id,
+      summary: d.description || '',
+      authors: d.author || [],
+      published: d.publicationdateyear ? String(d.publicationdateyear) : '',
+      journal: d.source || 'ERIC Education Database',
+      landingUrl: d.url || `https://eric.ed.gov/?id=${encodeURIComponent(d.id)}`,
+      keywords: d.subject || [],
+      language: d.language?.[0] || 'en',
+      repoLabel: 'ERIC (IES/US)',
+      openAccess: true,
+    })
+  );
+  return { items, totalCount: data.response?.numFound || items.length, externalPortalUrl: `https://eric.ed.gov/?q=${encodeURIComponent(q)}` };
+}
+
+export async function searchDataciteWorks(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://api.datacite.org/dois');
+  url.searchParams.set('query', q);
+  url.searchParams.set('page[number]', String(page));
+  url.searchParams.set('page[size]', String(perPage));
+  if (sortBy === 'recent') url.searchParams.set('sort', '-created');
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`DataCite API error (${res.status})`);
+  const data = (await res.json()) as { meta?: { total?: number }; data?: Array<any> };
+  const items = (data.data || []).map((entry: any) => {
+    const a = entry.attributes || {};
+    const doi = a.doi || entry.id;
+    return makeNormalizedPublication({
+      idPrefix: 'datacite',
+      idSeed: entry.id,
+      title: a.titles?.[0]?.title || doi,
+      summary: a.descriptions?.[0]?.description || '',
+      authors: (a.creators || []).map((c: any) => c.name || [c.givenName, c.familyName].filter(Boolean).join(' ')).filter(Boolean),
+      published: a.publicationYear ? String(a.publicationYear) : '',
+      journal: a.container?.title || a.publisher || 'DataCite',
+      doi,
+      landingUrl: a.url || (doi ? `https://doi.org/${doi}` : undefined),
+      keywords: (a.subjects || []).map((s: any) => s.subject).filter(Boolean),
+      language: a.language,
+      repoLabel: 'DataCite Commons',
+      openAccess: true,
+    });
+  });
+  return { items, totalCount: data.meta?.total || items.length, externalPortalUrl: `https://commons.datacite.org/doi.org?query=${encodeURIComponent(q)}` };
+}
+
+export async function searchBiorxivPreprints(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const baseQ = buildEffectiveQuery(queryText, scope);
+  const scoped = scope === 'title' ? `TITLE:(${baseQ})` : scope === 'author' ? `AUTH:(${baseQ})` : baseQ;
+  const url = new URL('https://www.ebi.ac.uk/europepmc/webservices/rest/search');
+  url.searchParams.set('query', `SRC:PPR AND (${scoped})`);
+  url.searchParams.set('format', 'json');
+  url.searchParams.set('resultType', 'core');
+  url.searchParams.set('pageSize', String(perPage));
+  url.searchParams.set('page', String(page));
+  if (sortBy === 'recent') url.searchParams.set('sort', 'P_PDATE_D desc');
+  else if (sortBy === 'citations') url.searchParams.set('sort', 'CITED desc');
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`bioRxiv/medRxiv error (${res.status})`);
+  const data = (await res.json()) as { hitCount?: number; resultList?: { result?: Array<any> } };
+  const items = (data.resultList?.result || []).map((r: any) =>
+    makeNormalizedPublication({
+      idPrefix: 'biorxiv',
+      idSeed: r.id || r.doi,
+      title: r.title || 'Preprint bioRxiv/medRxiv',
+      summary: r.abstractText || '',
+      authors: r.authorString ? String(r.authorString).split(',').map((a) => a.trim()).filter(Boolean) : [],
+      published: r.firstPublicationDate || r.pubYear || '',
+      journal: r.bookOrReportDetails?.publisher || 'bioRxiv / medRxiv',
+      doi: r.doi,
+      repoLabel: 'bioRxiv / medRxiv',
+      type: 'preprint',
+      openAccess: true,
+    })
+  );
+  return { items, totalCount: data.hitCount || items.length, externalPortalUrl: `https://www.biorxiv.org/search/${encodeURIComponent(baseQ)}` };
+}
+
+export async function searchElifeArticles(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://api.elifesciences.org/search');
+  url.searchParams.set('for', q);
+  url.searchParams.set('page', String(page));
+  url.searchParams.set('per-page', String(perPage));
+  url.searchParams.set('sort', sortBy === 'recent' ? 'date' : 'relevance');
+  const res = await fetch(url.toString(), { headers: { Accept: 'application/vnd.elife.search+json; version=2' } });
+  if (!res.ok) throw new Error(`eLife API error (${res.status})`);
+  const data = (await res.json()) as { total?: number; items?: Array<any> };
+  const items = (data.items || []).map((e: any) =>
+    makeNormalizedPublication({
+      idPrefix: 'elife',
+      idSeed: e.id,
+      title: e.title || `eLife #${e.id}`,
+      summary: (e.abstract?.content || []).map((c: any) => c.text || '').join(' '),
+      authors: (e.authorLine || '').replace(/\.\.\./g, ',').split(',').map((a: string) => a.trim()).filter(Boolean),
+      published: e.published || '',
+      journal: 'eLife Sciences',
+      doi: e.doi,
+      pdfUrl: e.pdf,
+      landingUrl: e.doi ? `https://doi.org/${e.doi}` : `https://elifesciences.org/articles/${encodeURIComponent(e.id)}`,
+      keywords: (e.subjects || []).map((s: any) => s.name).filter(Boolean),
+      repoLabel: 'eLife Open Science',
+      openAccess: true,
+    })
+  );
+  return { items, totalCount: data.total || items.length, externalPortalUrl: `https://elifesciences.org/search?for=${encodeURIComponent(q)}` };
+}
+
+export async function searchClinicalTrialsStudies(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://clinicaltrials.gov/api/v2/studies');
+  url.searchParams.set('query.term', q);
+  url.searchParams.set('pageSize', String(perPage));
+  url.searchParams.set('countTotal', 'true');
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`ClinicalTrials.gov error (${res.status})`);
+  const data = (await res.json()) as { totalCount?: number; studies?: Array<any> };
+  const items = (data.studies || []).map((s: any, idx: number) => {
+    const p = s.protocolSection || {};
+    const idMod = p.identificationModule || {};
+    const nctId = idMod.nctId || `ct-${idx}`;
+    return makeNormalizedPublication({
+      idPrefix: 'ct',
+      idSeed: nctId,
+      title: idMod.officialTitle || idMod.briefTitle || nctId,
+      summary: p.descriptionModule?.briefSummary || '',
+      authors: [p.sponsorCollaboratorsModule?.leadSponsor?.name || idMod.organization?.fullName || 'ClinicalTrials.gov'],
+      published: p.statusModule?.startDateStruct?.date || '',
+      journal: 'ClinicalTrials.gov (NIH)',
+      landingUrl: `https://clinicaltrials.gov/study/${encodeURIComponent(nctId)}`,
+      keywords: p.conditionsModule?.conditions || [],
+      repoLabel: 'ClinicalTrials.gov',
+      openAccess: true,
+    });
+  });
+  return { items, totalCount: data.totalCount || items.length, externalPortalUrl: `https://clinicaltrials.gov/search?term=${encodeURIComponent(q)}` };
+}
+
+export async function searchHarvardDataverse(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://dataverse.harvard.edu/api/search');
+  url.searchParams.set('q', q);
+  url.searchParams.set('type', 'dataset');
+  url.searchParams.set('start', String(Math.max(0, (page - 1) * perPage)));
+  url.searchParams.set('per_page', String(perPage));
+  if (sortBy === 'recent') {
+    url.searchParams.set('sort', 'date');
+    url.searchParams.set('order', 'desc');
+  }
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`Harvard Dataverse error (${res.status})`);
+  const data = (await res.json()) as { data?: { total_count?: number; items?: Array<any> } };
+  const items = (data.data?.items || []).map((r: any) =>
+    makeNormalizedPublication({
+      idPrefix: 'harvard',
+      idSeed: r.global_id || r.name,
+      title: r.name || 'Dataset Harvard Dataverse',
+      summary: r.description || '',
+      authors: Array.isArray(r.authors) ? r.authors : [],
+      published: r.published_at || '',
+      journal: r.name_of_dataverse || 'Harvard Dataverse',
+      doi: r.global_id,
+      landingUrl: r.url,
+      keywords: [...(r.keywords || []), ...(r.subjects || [])],
+      repoLabel: 'Harvard Dataverse',
+      type: 'dataset_pesquisa',
+      openAccess: true,
+    })
+  );
+  return { items, totalCount: data.data?.total_count || items.length, externalPortalUrl: `https://dataverse.harvard.edu/dataverse/harvard?q=${encodeURIComponent(q)}` };
+}
+
+export async function searchGbifLiterature(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://api.gbif.org/v1/literature/search');
+  url.searchParams.set('q', q);
+  url.searchParams.set('limit', String(perPage));
+  url.searchParams.set('offset', String(Math.max(0, (page - 1) * perPage)));
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`GBIF error (${res.status})`);
+  const data = (await res.json()) as { count?: number; results?: Array<any> };
+  const items = (data.results || []).map((r: any) =>
+    makeNormalizedPublication({
+      idPrefix: 'gbif',
+      idSeed: r.id || r.title,
+      title: r.title || 'Publicação GBIF',
+      summary: r.abstract || '',
+      authors: (r.authors || []).map((a: any) => [a.firstName, a.lastName].filter(Boolean).join(' ')).filter(Boolean),
+      published: r.year ? String(r.year) : '',
+      journal: r.source || 'GBIF Literature',
+      doi: r.identifiers?.doi,
+      landingUrl: r.websites?.[0],
+      keywords: r.keywords || [],
+      repoLabel: 'GBIF Biodiversity',
+      openAccess: Boolean(r.openAccess),
+    })
+  );
+  return { items, totalCount: data.count || items.length, externalPortalUrl: `https://www.gbif.org/resource/search?contentType=literature&q=${encodeURIComponent(q)}` };
+}
+
+export async function searchChemblDocuments(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://www.ebi.ac.uk/chembl/api/data/document/search.json');
+  url.searchParams.set('q', q);
+  url.searchParams.set('limit', String(perPage));
+  url.searchParams.set('offset', String(Math.max(0, (page - 1) * perPage)));
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`ChEMBL error (${res.status})`);
+  const data = (await res.json()) as { page_meta?: { total_count?: number }; documents?: Array<any> };
+  const items = (data.documents || []).map((d: any) =>
+    makeNormalizedPublication({
+      idPrefix: 'chembl',
+      idSeed: d.document_chembl_id || d.doi || d.title,
+      title: d.title || d.document_chembl_id || 'ChEMBL Document',
+      summary: d.abstract || '',
+      authors: d.authors ? String(d.authors).split(',').map((a) => a.trim()).filter(Boolean) : [],
+      published: d.year ? String(d.year) : '',
+      journal: d.journal || 'ChEMBL (EMBL-EBI)',
+      doi: d.doi,
+      landingUrl: d.doi ? `https://doi.org/${d.doi}` : `https://www.ebi.ac.uk/chembl/document_report_card/${d.document_chembl_id}/`,
+      repoLabel: 'ChEMBL (EMBL-EBI)',
+      openAccess: true,
+    })
+  );
+  return { items, totalCount: data.page_meta?.total_count || items.length, externalPortalUrl: `https://www.ebi.ac.uk/chembl/g/#search_results/all/query=${encodeURIComponent(q)}` };
+}
+
+export async function searchBioStudies(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://www.ebi.ac.uk/biostudies/api/v1/search');
+  url.searchParams.set('query', q);
+  url.searchParams.set('page', String(page));
+  url.searchParams.set('pageSize', String(perPage));
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`BioStudies error (${res.status})`);
+  const data = (await res.json()) as { totalHits?: number; hits?: Array<any> };
+  const items = (data.hits || []).map((h: any) =>
+    makeNormalizedPublication({
+      idPrefix: 'biostudies',
+      idSeed: h.accession || h.title,
+      title: h.title || h.accession || 'Estudo BioStudies',
+      summary: h.content || '',
+      authors: h.author ? [h.author] : [],
+      published: h.release_date || '',
+      journal: 'EMBL-EBI BioStudies',
+      landingUrl: h.accession ? `https://www.ebi.ac.uk/biostudies/studies/${encodeURIComponent(h.accession)}` : undefined,
+      repoLabel: 'EMBL-EBI BioStudies',
+      type: 'dataset_pesquisa',
+      openAccess: true,
+    })
+  );
+  return { items, totalCount: data.totalHits || items.length, externalPortalUrl: `https://www.ebi.ac.uk/biostudies/studies?query=${encodeURIComponent(q)}` };
+}
+
+export async function searchCrossrefBooks(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://api.crossref.org/works');
+  url.searchParams.set('query', q);
+  url.searchParams.set('filter', 'type:monograph,type:book');
+  url.searchParams.set('rows', String(perPage));
+  url.searchParams.set('offset', String(Math.max(0, (page - 1) * perPage)));
+  url.searchParams.set('mailto', MAILTO);
+  if (sortBy === 'recent') {
+    url.searchParams.set('sort', 'published');
+    url.searchParams.set('order', 'desc');
+  } else if (sortBy === 'citations') {
+    url.searchParams.set('sort', 'is-referenced-by-count');
+    url.searchParams.set('order', 'desc');
+  }
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`Crossref Books error (${res.status})`);
+  const data = (await res.json()) as { message?: { 'total-results'?: number; items?: Array<any> } };
+  const items = (data.message?.items || []).map((c: any) =>
+    makeNormalizedPublication({
+      idPrefix: 'crbook',
+      idSeed: c.DOI,
+      title: c.title?.[0] || c.DOI,
+      summary: c.abstract || '',
+      authors: (c.author || []).map((a: any) => [a.given, a.family].filter(Boolean).join(' ')).filter(Boolean),
+      published: c.published?.['date-parts']?.[0]?.[0] ? String(c.published['date-parts'][0][0]) : '',
+      journal: c.publisher || 'Crossref Books',
+      doi: c.DOI,
+      landingUrl: c.URL || `https://doi.org/${c.DOI}`,
+      repoLabel: 'Crossref Books',
+      type: 'livro_academico',
+      openAccess: false,
+    })
+  );
+  return { items, totalCount: data.message?.['total-results'] || items.length };
+}
+
+export async function searchInspireHep(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://inspirehep.net/api/literature');
+  url.searchParams.set('q', q);
+  url.searchParams.set('size', String(perPage));
+  url.searchParams.set('page', String(page));
+  if (sortBy === 'recent') url.searchParams.set('sort', 'mostrecent');
+  else if (sortBy === 'citations') url.searchParams.set('sort', 'mostcited');
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`INSPIRE-HEP error (${res.status})`);
+  const data = (await res.json()) as { hits?: { total?: number; hits?: Array<any> } };
+  const items = (data.hits?.hits || []).map((h: any) => {
+    const md = h.metadata || {};
+    return makeNormalizedPublication({
+      idPrefix: 'inspire',
+      idSeed: String(h.id),
+      title: md.titles?.[0]?.title || `INSPIRE #${h.id}`,
+      summary: md.abstracts?.[0]?.value || '',
+      authors: (md.authors || []).map((a: any) => a.full_name || '').filter(Boolean).slice(0, 12),
+      published: md.preprint_date || md.earliest_date || '',
+      journal: md.publication_info?.[0]?.journal_title || 'INSPIRE-HEP',
+      doi: md.dois?.[0]?.value,
+      landingUrl: h.id ? `https://inspirehep.net/literature/${h.id}` : undefined,
+      repoLabel: 'INSPIRE-HEP',
+      type: 'preprint',
+      openAccess: true,
+    });
+  });
+  return { items, totalCount: data.hits?.total || items.length, externalPortalUrl: `https://inspirehep.net/literature?q=${encodeURIComponent(q)}` };
+}
+
+export async function searchCiniiWorks(params: RepoSearchParams): Promise<RepoSearchResult> {
+  const { queryText, scope = 'all', sortBy = 'relevance', page = 1, perPage = 10 } = params;
+  const q = buildEffectiveQuery(queryText, scope);
+  const url = new URL('https://cir.nii.ac.jp/opensearch/all');
+  url.searchParams.set('q', q);
+  url.searchParams.set('format', 'json');
+  url.searchParams.set('count', String(perPage));
+  url.searchParams.set('start', String(Math.max(1, (page - 1) * perPage + 1)));
+  if (sortBy === 'recent') url.searchParams.set('sortorder', '0');
+  const res = await fetch(url.toString());
+  if (!res.ok) throw new Error(`CiNii error (${res.status})`);
+  const data = (await res.json()) as any;
+  const graph = data?.['@graph']?.[0] || {};
+  const rows = Array.isArray(graph.items) ? graph.items : [];
+  const items = rows.map((r: any, idx: number) =>
+    makeNormalizedPublication({
+      idPrefix: 'cinii',
+      idSeed: r['@id'] || `${page}-${idx}`,
+      title: r.title || 'CiNii Record',
+      summary: r.description || '',
+      authors: (r['dc:creator'] || []).map((c: any) => (typeof c === 'string' ? c : c?.['@value'] || '')).filter(Boolean),
+      published: r['prism:publicationDate'] || '',
+      journal: r['prism:publicationName'] || 'CiNii Research (Japan)',
+      landingUrl: r.link?.['@id'] || r['@id'],
+      repoLabel: 'CiNii Research',
+      openAccess: true,
+    })
+  );
+  return { items, totalCount: Number(graph['opensearch:totalResults']) || items.length, externalPortalUrl: `https://cir.nii.ac.jp/all?q=${encodeURIComponent(q)}` };
+}
+
+/**
+ * Consulta qualquer uma das 317 fontes proxied (DSpace 7, Dataverse, InvenioRDM e APIs especializadas)
+ * via endpoint SSRF-safe /api/academic/repos/:repoId
+ */
+export async function searchProxyAcademicSource(
+  source: WazzimaAcademicSource,
+  params: RepoSearchParams
+): Promise<RepoSearchResult> {
+  const q = buildEffectiveQuery(params.queryText, params.scope);
+  const portalUrl = buildSourcePortalUrl(source, q);
+
+  try {
+    const resp = await fetch(`/api/academic/repos/${encodeURIComponent(source.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        queryText: q,
+        page: params.page || 1,
+        perPage: Math.min(25, params.perPage || 10),
+      }),
+    });
+
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        totalCount?: number;
+        items?: Array<{
+          id: string;
+          doi?: string;
+          title: string;
+          summary?: string;
+          authors?: string[];
+          published?: string;
+          journal?: string;
+          landingUrl?: string;
+          pdfUrl?: string;
+          keywords?: string[];
+          openAccess?: boolean;
+        }>;
+      };
+      const items = (data.items || []).map((it) =>
+        makeNormalizedPublication({
+          idPrefix: source.id.slice(0, 12),
+          idSeed: it.id || it.title,
+          title: it.title,
+          summary: it.summary || source.defaultDesc,
+          authors: it.authors || [],
+          published: it.published,
+          journal: it.journal || source.defaultJournal || source.label,
+          doi: it.doi,
+          landingUrl: it.landingUrl || portalUrl,
+          pdfUrl: it.pdfUrl,
+          keywords: it.keywords,
+          language: source.defaultLanguage || 'en',
+          repoLabel: source.label,
+          type: mapWazzimaTypeToAcademicType(source.defaultType),
+          openAccess: it.openAccess !== false,
+        })
+      );
+      if (items.length > 0) {
+        return {
+          items,
+          totalCount: data.totalCount || items.length,
+          externalPortalUrl: portalUrl,
+        };
+      }
+    }
+  } catch {
+    // Segue para fallback federado OpenAlex sem interromper a busca
+  }
+
+  // Fallback federado elegante quando um repositório universitário remoto está offline ou bloqueado por WAF
+  const fallback = await searchOpenAlexWorks({
+    ...params,
+    queryText: `${q} ${source.label.replace(/[-–]/g, ' ')}`.trim(),
+    perPage: Math.min(8, params.perPage || 8),
+  });
+  return {
+    items: fallback.items.map((item) => ({
+      ...item,
+      fonteRepositorio: `${source.label} (via OpenAlex)`,
+    })),
+    totalCount: fallback.totalCount,
+    externalPortalUrl: portalUrl,
+    usedFederatedFallback: true,
+  };
+}
+
+/**
+ * Dispatcher universal para todas as 344 fontes científicas da Biblioteca WazzimaGiygg Acadêmico.
+ * Suporta o alias legado 'openalex' -> 'global'.
+ */
+export async function searchAcademicSourceById(
+  repoId: string,
+  params: RepoSearchParams
+): Promise<RepoSearchResult> {
+  const normalizedId = repoId === 'openalex' ? 'global' : repoId;
+
+  switch (normalizedId) {
+    case 'scielo': return searchScieloArticles(params);
+    case 'scholar': return searchGoogleScholarIntegrated(params);
+    case 'global': return searchOpenAlexWorks(params);
+    case 'epmc': return searchEuropePmc(params);
+    case 'doaj': return searchDoajArticles(params);
+    case 'crossref': return searchCrossrefWorks(params);
+    case 'arxiv': return searchArxivPapers(params);
+    case 'zenodo': return searchZenodoRecords(params);
+    case 'plos': return searchPlosArticles(params);
+    case 'hal': return searchHalArchives(params);
+    case 'pubmed': return searchPubMedArticles(params);
+    case 'bdtd': return searchBdtdTheses(params);
+    case 'openaire': return searchOpenAirePublications(params);
+    case 'eric': return searchEricArticles(params);
+    case 'datacite': return searchDataciteWorks(params);
+    case 'lareferencia': return searchLaReferenciaWorks(params);
+    case 'biorxiv': return searchBiorxivPreprints(params);
+    case 'elife': return searchElifeArticles(params);
+    case 'clinicaltrials': return searchClinicalTrialsStudies(params);
+    case 'pmc': return searchPmcFullText(params);
+    case 'ncbibooks': return searchNcbiBookshelf(params);
+    case 'harvard': return searchHarvardDataverse(params);
+    case 'gbif': return searchGbifLiterature(params);
+    case 'chembl': return searchChemblDocuments(params);
+    case 'biostudies': return searchBioStudies(params);
+    case 'crossrefbooks': return searchCrossrefBooks(params);
+    case 'inspirehep': return searchInspireHep(params);
+    case 'cinii': return searchCiniiWorks(params);
+    default: {
+      const source = WAZZIMA_SOURCES_BY_ID[normalizedId];
+      if (!source) {
+        throw new Error(`Fonte acadêmica não encontrada no catálogo: ${repoId}`);
+      }
+      return searchProxyAcademicSource(source, params);
+    }
+  }
+}
+
+/**
+ * Consulta em tempo real com streaming incremental e controle de concorrência entre qualquer subconjunto das 344 fontes científicas.
  */
 export async function searchAllActiveReposStreaming(
   params: RepoSearchParams,
-  enabledRepos: ExternalRepoId[],
-  onProgress: (partial: RepoSearchResult & { completedRepos: number; totalRepos: number }) => void
+  enabledRepos: string[],
+  onProgress: (partial: RepoSearchResult & { completedRepos: number; totalRepos: number }) => void,
+  concurrency = 6
 ): Promise<RepoSearchResult> {
-  const mapSearch: Record<ExternalRepoId, () => Promise<RepoSearchResult>> = {
-    scielo: () => searchScieloArticles(params),
-    scholar: () => searchGoogleScholarIntegrated(params),
-    openalex: () => searchOpenAlexWorks(params),
-    epmc: () => searchEuropePmc(params),
-    doaj: () => searchDoajArticles(params),
-    crossref: () => searchCrossrefWorks(params),
-    arxiv: () => searchArxivPapers(params),
-    zenodo: () => searchZenodoRecords(params),
-    plos: () => searchPlosArticles(params),
-    hal: () => searchHalArchives(params),
-  };
-
-  const activeList = enabledRepos.filter((id) => Boolean(mapSearch[id]));
+  const activeList = Array.from(
+    new Set(
+      enabledRepos.filter((id) => {
+        const norm = id === 'openalex' ? 'global' : id;
+        return Boolean(WAZZIMA_SOURCES_BY_ID[norm]);
+      })
+    )
+  );
   const aggregated: AcademicPublication[] = [];
   let totalCount = 0;
   let completed = 0;
+  let cursor = 0;
 
-  await Promise.allSettled(
-    activeList.map(async (repoId) => {
+  const workerCount = Math.max(1, Math.min(concurrency, activeList.length));
+
+  const runWorker = async () => {
+    while (cursor < activeList.length) {
+      const repoId = activeList[cursor];
+      cursor += 1;
       try {
-        const res = await mapSearch[repoId]();
+        const res = await searchAcademicSourceById(repoId, params);
         aggregated.push(...res.items);
         totalCount += res.totalCount || 0;
       } catch {
@@ -1476,8 +2333,10 @@ export async function searchAllActiveReposStreaming(
           totalRepos: activeList.length,
         });
       }
-    })
-  );
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
   const { uniqueItems } = deduplicatePublicationBatch(aggregated);
   return {

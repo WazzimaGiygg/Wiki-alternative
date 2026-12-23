@@ -17,9 +17,12 @@ import {
   RotateCcw,
   Info,
   Layers,
-  ArrowRight
+  ArrowRight,
+  Share2,
+  AlertTriangle
 } from 'lucide-react';
 import { Version } from '../types';
+import { copyDiffShareLink } from '../utils/diffLinks';
 
 export interface VersionDiffProps {
   oldContent: string;
@@ -30,6 +33,12 @@ export interface VersionDiffProps {
   newVersion?: Version | null;
   onRevert?: (versionNumber: number) => void;
   isReverting?: boolean;
+  shareUrl?: string;
+  onShare?: () => void;
+  shareTitle?: string;
+  shareText?: string;
+  missingSnapshotNotice?: string | null;
+  initialViewMode?: ViewMode;
   className?: string;
 }
 
@@ -51,10 +60,17 @@ export const VersionDiff: React.FC<VersionDiffProps> = ({
   newVersion,
   onRevert,
   isReverting = false,
+  shareUrl,
+  onShare,
+  shareTitle,
+  shareText,
+  missingSnapshotNotice,
+  initialViewMode = 'split',
   className = '',
 }) => {
-  const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [viewMode, setViewMode] = useState<ViewMode>(initialViewMode);
   const [copied, setCopied] = useState(false);
+  const [shareStatus, setShareStatus] = useState<'idle' | 'copied' | 'shared' | 'failed'>('idle');
   const [wordHighlight, setWordHighlight] = useState(true);
 
   // Calcula o diff usando a biblioteca 'diff'
@@ -162,6 +178,20 @@ export const VersionDiff: React.FC<VersionDiffProps> = ({
     navigator.clipboard.writeText(rawLines.join('\n'));
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  // Compartilha ou copia o link permanente direto para este diff
+  const handleShareDiff = async () => {
+    if (onShare) {
+      onShare();
+      setShareStatus('copied');
+      setTimeout(() => setShareStatus('idle'), 2000);
+      return;
+    }
+    if (!shareUrl) return;
+    const result = await copyDiffShareLink(shareUrl, shareTitle, shareText);
+    setShareStatus(result);
+    setTimeout(() => setShareStatus('idle'), 2200);
   };
 
   // Renderiza realce a nível de palavra para linhas modificadas
@@ -304,12 +334,42 @@ export const VersionDiff: React.FC<VersionDiffProps> = ({
             id="diff-copy-btn"
             type="button"
             onClick={handleCopyDiff}
-            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             title="Copiar texto das alterações (patch)"
           >
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">{copied ? 'Copiado' : 'Copiar'}</span>
           </button>
+
+          {/* Botão Compartilhar Link do Diff */}
+          {(shareUrl || onShare) && (
+            <button
+              id="diff-share-btn"
+              type="button"
+              onClick={handleShareDiff}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                shareStatus === 'copied' || shareStatus === 'shared'
+                  ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                  : 'border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60'
+              }`}
+              title="Copiar link direto para compartilhar esta comparação de alterações"
+            >
+              {shareStatus === 'copied' || shareStatus === 'shared' ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Share2 className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">
+                {shareStatus === 'shared'
+                  ? 'Compartilhado!'
+                  : shareStatus === 'copied'
+                  ? 'Link copiado!'
+                  : shareStatus === 'failed'
+                  ? 'Não copiado'
+                  : 'Compartilhar Diff'}
+              </span>
+            </button>
+          )}
 
           {/* Botão de Reversão Rápida */}
           {oldVersion && onRevert && (
@@ -333,6 +393,14 @@ export const VersionDiff: React.FC<VersionDiffProps> = ({
         <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-900/50 text-xs text-slate-600 dark:text-slate-400 flex items-center gap-2 italic">
           <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 not-italic" />
           <span>Sumário da edição: &ldquo;{newVersion.comment}&rdquo;</span>
+        </div>
+      )}
+
+      {/* Aviso quando revisão antiga não tem snapshot completo armazenado */}
+      {missingSnapshotNotice && (
+        <div className="px-4 py-2 border-b border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/40 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span>{missingSnapshotNotice}</span>
         </div>
       )}
 

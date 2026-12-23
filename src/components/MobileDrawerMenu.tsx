@@ -6,7 +6,9 @@ import {
   BookOpen,
   History,
   Layers,
+  FolderTree,
   Star,
+  Bell,
   Globe2,
   Moon,
   Sun,
@@ -645,6 +647,19 @@ export const MobileDrawerMenu: React.FC<MobileDrawerMenuProps> = ({
               </button>
 
               <button
+                id="btn-drawer-collections"
+                onClick={() => handleItemClick('collections')}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition ${
+                  currentView === 'collections'
+                    ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-bold'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                }`}
+              >
+                <FolderTree size={16} className="text-blue-600 dark:text-blue-400" />
+                <span>Coleções &amp; Subcoleções</span>
+              </button>
+
+              <button
                 onClick={() => handleItemClick('special-pages')}
                 className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition ${
                   currentView === 'special-pages'
@@ -918,6 +933,19 @@ export const MobileDrawerMenu: React.FC<MobileDrawerMenuProps> = ({
                 <span className="text-[9px] font-bold font-mono px-1 rounded bg-indigo-100 dark:bg-indigo-900 text-indigo-700 dark:text-indigo-300">
                   FORMAL
                 </span>
+              </button>
+
+              <button
+                id="btn-drawer-notifications"
+                onClick={() => handleItemClick('notifications')}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg transition ${
+                  currentView === 'notifications'
+                    ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-bold'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                }`}
+              >
+                <Bell size={16} className="text-indigo-600 dark:text-indigo-400" />
+                <span>Notificações &amp; Menções</span>
               </button>
 
               <button

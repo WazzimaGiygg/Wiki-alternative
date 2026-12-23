@@ -21,12 +21,21 @@ import {
   CheckCircle2,
   FileText,
   Eye,
-  Plus
+  Plus,
+  Share2,
+  Check,
+  GitCompare
 } from 'lucide-react';
 import { WikiArticle, WikiPage, RecentChangeEntry, UserProfile } from '../types';
 import { StorageService } from '../services/storageService';
 import { useLanguage } from '../context/LanguageContext';
 import { ALL_LANGUAGES } from '../utils/languages';
+import { VersionDiff } from './VersionDiff';
+import {
+  buildDiffPermalink,
+  copyDiffShareLink,
+  findMatchingRevisionPair,
+} from '../utils/diffLinks';
 
 interface RecentChangesProps {
   articles: WikiArticle[];
@@ -38,6 +47,7 @@ interface RecentChangesProps {
   onOpenNewEditor: (defaultUid?: string) => void;
   onCreatePageClick: () => void;
   onNavigateToUser?: (identifier: string) => void;
+  onOpenArticleDiff?: (articleId: string, oldRevisionId: string, newRevisionId: string) => void;
 }
 
 export const RecentChanges: React.FC<RecentChangesProps> = ({
@@ -50,12 +60,14 @@ export const RecentChanges: React.FC<RecentChangesProps> = ({
   onOpenNewEditor,
   onCreatePageClick,
   onNavigateToUser,
+  onOpenArticleDiff,
 }) => {
   const { currentLanguage, t } = useLanguage();
 
   const [changes, setChanges] = useState<RecentChangeEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [sharedEntryId, setSharedEntryId] = useState<string | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -697,15 +709,51 @@ export const RecentChanges: React.FC<RecentChangesProps> = ({
                           )}
                         </div>
 
-                        {/* Quick Edit shortcut if article exists */}
+                        {/* Quick Share Diff & Edit shortcuts if article exists */}
                         {relatedArticle && (
-                          <button
-                            onClick={() => onOpenEditorForEdit(relatedArticle)}
-                            title="Editar no WikitextEditor"
-                            className="text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 p-1 rounded transition shrink-0"
-                          >
-                            <Edit size={12} />
-                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const pair = findMatchingRevisionPair(relatedArticle, {
+                                  targetVersion: item.versao,
+                                  targetDate: item.data,
+                                });
+                                const url = buildDiffPermalink(
+                                  relatedArticle.id,
+                                  pair.oldRev.id,
+                                  pair.newRev.id
+                                );
+                                const res = await copyDiffShareLink(
+                                  url,
+                                  `Diff: ${relatedArticle.titulo}`,
+                                  `Confira esta alteração no artigo "${relatedArticle.titulo}".`
+                                );
+                                if (res === 'copied' || res === 'shared') {
+                                  setSharedEntryId(item.id);
+                                  setTimeout(
+                                    () => setSharedEntryId((curr) => (curr === item.id ? null : curr)),
+                                    2000
+                                  );
+                                }
+                              }}
+                              title="Compartilhar link direto do diff desta alteração"
+                              className={`p-1 rounded transition cursor-pointer ${
+                                sharedEntryId === item.id
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-400 hover:text-blue-600 dark:hover:text-blue-400'
+                              }`}
+                            >
+                              {sharedEntryId === item.id ? <Check size={12} /> : <Share2 size={12} />}
+                            </button>
+                            <button
+                              onClick={() => onOpenEditorForEdit(relatedArticle)}
+                              title="Editar no WikitextEditor"
+                              className="text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 p-1 rounded transition cursor-pointer"
+                            >
+                              <Edit size={12} />
+                            </button>
+                          </div>
                         )}
                       </div>
 
@@ -731,101 +779,165 @@ export const RecentChanges: React.FC<RecentChangesProps> = ({
       </div>
 
       {/* 4. Diff / Inspection Modal */}
-      {diffModalItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-fadeIn">
-          <div className="bg-white dark:bg-[#0d131f] border border-slate-200 dark:border-slate-800 rounded-lg max-w-2xl w-full p-4 sm:p-6 shadow-xl space-y-4 max-h-[85vh] overflow-y-auto min-w-0">
-            <div className="flex items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 min-w-0">
-              <div className="min-w-0">
-                <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                  Inspeção de Alteração MediaWiki
+      {diffModalItem && (() => {
+        const related = findArticle(diffModalItem.articleId, diffModalItem.articleTitle);
+        const pair = related
+          ? findMatchingRevisionPair(related, {
+              targetVersion: diffModalItem.versao,
+              targetDate: diffModalItem.data,
+            })
+          : null;
+        const shareUrl =
+          related && pair
+            ? buildDiffPermalink(related.id, pair.oldRev.id, pair.newRev.id)
+            : undefined;
+        const missingSnapshotNotice =
+          pair && (!pair.oldHasSnapshot || !pair.newHasSnapshot)
+            ? 'Uma das revisões antigas não possui snapshot completo armazenado; o conteúdo atual foi usado como referência.'
+            : null;
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-fadeIn">
+            <div className="bg-white dark:bg-[#0d131f] border border-slate-200 dark:border-slate-800 rounded-lg max-w-4xl w-full p-4 sm:p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto min-w-0">
+              <div className="flex items-start justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 min-w-0">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
+                    Inspeção &amp; Diff de Alteração
+                  </div>
+                  <h3 className="text-base sm:text-lg font-serif font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2 break-words">
+                    <span className="break-words">{diffModalItem.articleTitle}</span>
+                    {diffModalItem.versao && (
+                      <span className="text-xs font-mono font-normal px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                        Versão {diffModalItem.versao}
+                      </span>
+                    )}
+                  </h3>
                 </div>
-                <h3 className="text-base sm:text-lg font-serif font-bold text-slate-900 dark:text-white flex flex-wrap items-center gap-2 break-words">
-                  <span className="break-words">{diffModalItem.articleTitle}</span>
-                  {diffModalItem.versao && (
-                    <span className="text-xs font-mono font-normal px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
-                      Versão {diffModalItem.versao}
-                    </span>
-                  )}
-                </h3>
+                <button
+                  onClick={() => setDiffModalItem(null)}
+                  aria-label="Fechar modal"
+                  className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-sm font-bold shrink-0 cursor-pointer"
+                >
+                  ✕
+                </button>
               </div>
-              <button
-                onClick={() => setDiffModalItem(null)}
-                aria-label="Fechar modal"
-                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-sm font-bold shrink-0"
-              >
-                ✕
-              </button>
-            </div>
 
-            {/* Info Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-50 dark:bg-slate-900/60 p-3 rounded border border-slate-200/80 dark:border-slate-800">
-              <div className="min-w-0">
-                <span className="text-slate-400 block text-[10px] font-mono">AUTOR / EDITOR</span>
-                <span className="font-semibold text-slate-800 dark:text-slate-200 break-words">{diffModalItem.autor}</span>
+              {/* Info Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs bg-slate-50 dark:bg-slate-900/60 p-3 rounded border border-slate-200/80 dark:border-slate-800">
+                <div className="min-w-0">
+                  <span className="text-slate-400 block text-[10px] font-mono">AUTOR / EDITOR</span>
+                  <span className="font-semibold text-slate-800 dark:text-slate-200 break-words">{diffModalItem.autor}</span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-slate-400 block text-[10px] font-mono">DATA &amp; HORA</span>
+                  <span className="text-slate-800 dark:text-slate-200 break-words">
+                    {new Date(diffModalItem.data).toLocaleString('pt-BR')}
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-slate-400 block text-[10px] font-mono">TAMANHO / DELTA</span>
+                  <span className="font-mono text-slate-800 dark:text-slate-200 break-words">
+                    {diffModalItem.tamanho} bytes ({diffModalItem.deltaBytes >= 0 ? `+${diffModalItem.deltaBytes}` : diffModalItem.deltaBytes})
+                  </span>
+                </div>
               </div>
-              <div className="min-w-0">
-                <span className="text-slate-400 block text-[10px] font-mono">DATA & HORA</span>
-                <span className="text-slate-800 dark:text-slate-200 break-words">
-                  {new Date(diffModalItem.data).toLocaleString()}
-                </span>
-              </div>
-              <div className="min-w-0">
-                <span className="text-slate-400 block text-[10px] font-mono">TAMANHO / DELTA</span>
-                <span className="font-mono text-slate-800 dark:text-slate-200 break-words">
-                  {diffModalItem.tamanho} bytes ({diffModalItem.deltaBytes >= 0 ? `+${diffModalItem.deltaBytes}` : diffModalItem.deltaBytes})
-                </span>
-              </div>
-            </div>
 
-            {/* Summary */}
-            <div className="space-y-1 text-xs">
-              <span className="font-mono font-bold text-slate-500 uppercase text-[10px]">Sumário da Edição:</span>
-              <div className="p-2.5 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 italic break-words">
-                "{diffModalItem.resumo || 'Criação ou edição de conteúdo enciclopédico.'}"
+              {/* Summary */}
+              <div className="space-y-1 text-xs">
+                <span className="font-mono font-bold text-slate-500 uppercase text-[10px]">Sumário da Edição:</span>
+                <div className="p-2.5 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 italic break-words">
+                  &ldquo;{diffModalItem.resumo || 'Criação ou edição de conteúdo enciclopédico.'}&rdquo;
+                </div>
               </div>
-            </div>
 
-            {/* Article Actions */}
-            {(() => {
-              const related = findArticle(diffModalItem.articleId, diffModalItem.articleTitle);
-              return (
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-                  {related && (
-                    <>
+              {/* Live Diff Preview */}
+              {related && pair ? (
+                <VersionDiff
+                  oldContent={pair.oldContent}
+                  newContent={pair.newContent}
+                  oldVersionLabel={`v.${pair.oldRev.versao || '?'}`}
+                  newVersionLabel={`v.${pair.newRev.versao || '?'}`}
+                  oldVersion={{
+                    versionNumber: pair.oldRev.versao || 1,
+                    userName: pair.oldRev.autor || 'Colaborador',
+                    userId: pair.oldRev.autorEmail || pair.oldRev.autor || 'user',
+                    timestamp: new Date(pair.oldRev.data || Date.now()).getTime(),
+                    comment: pair.oldRev.resumo,
+                    content: pair.oldContent,
+                    id: pair.oldRev.id,
+                  } as any}
+                  newVersion={{
+                    versionNumber: pair.newRev.versao || 1,
+                    userName: pair.newRev.autor || 'Colaborador',
+                    userId: pair.newRev.autorEmail || pair.newRev.autor || 'user',
+                    timestamp: new Date(pair.newRev.data || Date.now()).getTime(),
+                    comment: pair.newRev.resumo,
+                    content: pair.newContent,
+                    id: pair.newRev.id,
+                  } as any}
+                  shareUrl={shareUrl}
+                  shareTitle={`Diff: ${related.titulo} (v.${pair.oldRev.versao || '?'} → v.${pair.newRev.versao || '?'})`}
+                  shareText={`Confira as alterações entre v.${pair.oldRev.versao || '?'} e v.${pair.newRev.versao || '?'} no artigo "${related.titulo}".`}
+                  missingSnapshotNotice={missingSnapshotNotice}
+                  initialViewMode="unified"
+                  className="max-h-[420px]"
+                />
+              ) : (
+                <div className="p-4 rounded border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400 text-center">
+                  O artigo vinculado a este registro não está carregado localmente para exibição do diff linha a linha.
+                </div>
+              )}
+
+              {/* Article Actions */}
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
+                {related && pair && (
+                  <>
+                    {onOpenArticleDiff && (
                       <button
+                        type="button"
                         onClick={() => {
-                          onSelectArticle(related.id);
+                          onOpenArticleDiff(related.id, pair.oldRev.id, pair.newRev.id);
                           setDiffModalItem(null);
                         }}
-                        className="w-full sm:w-auto px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 text-xs bg-blue-600 hover:bg-blue-700 text-white rounded font-medium transition flex items-center justify-center gap-1.5"
+                        className="w-full sm:w-auto px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 text-xs bg-indigo-600 hover:bg-indigo-700 text-white rounded font-medium transition flex items-center justify-center gap-1.5 cursor-pointer"
                       >
-                        <Eye size={13} />
-                        <span>Visualizar Artigo</span>
+                        <GitCompare size={13} />
+                        <span>Abrir no Histórico</span>
                       </button>
-                      <button
-                        onClick={() => {
-                          onOpenEditorForEdit(related);
-                          setDiffModalItem(null);
-                        }}
-                        className="w-full sm:w-auto px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded font-medium transition flex items-center justify-center gap-1.5 border border-slate-300 dark:border-slate-700"
-                      >
-                        <Edit size={13} />
-                        <span>Editar Artigo</span>
-                      </button>
-                    </>
-                  )}
-                  <button
-                    onClick={() => setDiffModalItem(null)}
-                    className="w-full sm:w-auto px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 text-xs bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded font-medium transition text-center"
-                  >
-                    Fechar
-                  </button>
-                </div>
-              );
-            })()}
+                    )}
+                    <button
+                      onClick={() => {
+                        onSelectArticle(related.id);
+                        setDiffModalItem(null);
+                      }}
+                      className="w-full sm:w-auto px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 text-xs bg-blue-600 hover:bg-blue-700 text-white rounded font-medium transition flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Eye size={13} />
+                      <span>Visualizar Artigo</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        onOpenEditorForEdit(related);
+                        setDiffModalItem(null);
+                      }}
+                      className="w-full sm:w-auto px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 text-xs bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded font-medium transition flex items-center justify-center gap-1.5 border border-slate-300 dark:border-slate-700 cursor-pointer"
+                    >
+                      <Edit size={13} />
+                      <span>Editar Artigo</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  onClick={() => setDiffModalItem(null)}
+                  className="w-full sm:w-auto px-3 py-2 sm:py-1.5 min-h-[38px] sm:min-h-0 text-xs bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 rounded font-medium transition text-center cursor-pointer"
+                >
+                  Fechar
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

@@ -4,6 +4,7 @@ import { findCategoryArticle, parseCategoryPageTitle } from './categoryResolver'
 
 export type ResolvedNavigationTarget =
   | { type: 'article'; articleId: string; article?: WikiArticle }
+  | { type: 'diff'; articleId: string; oldRevisionId?: string; newRevisionId: string }
   | { type: 'article-title'; title: string }
   | { type: 'category'; categoryName: string }
   | { type: 'page'; pageUid: string }
@@ -135,6 +136,8 @@ export function getFriendlyUidLabel(uid: string | null | undefined): string {
       RecentChanges: 'Mudanças Recentes',
       Tools: 'Ferramentas',
       SpecialPages: 'Páginas Especiais',
+      Collections: 'Coleções & Subcoleções',
+      Notifications: 'Notificações',
       Watchlist: 'Páginas Vigiadas',
       SiteUpdates: 'Atualizações',
       Appearance: 'Aparência e Temas',
@@ -193,6 +196,15 @@ export function getFriendlyUidLabel(uid: string | null | undefined): string {
   if (clean.startsWith('Edit:')) {
     return `Editar: ${clean.substring(5)}`;
   }
+  if (/^Diff:/i.test(clean)) {
+    const rest = clean.substring(5).split('/').filter(Boolean);
+    try {
+      const artLabel = rest[0] ? decodeURIComponent(rest[0]) : 'Artigo';
+      return `Diff de Alterações: ${artLabel}`;
+    } catch {
+      return `Diff de Alterações`;
+    }
+  }
   const catName = parseCategoryPageTitle(clean);
   if (catName) {
     return `Categoria: ${catName}`;
@@ -228,6 +240,7 @@ export function getCanonicalUid(
     selectedFileName?: string;
     uploadInitialTargetName?: string;
     notFoundQuery?: string;
+    activeDiffUid?: string | null;
   }
 ): string {
   switch (view) {
@@ -236,6 +249,9 @@ export function getCanonicalUid(
         ? `Special:NotFound/${encodeURIComponent(options.notFoundQuery)}`
         : 'Special:NotFound';
     case 'article':
+      if (options.activeDiffUid) {
+        return options.activeDiffUid;
+      }
       if (options.selectedArticle) {
         // Return article.id (e.g. art-1) or clean title slug
         return options.selectedArticle.id || options.selectedArticle.titulo.replace(/\s+/g, '_');
@@ -285,6 +301,12 @@ export function getCanonicalUid(
 
     case 'special-pages':
       return 'Special:SpecialPages';
+
+    case 'collections':
+      return 'Special:Collections';
+
+    case 'notifications':
+      return 'Special:Notifications';
 
     case 'watchlist':
       return 'Special:Watchlist';
@@ -477,6 +499,17 @@ export function resolveNavigationUid(
     'special-pages': { view: 'special-pages', initialTab: 'all' },
     'special': { view: 'special-pages', initialTab: 'all' },
     'paginas-especiais': { view: 'special-pages', initialTab: 'all' },
+
+    'special:collections': { view: 'collections' },
+    'special:colecoes': { view: 'collections' },
+    'collections': { view: 'collections' },
+    'colecoes': { view: 'collections' },
+    'subcolecoes': { view: 'collections' },
+
+    'special:notifications': { view: 'notifications' },
+    'special:notificacoes': { view: 'notifications' },
+    'notifications': { view: 'notifications' },
+    'notificacoes': { view: 'notifications' },
 
     'special:watchlist': { view: 'watchlist', initialTab: 'watchlist' },
     'watchlist': { view: 'watchlist', initialTab: 'watchlist' },
@@ -951,6 +984,35 @@ export function resolveNavigationUid(
     if (item.view === 'create-page') return { type: 'create-page' };
     if (item.view === 'editor') return { type: 'editor' };
     return { type: 'view', view: item.view, initialTab: item.initialTab };
+  }
+
+  // 2c. Diff permalink prefix: Diff:<articleId>/<oldRevId>/<newRevId> or Diff:<articleId>/<newRevId>
+  const diffMatch = uid.match(/^diff:(.+)$/i);
+  if (diffMatch && diffMatch[1]) {
+    const decodeSeg = (seg: string) => {
+      try {
+        return decodeURIComponent(seg);
+      } catch {
+        return seg;
+      }
+    };
+    const parts = diffMatch[1].split('/').map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 3) {
+      return {
+        type: 'diff',
+        articleId: decodeSeg(parts[0]),
+        oldRevisionId: decodeSeg(parts[1]),
+        newRevisionId: decodeSeg(parts[2]),
+      };
+    }
+    if (parts.length === 2) {
+      return {
+        type: 'diff',
+        articleId: decodeSeg(parts[0]),
+        newRevisionId: decodeSeg(parts[1]),
+      };
+    }
+    return { type: 'not-found', query: uid };
   }
 
   // 3. User namespace prefix: User:name, @name, Usuario:name, user:name, user-uid

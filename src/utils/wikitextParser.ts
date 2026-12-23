@@ -1018,7 +1018,13 @@ export function formatInline(text: string, inlineMap?: Map<string, string>): str
     ) {
       return '';
     }
+    const isUserNamespace = /^(?:usu[aá]rio|user)\s*:/i.test(cleanTarget);
     const label = title ? title.trim() : cleanTarget;
+    if (isUserNamespace) {
+      const displayLabel = label.replace(/^(?:usu[aá]rio|user)\s*:\s*/i, '');
+      const formattedLabel = displayLabel.startsWith('@') ? displayLabel : `@${displayLabel}`;
+      return `<a href="#wiki:${encodeURIComponent(cleanTarget)}" data-wiki-target="${escapeHtml(cleanTarget)}" class="wiki-link wiki-user-mention inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 font-semibold text-[0.92em] no-underline transition cursor-pointer" title="Ir para a página do usuário">${escapeHtml(formattedLabel)}</a>`;
+    }
     return `<a href="#wiki:${encodeURIComponent(cleanTarget)}" data-wiki-target="${escapeHtml(cleanTarget)}" class="wiki-link text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 font-medium underline underline-offset-2 decoration-blue-300 dark:decoration-blue-700 transition cursor-pointer">${escapeHtml(label)}</a>`;
   });
 
@@ -1037,6 +1043,37 @@ export function formatInline(text: string, inlineMap?: Map<string, string>): str
       return `<a href="${redirectUrl}" target="_blank" rel="noopener noreferrer" class="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-0.5">${url} <span class="text-[10px] text-slate-400">↗</span></a>`;
     }
   );
+
+  // Standalone @username mentions (only inside text segments outside HTML tags/anchors/code)
+  const htmlSegments = res.split(/(<[^>]+>)/g);
+  let insideAnchorOrCode = 0;
+  res = htmlSegments
+    .map((segment) => {
+      if (segment.startsWith('<')) {
+        if (/^<(?:a|code)\b/i.test(segment) && !segment.endsWith('/>')) {
+          insideAnchorOrCode += 1;
+        } else if (/^<\/(?:a|code)\s*>/i.test(segment) && insideAnchorOrCode > 0) {
+          insideAnchorOrCode -= 1;
+        }
+        return segment;
+      }
+      if (insideAnchorOrCode > 0 || !segment.includes('@')) {
+        return segment;
+      }
+      return segment.replace(
+        /(^|[\s([{"'.,;:!?\-–—])@([A-Za-zÀ-ÖØ-öø-ÿ0-9][A-Za-zÀ-ÖØ-öø-ÿ0-9._-]{1,48})/g,
+        (fullMatch, prefix, handle, offset, whole) => {
+          const prevChar = offset > 0 ? whole[offset - 1] : '';
+          if (/[A-Za-z0-9._%+-]/.test(prevChar)) return fullMatch;
+          const cleanHandle = String(handle).replace(/[.,;:!?]+$/, '');
+          if (cleanHandle.length < 2) return fullMatch;
+          const trailingPunct = String(handle).slice(cleanHandle.length);
+          const target = `User:${cleanHandle}`;
+          return `${prefix}<a href="#wiki:${encodeURIComponent(target)}" data-wiki-target="${escapeHtml(target)}" class="wiki-link wiki-user-mention inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 font-semibold text-[0.92em] no-underline transition cursor-pointer" title="Referência ao usuário @${escapeHtml(cleanHandle)}">@${escapeHtml(cleanHandle)}</a>${trailingPunct}`;
+        }
+      );
+    })
+    .join('');
 
   // Restore safe HTML tags
   if (safeTags.length > 0) {

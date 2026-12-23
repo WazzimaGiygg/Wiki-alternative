@@ -2703,12 +2703,25 @@ export const Header: React.FC<HeaderProps> = ({
                       <p className="text-[11px] text-slate-400 mt-0.5">Você está na versão mais recente do sistema.</p>
                     </div>
                   ) : (
-                    notifications.map((notif, notifIdx) => {
+                    notifications.slice(0, 8).map((notif, notifIdx) => {
+                      const isMention =
+                        notif.category === 'user_mention' ||
+                        notif.id?.startsWith('mention-');
                       const isLgpd =
-                        notif.id?.startsWith('lgpd-') ||
-                        notif.link === '#mydata' ||
-                        notif.title.toLowerCase().includes('lgpd') ||
-                        notif.title.toLowerCase().includes('privacidade');
+                        !isMention &&
+                        (notif.id?.startsWith('lgpd-') ||
+                          notif.link === '#mydata' ||
+                          notif.title.toLowerCase().includes('lgpd') ||
+                          notif.title.toLowerCase().includes('privacidade'));
+                      const parsedDate = notif.date && notif.date !== 'Agora' ? Date.parse(notif.date) : NaN;
+                      const formattedDate = Number.isNaN(parsedDate)
+                        ? notif.date
+                        : new Date(parsedDate).toLocaleString('pt-BR', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
 
                       return (
                         <div
@@ -2721,7 +2734,11 @@ export const Header: React.FC<HeaderProps> = ({
                             !notif.read ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''
                           }`}
                         >
-                          {isLgpd ? (
+                          {isMention ? (
+                            <div className="w-5 h-5 rounded-full bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 flex items-center justify-center flex-shrink-0 mt-0.5 border border-indigo-300 dark:border-indigo-700 font-bold text-[10px]">
+                              @
+                            </div>
+                          ) : isLgpd ? (
                             <div className="w-5 h-5 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center flex-shrink-0 mt-0.5 border border-emerald-300 dark:border-emerald-700">
                               <ShieldCheck size={11} />
                             </div>
@@ -2742,6 +2759,11 @@ export const Header: React.FC<HeaderProps> = ({
                                 <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 line-clamp-1">
                                   {notif.title}
                                 </h4>
+                                {isMention && (
+                                  <span className="text-[9px] font-semibold uppercase tracking-wider px-1 py-0.2 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 flex-shrink-0">
+                                    Menção
+                                  </span>
+                                )}
                                 {isLgpd && (
                                   <span className="text-[9px] font-semibold uppercase tracking-wider px-1 py-0.2 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex-shrink-0">
                                     LGPD
@@ -2749,7 +2771,7 @@ export const Header: React.FC<HeaderProps> = ({
                                 )}
                               </div>
                               <span className="text-[9px] text-slate-400 font-mono flex-shrink-0">
-                                {notif.date}
+                                {formattedDate}
                               </span>
                             </div>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed line-clamp-2">
@@ -2761,7 +2783,19 @@ export const Header: React.FC<HeaderProps> = ({
                     })
                   )}
                 </div>
-                <div className="p-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/70 flex items-center justify-center gap-2 px-3">
+                <div className="p-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/70 flex items-center justify-between gap-2 px-3">
+                  <button
+                    type="button"
+                    id="btn-header-open-notifications-page"
+                    onClick={() => {
+                      onNavigate('notifications');
+                      setShowNotifs(false);
+                    }}
+                    className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer py-0.5"
+                  >
+                    <Bell size={12} />
+                    <span>Ver todas ({notifications.length})</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -2772,7 +2806,7 @@ export const Header: React.FC<HeaderProps> = ({
                     title="Configurar quais alertas LGPD você recebe"
                   >
                     <ShieldCheck size={12} />
-                    <span>Configurar Notificações LGPD</span>
+                    <span>LGPD</span>
                   </button>
                 </div>
               </div>
