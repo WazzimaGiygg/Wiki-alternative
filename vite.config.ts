@@ -4,8 +4,19 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({ command }) => {
+  const isBuild = command === 'build';
+  if (isBuild) {
+    process.env.NODE_ENV = 'production';
+  }
   return {
+    ...(isBuild
+      ? {
+          define: {
+            'process.env.NODE_ENV': JSON.stringify('production'),
+          },
+        }
+      : {}),
     plugins: [
       react(),
       tailwindcss(),
@@ -151,6 +162,7 @@ export default defineConfig(() => {
     build: {
       chunkSizeWarningLimit: 1200,
       reportCompressedSize: false,
+      sourcemap: false,
       rollupOptions: {
         output: {
           manualChunks(id) {
