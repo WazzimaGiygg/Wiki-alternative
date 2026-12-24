@@ -150,6 +150,7 @@ export class ExtensionManager {
   private listeners: Set<() => void> = new Set();
 
   private isInitialized: boolean = false;
+  private cloudSyncInitialized: boolean = false;
 
   /**
    * Construtor privado para garantir o padrão Singleton.
@@ -162,7 +163,21 @@ export class ExtensionManager {
     }
     this.loadPersistedData();
     this.registerBuiltinExtensions();
-    this.initCloudSync();
+    // Adia a sincronização em nuvem para após o término da avaliação dos módulos
+    // (evita ReferenceError/TypeError por importação circular com FirebaseExtensionSyncService).
+    if (typeof queueMicrotask === 'function') {
+      queueMicrotask(() => {
+        if (!this.cloudSyncInitialized) {
+          this.initCloudSync(true);
+        }
+      });
+    } else {
+      setTimeout(() => {
+        if (!this.cloudSyncInitialized) {
+          this.initCloudSync();
+        }
+      }, 0);
+    }
   }
 
   /**
@@ -360,7 +375,21 @@ export class ExtensionManager {
    * 304.2 & 304.5: Inicializa a sincronização em tempo real com o Firebase Firestore.
    * Conecta ouvintes para refletir imediatamente estados ativados/desativados mesmo para visitantes não autenticados.
    */
-  public initCloudSync(): void {
+  public initCloudSync(force: boolean = false): void {
+    if (this.cloudSyncInitialized && !force) {
+      return;
+    }
+    if (
+      !FirebaseExtensionSyncService ||
+      typeof FirebaseExtensionSyncService.getInstance !== 'function'
+    ) {
+      // Fallback seguro caso o módulo ainda esteja finalizando a inicialização em bundle.
+      setTimeout(() => {
+        this.initCloudSync(force);
+      }, 50);
+      return;
+    }
+    this.cloudSyncInitialized = true;
     const syncService = FirebaseExtensionSyncService.getInstance();
     syncService.subscribeStatus((status) => {
       this.syncStatus = status;

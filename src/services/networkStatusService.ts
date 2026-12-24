@@ -99,6 +99,14 @@ class NetworkStatusServiceClass {
       try {
         const cachedCd = Number(localStorage.getItem('wikizero_github_cooldown_until') || 0);
         if (Number.isFinite(cachedCd)) this.gitHubCooldownUntil = cachedCd;
+        const cachedStatic = Number(sessionStorage.getItem('wikizero_static_mode_until') || 0);
+        if (Number.isFinite(cachedStatic) && cachedStatic > Date.now()) {
+          this.staticModeUntil = cachedStatic;
+        }
+        const host = window.location.hostname || '';
+        if (/\.github\.io$|\.pages\.dev$|\.netlify\.app$/i.test(host)) {
+          this.staticModeUntil = Date.now() + 24 * 60 * 60 * 1000;
+        }
       } catch {}
       this.initEventListeners();
       // Executa verificação inicial logo após carregar
@@ -307,8 +315,11 @@ class NetworkStatusServiceClass {
               // Continua se JSON não for retornado
             }
           } else if (apiBackendMissing) {
-            // Evita repetir chamadas 404 para /api/ping e /api/health por 10 minutos
+            // Evita repetir chamadas 404 para /api/ping e /api/health por 10 minutos (inclusive entre reloads)
             this.staticModeUntil = Date.now() + 10 * 60 * 1000;
+            try {
+              sessionStorage.setItem('wikizero_static_mode_until', String(this.staticModeUntil));
+            } catch {}
           }
           break;
         }

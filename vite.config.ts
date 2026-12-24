@@ -104,6 +104,8 @@ export default defineConfig(({ command }) => {
             'pwa-192x192.png',
             'pwa-512x512.png',
             'assets/index-*.css',
+            'assets/print-*.css',
+            'assets/vendor-katex-*.css',
             'assets/index-*.js',
             'assets/vendor-react-*.js',
           ],

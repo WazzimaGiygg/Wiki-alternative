@@ -368,6 +368,8 @@ async function buildServiceWorker() {
       'pwa-512x512.png',
       'pwa-maskable-512x512.png',
       'assets/index-*.css',
+      'assets/print-*.css',
+      'assets/vendor-katex-*.css',
       'assets/index-*.js',
     ],
     maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
