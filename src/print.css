@@ -196,17 +196,17 @@ body.is-printing-article .wikidiota-notice-box {
   /* Display dedicated print-only elements */
   .print-only,
   .only-print,
-  .print\\:block {
+  .print\:block {
     display: block !important;
     visibility: visible !important;
   }
 
-  .print\\:inline {
+  .print\:inline {
     display: inline !important;
     visibility: visible !important;
   }
 
-  .print\\:flex {
+  .print\:flex {
     display: flex !important;
     visibility: visible !important;
   }
