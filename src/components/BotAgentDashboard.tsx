@@ -85,6 +85,9 @@ export const BotAgentDashboard: React.FC<BotAgentDashboardProps> = ({
     'broken-links',
     'lgpd-moderator',
     'user-abuse-sentinel',
+    'spam-links',
+    'spam-promo',
+    'spam-content',
   ]);
   const [isScanning, setIsScanning] = useState(false);
   const [lastScanSummary, setLastScanSummary] = useState<BotScanSummary | null>(null);
@@ -347,8 +350,8 @@ export const BotAgentDashboard: React.FC<BotAgentDashboardProps> = ({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3 mb-2.5">
-                    <div className="flex items-center gap-2.5">
-                      <div className={`p-2 rounded-lg ${
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className={`p-2 rounded-lg shrink-0 ${
                         isEnabled
                           ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800'
                           : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
@@ -360,13 +363,16 @@ export const BotAgentDashboard: React.FC<BotAgentDashboardProps> = ({
                         {bot.botId === 'broken-links' && <Link2 size={18} />}
                         {bot.botId === 'lgpd-moderator' && <Lock size={18} />}
                         {bot.botId === 'user-abuse-sentinel' && <UserCheck size={18} />}
+                        {(bot.botId === 'spam-links' ||
+                          bot.botId === 'spam-promo' ||
+                          bot.botId === 'spam-content') && <ShieldAlert size={18} />}
                       </div>
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <h3 className="font-bold text-xs text-slate-900 dark:text-white">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <h3 className="font-bold text-xs text-slate-900 dark:text-white truncate">
                             {bot.username}
                           </h3>
-                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-mono font-bold">
+                          <span className="text-[9px] px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-mono font-bold shrink-0">
                             [BOT]
                           </span>
                         </div>

@@ -7,6 +7,7 @@ import {
   Database,
   Download,
   Eraser,
+  Eye,
   FileJson,
   FlipHorizontal2,
   FlipVertical2,
@@ -53,12 +54,15 @@ import {
   DEFAULT_JSON_IMAGE_ADJUSTMENTS,
   DEFAULT_JSON_IMAGE_TRANSFORM,
   generateOptimizedRasterPair,
+  JSON_IMAGE_CATEGORIES,
   JSON_IMAGE_UPDATE_ID,
   JsonImageService,
+  normalizeJsonImageCategories,
   parseJsonImagePayload,
   sanitizeJsonImageName,
 } from '../services/jsonImageService';
 import { IMPLEMENTED_UPDATE_SPECS } from '../data/implementedUpdateSpecs';
+import { JsonImageViewerModal } from './JsonImageViewerModal';
 
 type EditorTool = 'select' | 'brush' | 'eraser' | 'line' | 'rect' | 'ellipse' | 'text';
 type InspectorTab = 'resize' | 'adjust' | 'export';
@@ -174,6 +178,7 @@ export const ImageEditorView: React.FC<ImageEditorViewProps> = ({
   const [newCanvasW, setNewCanvasW] = useState(800);
   const [newCanvasH, setNewCanvasH] = useState(500);
   const [newCanvasBg, setNewCanvasBg] = useState('#ffffff');
+  const [previewingImage, setPreviewingImage] = useState<JsonImageDocument | null>(null);
 
   const notify = useCallback(
     (msg: string, type: 'success' | 'warning' | 'info' = 'info') => {
@@ -1581,15 +1586,42 @@ export const ImageEditorView: React.FC<ImageEditorViewProps> = ({
                   />
                 </label>
 
-                <label className="block space-y-1">
-                  <span className="font-medium text-slate-700 dark:text-slate-300">Categorias</span>
+                <div className="space-y-1.5">
+                  <span className="font-medium text-slate-700 dark:text-slate-300 block">Categorias</span>
                   <input
                     type="text"
                     value={categoriesInput}
                     onChange={(e) => setCategoriesInput(e.target.value)}
+                    placeholder="Imagens JSON, Diagramas e Gráficos..."
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs"
                   />
-                </label>
+                  <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto pt-0.5">
+                    {JSON_IMAGE_CATEGORIES.map((preset) => {
+                      const current = normalizeJsonImageCategories(categoriesInput);
+                      const active = current.some((c) => c.toLowerCase() === preset.toLowerCase());
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            const next = active
+                              ? current.filter((c) => c.toLowerCase() !== preset.toLowerCase())
+                              : normalizeJsonImageCategories([...current, preset]);
+                            setCategoriesInput(next.join(', '));
+                          }}
+                          className={`px-1.5 py-0.5 rounded text-[10px] border transition cursor-pointer ${
+                            active
+                              ? 'bg-emerald-600 text-white border-emerald-600 font-semibold'
+                              : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                          }`}
+                        >
+                          {active ? '✓ ' : '+ '}
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <label className="block space-y-1">
@@ -1729,18 +1761,31 @@ export const ImageEditorView: React.FC<ImageEditorViewProps> = ({
                   key={img.id}
                   className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-slate-50/60 dark:bg-slate-950/50 flex flex-col"
                 >
-                  <div className="aspect-video bg-slate-100 dark:bg-slate-900 overflow-hidden flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewingImage(img)}
+                    className="aspect-video w-full bg-slate-100 dark:bg-slate-900 overflow-hidden flex items-center justify-center relative group cursor-pointer"
+                    title={`Abrir "${img.name}" em uma janela com sua descrição`}
+                  >
                     <img
                       src={img.thumbnailSm || img.dataUrl}
-                      alt={img.name}
-                      className="w-full h-full object-contain"
+                      alt={img.description || img.name}
+                      className="w-full h-full object-contain group-hover:scale-[1.03] transition-transform duration-200"
                     />
-                  </div>
+                    <span className="absolute bottom-2 right-2 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[10px] font-semibold flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <Eye size={11} /> Ver
+                    </span>
+                  </button>
                   <div className="p-3 space-y-2 flex-1 flex flex-col justify-between">
                     <div className="space-y-1">
-                      <div className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewingImage(img)}
+                        className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 truncate block w-full text-left cursor-pointer"
+                        title={`Visualizar ${img.name}`}
+                      >
                         {img.name}
-                      </div>
+                      </button>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums flex flex-wrap gap-x-2">
                         <span>{img.width}×{img.height}px</span>
                         <span>·</span>
@@ -1748,12 +1793,37 @@ export const ImageEditorView: React.FC<ImageEditorViewProps> = ({
                         <span>·</span>
                         <span>{img.storageTarget === 'firestore' ? 'Firestore' : 'Local'}</span>
                       </div>
+                      {img.description && (
+                        <p className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-2 leading-snug">
+                          {img.description}
+                        </p>
+                      )}
+                      {img.categories && img.categories.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {img.categories.slice(0, 3).map((cat) => (
+                            <span
+                              key={cat}
+                              className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+                            >
+                              {cat}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <button
                         type="button"
+                        onClick={() => setPreviewingImage(img)}
+                        className="px-2 py-1 rounded border border-blue-300 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-[11px] font-semibold text-blue-700 dark:text-blue-300 flex items-center gap-1 cursor-pointer"
+                        title="Abrir imagem em janela com descrição"
+                      >
+                        <Eye size={11} /> Ver
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => loadJsonImageIntoEditor(img)}
-                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                        className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                       >
                         Editar
                       </button>
@@ -1862,6 +1932,20 @@ export const ImageEditorView: React.FC<ImageEditorViewProps> = ({
           </div>
         </div>
       )}
+      {/* Modal: Visualizador de Imagem JSON com Descrição */}
+      <JsonImageViewerModal
+        image={previewingImage ? { doc: previewingImage, name: previewingImage.name } : null}
+        user={currentUser}
+        onClose={() => setPreviewingImage(null)}
+        onEditImage={(doc) => loadJsonImageIntoEditor(doc)}
+        onOpenFilePage={onNavigateToFile}
+        onCategoriesUpdated={(updatedDoc) => {
+          setPreviewingImage(updatedDoc);
+          setSavedImages((prev) =>
+            prev.map((item) => (item.id === updatedDoc.id ? updatedDoc : item))
+          );
+        }}
+      />
     </div>
   );
 };

@@ -27,9 +27,11 @@ import { FileStorageService, LICENSE_DEFINITIONS, WIKIWORLDWEB_UPLOAD_RULES } fr
 import {
   DEFAULT_JSON_IMAGE_ADJUSTMENTS,
   DEFAULT_JSON_IMAGE_TRANSFORM,
+  JSON_IMAGE_CATEGORIES,
   JSON_IMAGE_UPDATE_ID,
   JsonImageService,
   createJsonImageDocId,
+  normalizeJsonImageCategories,
   parseJsonImagePayload,
   resizeJsonImageDataUrl,
   sanitizeJsonImageName,
@@ -894,7 +896,7 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
             />
           </div>
 
-          <div>
+          <div className="space-y-2">
             <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1">
               Categorias (separadas por vírgula)
             </label>
@@ -902,9 +904,35 @@ export const FileUploadView: React.FC<FileUploadViewProps> = ({
               type="text"
               value={categoriesText}
               onChange={(e) => setCategoriesText(e.target.value)}
-              placeholder="Fotografia, São Paulo, História do Brasil"
+              placeholder="Imagens JSON, Fotografia, São Paulo, História do Brasil"
               className="w-full px-3.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
             />
+            <div className="flex flex-wrap gap-1">
+              {JSON_IMAGE_CATEGORIES.map((preset) => {
+                const current = normalizeJsonImageCategories(categoriesText);
+                const active = current.some((c) => c.toLowerCase() === preset.toLowerCase());
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      const next = active
+                        ? current.filter((c) => c.toLowerCase() !== preset.toLowerCase())
+                        : normalizeJsonImageCategories([...current, preset]);
+                      setCategoriesText(next.join(', '));
+                    }}
+                    className={`px-2 py-0.5 rounded text-[11px] font-medium border transition cursor-pointer ${
+                      active
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    }`}
+                  >
+                    {active ? '✓ ' : '+ '}
+                    {preset}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 

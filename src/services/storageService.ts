@@ -2413,7 +2413,10 @@ export const StorageService = {
           });
 
           const localOnly = this.getNotifications().filter(
-            (n) => n.category !== 'user_mention' && !seenIds.has(n.id)
+            (n) =>
+              n.category !== 'user_mention' &&
+              n.category !== 'spam_alert' &&
+              !seenIds.has(n.id)
           );
           const merged = [...remoteList, ...localOnly];
           merged.sort((a, b) => {
@@ -2457,6 +2460,7 @@ export const StorageService = {
         : `Você foi referenciado(a) no artigo "${params.articleTitle}". Clique para abrir.`,
       date: nowIso,
       read: false,
+      seen: false,
       link: params.articleTitle,
       type: 'info',
       category: 'user_mention',
@@ -2466,6 +2470,7 @@ export const StorageService = {
       senderName: senderLabel,
       articleId: params.articleId,
       articleTitle: params.articleTitle,
+      targetAudience: 'user',
       ...(params.excerpt ? { excerpt: params.excerpt } : {}),
     };
 
@@ -2500,6 +2505,386 @@ export const StorageService = {
     return list;
   },
 
+  /**
+   * Marca uma notificação como "Visto" (WAL.18.C.123412.7EA).
+   * - Atualiza localmente e no Firestore (para o próprio usuário).
+   * - Quando um administrador/burocrata pressiona "Visto", também sincroniza documentos
+   *   vinculados pelo mesmo groupId ou sourceNotificationId no Firestore.
+   * - O painel administrativo lê a coleção em tempo real e reflete imediatamente o status
+   *   "Visto" de qualquer notificação marcada pelo usuário destinatário.
+   */
+  async markNotificationSeen(
+    notificationId: string,
+    actor?: UserProfile | null
+  ): Promise<NotificationItem[]> {
+    const nowIso = new Date().toISOString();
+    const actorUid = actor && !actor.isGuest ? actor.uid : undefined;
+    const actorName = actor
+      ? actor.displayName || actor.username || actor.email || actor.uid
+      : 'Usuário';
+    const isAdminActor = Boolean(
+      actor &&
+        (actor.role === 'admin' ||
+          actor.role === 'moderador' ||
+          actor.email === 'pedrohenriquecardonaperes@gmail.com' ||
+          (actor.group &&
+            (actor.group.includes('burocrata') ||
+              actor.group.includes('admin') ||
+              actor.group.includes('moderador'))))
+    );
+
+    const currentList = this.getNotifications();
+    const targetLocal = currentList.find((n) => n.id === notificationId);
+    const targetGroupId = targetLocal?.groupId;
+    const targetSourceId = targetLocal?.sourceNotificationId;
+
+    const updatedLocal = currentList.map((n) => {
+      const matchesSame = n.id === notificationId;
+      const matchesGroup =
+        Boolean(targetGroupId && n.groupId === targetGroupId) ||
+        Boolean(targetSourceId && (n.id === targetSourceId || n.sourceNotificationId === targetSourceId)) ||
+        n.sourceNotificationId === notificationId;
+      if (!matchesSame && !(isAdminActor && matchesGroup)) return n;
+      return {
+        ...n,
+        read: true,
+        seen: true,
+        seenAt: n.seenAt || nowIso,
+        seenByUid: n.seenByUid || actorUid,
+        seenByName: n.seenByName || actorName,
+        ...(isAdminActor
+          ? {
+              adminSeen: true,
+              adminSeenAt: nowIso,
+              adminSeenByUid: actorUid,
+              adminSeenByName: actorName,
+            }
+          : {}),
+      };
+    });
+    localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(updatedLocal));
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('wiki:notifications-seen-updated', {
+          detail: { notificationId, groupId: targetGroupId, seenAt: nowIso, actorName },
+        })
+      );
+    }
+
+    if (firebaseActive && db && actorUid) {
+      const seenPatch: Record<string, any> = {
+        read: true,
+        seen: true,
+        seenAt: nowIso,
+        seenByUid: actorUid,
+        seenByName: actorName,
+      };
+      if (isAdminActor) {
+        seenPatch.adminSeen = true;
+        seenPatch.adminSeenAt = nowIso;
+        seenPatch.adminSeenByUid = actorUid;
+        seenPatch.adminSeenByName = actorName;
+      }
+
+      const canDirectUpdate =
+        isAdminActor ||
+        (targetLocal &&
+          (targetLocal.recipientUid === actorUid || targetLocal.userId === actorUid));
+
+      if (canDirectUpdate) {
+        try {
+          await updateDoc(doc(db, 'notifications', notificationId), seenPatch);
+        } catch (err) {
+          console.warn('[StorageService] Erro ao marcar notificação como vista:', err);
+        }
+      }
+
+      // Administradores propagam o status "Visto" para as cópias vinculadas do mesmo grupo/origem
+      if (isAdminActor) {
+        try {
+          const linkedIds = new Set<string>();
+          if (targetSourceId) linkedIds.add(targetSourceId);
+          if (targetGroupId) {
+            const qGroup = query(
+              collection(db, 'notifications'),
+              where('groupId', '==', targetGroupId),
+              limit(30)
+            );
+            const snap = await getDocs(qGroup);
+            snap.forEach((d) => linkedIds.add(d.id));
+          }
+          linkedIds.delete(notificationId);
+          await Promise.all(
+            Array.from(linkedIds).map((lid) =>
+              updateDoc(doc(db, 'notifications', lid), seenPatch).catch(() => {})
+            )
+          );
+        } catch (err) {
+          console.warn('[StorageService] Erro ao sincronizar "Visto" entre cópias:', err);
+        }
+      }
+    }
+
+    return updatedLocal;
+  },
+
+  /**
+   * Inscreve administradores e burocratas no feed global de notificações (limit 100),
+   * derivando em tempo real se a notificação vinculada já foi marcada como "Visto" pelo usuário.
+   */
+  subscribeToAllNotificationsForAdmin(
+    callback: (notifications: NotificationItem[]) => void
+  ): () => void {
+    const mergeSeenStatus = (items: NotificationItem[]): NotificationItem[] => {
+      const seenBySource = new Map<string, NotificationItem>();
+      const seenByGroup = new Map<string, NotificationItem>();
+      for (const n of items) {
+        if (n.seen) {
+          seenBySource.set(n.id, n);
+          if (n.groupId && !seenByGroup.has(n.groupId)) {
+            seenByGroup.set(n.groupId, n);
+          }
+        }
+      }
+      return items
+        .map((n) => {
+          if (n.seen) return n;
+          const linked =
+            (n.sourceNotificationId && seenBySource.get(n.sourceNotificationId)) ||
+            (n.groupId && seenByGroup.get(n.groupId)) ||
+            null;
+          if (!linked) return n;
+          return {
+            ...n,
+            seen: true,
+            read: true,
+            seenAt: linked.seenAt,
+            seenByUid: linked.seenByUid,
+            seenByName: linked.seenByName,
+          };
+        })
+        .sort((a, b) => {
+          const ta = Date.parse(a.date);
+          const tb = Date.parse(b.date);
+          return (Number.isNaN(tb) ? 0 : tb) - (Number.isNaN(ta) ? 0 : ta);
+        });
+    };
+
+    const readLocalFallback = () => {
+      const local = this.getNotifications();
+      const adminQueueRaw = localStorage.getItem('wikizero_admin_notifications_v1');
+      const adminQueue: NotificationItem[] = adminQueueRaw ? JSON.parse(adminQueueRaw) : [];
+      const byId = new Map<string, NotificationItem>();
+      [...adminQueue, ...local].forEach((n) => {
+        if (n && n.id) byId.set(n.id, n);
+      });
+      return mergeSeenStatus(Array.from(byId.values()));
+    };
+
+    if (!firebaseActive || !db) {
+      callback(readLocalFallback());
+      const handler = () => callback(readLocalFallback());
+      if (typeof window !== 'undefined') {
+        window.addEventListener('wiki:notifications-seen-updated', handler);
+        return () => window.removeEventListener('wiki:notifications-seen-updated', handler);
+      }
+      return () => {};
+    }
+
+    try {
+      const q = query(collection(db, 'notifications'), limit(100));
+      const unsubscribe = onSnapshot(
+        q,
+        (snap) => {
+          const remote: NotificationItem[] = [];
+          const seenIds = new Set<string>();
+          snap.forEach((d) => {
+            const data = d.data() as NotificationItem;
+            if (!data) return;
+            const id = data.id || d.id;
+            if (seenIds.has(id)) return;
+            seenIds.add(id);
+            remote.push({ ...data, id });
+          });
+          const adminQueueRaw = localStorage.getItem('wikizero_admin_notifications_v1');
+          const adminQueue: NotificationItem[] = adminQueueRaw ? JSON.parse(adminQueueRaw) : [];
+          const localOnly = adminQueue.filter((n) => n && n.id && !seenIds.has(n.id));
+          callback(mergeSeenStatus([...remote, ...localOnly]));
+        },
+        (err) => {
+          console.warn('[StorageService] Erro ao assinar notificações admin:', err);
+          callback(readLocalFallback());
+        }
+      );
+      return unsubscribe;
+    } catch {
+      callback(readLocalFallback());
+      return () => {};
+    }
+  },
+
+  /**
+   * Notifica o editor, administradores e burocratas quando um alerta de possível spam é ignorado
+   * ao adicionar/editar um artigo (WAL.18.C.1234.7EA).
+   */
+  async sendSpamOverrideNotifications(params: {
+    editor: UserProfile | null;
+    articleId?: string;
+    articleTitle: string;
+    isNewArticle: boolean;
+    reasons: string[];
+    bots: string[];
+    excerpt?: string;
+  }): Promise<{ notifiedCount: number; groupId: string }> {
+    const nowIso = new Date().toISOString();
+    const rand = Math.random().toString(36).slice(2, 8);
+    const groupId = `spam-group-${Date.now()}-${rand}`;
+    const userNotifId = `spam-user-${Date.now()}-${rand}`;
+    const editorName =
+      params.editor?.displayName ||
+      params.editor?.username ||
+      params.editor?.email ||
+      'Editor';
+    const editorUid = params.editor && !params.editor.isGuest ? params.editor.uid : undefined;
+    const actionLabel = params.isNewArticle ? 'criado' : 'editado';
+    const reasonSummary = params.reasons.slice(0, 3).join(' • ') || 'Irregularidades de spam detectadas';
+
+    const userItem: NotificationItem = {
+      id: userNotifId,
+      title: `Aviso de possível spam em "${params.articleTitle}"`,
+      message: `O artigo ${actionLabel} foi salvo ignorando o alerta dos robôs (${params.bots.join(', ')}). A predefinição {{Suspeita de spam}} foi adicionada e a administração/burocratas foram notificados. Motivo: ${reasonSummary}.`,
+      date: nowIso,
+      read: false,
+      seen: false,
+      link: params.articleTitle,
+      type: 'warning',
+      category: 'spam_alert',
+      groupId,
+      sourceNotificationId: userNotifId,
+      isAdminCopy: false,
+      targetAudience: 'user',
+      spamBots: params.bots,
+      recipientUid: editorUid,
+      userId: editorUid,
+      senderUid: 'bot-anti-spam',
+      senderName: 'Robôs Anti-Spam',
+      articleId: params.articleId,
+      articleTitle: params.articleTitle,
+      ...(params.excerpt ? { excerpt: params.excerpt.slice(0, 220) } : {}),
+    };
+
+    // Persist locally for the current editor so their Notifications page updates immediately
+    const localList = this.getNotifications();
+    const nextLocal = [userItem, ...localList.filter((n) => n.id !== userNotifId)];
+    localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(nextLocal));
+
+    // Also keep in local admin queue fallback
+    const adminQueueRaw = localStorage.getItem('wikizero_admin_notifications_v1');
+    const adminQueue: NotificationItem[] = adminQueueRaw ? JSON.parse(adminQueueRaw) : [];
+
+    const writes: Promise<any>[] = [];
+    let notifiedCount = 1;
+
+    if (firebaseActive && db && editorUid) {
+      writes.push(
+        setDoc(doc(db, 'notifications', userNotifId), userItem).catch((err) => {
+          console.warn('[StorageService] Erro ao gravar notificação de spam para usuário:', err);
+        })
+      );
+    }
+
+    // Discover admins & bureaucrats from community directory
+    const recipients = new Map<string, UserProfile>();
+    try {
+      const community = await this.getCommunityUsers();
+      for (const u of community) {
+        if (!u?.uid) continue;
+        const isStaff =
+          u.role === 'admin' ||
+          u.role === 'moderador' ||
+          u.email === 'pedrohenriquecardonaperes@gmail.com' ||
+          Boolean(
+            u.group &&
+              (u.group.includes('burocrata') ||
+                u.group.includes('admin') ||
+                u.group.includes('moderador'))
+          );
+        if (isStaff && u.uid !== editorUid) {
+          recipients.set(u.uid, u);
+        }
+      }
+    } catch {
+      // Fallback: always record an admin copy below
+    }
+
+    const staffItems: NotificationItem[] = [];
+    const buildStaffCopy = (recipientUid: string, audience: 'admin' | 'bureaucrat' | 'admin_bureaucrat'): NotificationItem => {
+      const staffNotifId = `spam-admin-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      return {
+        id: staffNotifId,
+        title: `[SPAM IGNORADO] "${params.articleTitle}" por ${editorName}`,
+        message: `${editorName} ignorou o alerta dos robôs (${params.bots.join(', ')}) ao salvar o artigo ${actionLabel}. {{Suspeita de spam}} foi adicionada automaticamente. Motivo: ${reasonSummary}.`,
+        date: nowIso,
+        read: false,
+        seen: false,
+        link: params.articleTitle,
+        type: 'warning',
+        category: 'spam_alert',
+        groupId,
+        sourceNotificationId: userNotifId,
+        isAdminCopy: true,
+        targetAudience: audience,
+        spamBots: params.bots,
+        recipientUid,
+        userId: recipientUid,
+        senderUid: editorUid || 'editor-local',
+        senderName: editorName,
+        articleId: params.articleId,
+        articleTitle: params.articleTitle,
+        ...(params.excerpt ? { excerpt: params.excerpt.slice(0, 220) } : {}),
+      };
+    };
+
+    if (recipients.size > 0) {
+      recipients.forEach((staffUser, uid) => {
+        const isBureaucrat = Boolean(staffUser.group && staffUser.group.includes('burocrata'));
+        const staffItem = buildStaffCopy(uid, isBureaucrat ? 'bureaucrat' : 'admin');
+        staffItems.push(staffItem);
+        notifiedCount += 1;
+        if (firebaseActive && db && editorUid) {
+          writes.push(
+            setDoc(doc(db, 'notifications', staffItem.id), staffItem).catch((err) => {
+              console.warn('[StorageService] Erro ao notificar admin/burocrata:', err);
+            })
+          );
+        }
+      });
+    } else {
+      // Ensure the admin/bureaucrat notifications page always receives an entry
+      const fallbackStaffItem = buildStaffCopy('admins-bureaucrats', 'admin_bureaucrat');
+      staffItems.push(fallbackStaffItem);
+      notifiedCount += 1;
+      if (firebaseActive && db && editorUid) {
+        writes.push(
+          setDoc(doc(db, 'notifications', fallbackStaffItem.id), fallbackStaffItem).catch(() => {})
+        );
+      }
+    }
+
+    localStorage.setItem(
+      'wikizero_admin_notifications_v1',
+      JSON.stringify([...staffItems, ...adminQueue].slice(0, 150))
+    );
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('wiki:notifications-seen-updated', { detail: { groupId } }));
+    }
+
+    await Promise.all(writes);
+    return { notifiedCount, groupId };
+  },
+
   markNotificationsAsRead(userUid?: string): NotificationItem[] {
     const current = this.getNotifications();
     const unreadRemote = current.filter(
@@ -2520,6 +2905,10 @@ export const StorageService = {
 
   addNotification(notif: Omit<NotificationItem, 'id' | 'date' | 'read'>): NotificationItem[] {
     const isMentionNotif = notif.category === 'user_mention';
+    const isSpamOrModerationNotif =
+      notif.category === 'spam_alert' ||
+      notif.category === 'moderation' ||
+      notif.category === 'bot_alert';
 
     const isLgpdNotif =
       notif.link === '#mydata' ||
@@ -2536,9 +2925,10 @@ export const StorageService = {
       notif.title.toLowerCase().includes('edição') ||
       notif.title.toLowerCase().includes('mudança');
 
-    // Restrito a menções a usuários, notas de versão, atualizações do sistema, notificações oficiais de privacidade LGPD e últimas modificações
+    // Restrito a menções a usuários, alertas de spam/moderação/robôs, notas de versão, atualizações do sistema, LGPD e últimas modificações
     const isAllowedNotification =
       isMentionNotif ||
+      isSpamOrModerationNotif ||
       isLgpdNotif ||
       isRecentChangeNotif ||
       notif.link === 'site-updates' ||
@@ -2548,12 +2938,10 @@ export const StorageService = {
       notif.title.toLowerCase().includes('release');
 
     if (!isAllowedNotification) {
-      // Ignorar notificações não permitidas no sininho
       return this.getNotifications();
     }
 
     const list = this.getNotifications();
-    // Evitar inserções duplicadas imediatas com o mesmo título e mensagem (por exemplo, cliques rápidos ou remontagens no React)
     const alreadyExists = list.length > 0 && list[0].title === notif.title && list[0].message === notif.message;
     if (alreadyExists) {
       return list;
@@ -2564,6 +2952,8 @@ export const StorageService = {
       ...notif,
       id: isMentionNotif
         ? `mention-${Date.now()}-${randomSalt}`
+        : isSpamOrModerationNotif
+        ? `spam-notif-${Date.now()}-${randomSalt}`
         : isLgpdNotif
         ? `lgpd-notif-${Date.now()}-${randomSalt}`
         : isRecentChangeNotif
@@ -2571,6 +2961,7 @@ export const StorageService = {
         : `upd-notif-${Date.now()}-${randomSalt}`,
       date: new Date().toISOString(),
       read: false,
+      seen: false,
       link: notif.link || (isLgpdNotif ? '#mydata' : isRecentChangeNotif ? 'recentchanges' : 'site-updates'),
     };
     const updated = [item, ...list];

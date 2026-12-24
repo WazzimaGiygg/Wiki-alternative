@@ -25,6 +25,7 @@ import {
   LayoutGrid,
   ArrowUpLeft,
   Folder,
+  Bell,
 } from 'lucide-react';
 import { UserProfile, WikiArticle, WikiPage } from '../types';
 import { StorageService } from '../services/storageService';
@@ -36,12 +37,14 @@ import { AdminDataRemovalRequestsView } from './AdminDataRemovalRequestsView';
 import { UnblockRequestsView } from './UnblockRequestsView';
 import { AdminExtensionsManagementView } from './AdminExtensionsManagementView';
 import { AdminTemplatesView } from './AdminTemplatesView';
+import { AdminNotificationsView } from './AdminNotificationsView';
 import { Wz507ArticleImporterView } from './Wz507ArticleImporterView';
 import { OsFileExplorer, OsExplorerNode } from './OsFileExplorer';
 
 export type AdminDashboardTab =
   | 'users'
   | 'council'
+  | 'notifications'
   | 'data-removal'
   | 'unblock-requests'
   | 'extensions'
@@ -105,6 +108,7 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
     bannedUsersCount: 0,
     activeExtensionsCount: 0,
     totalExtensionsCount: 0,
+    unseenNotificationsCount: 0,
     templatesCount: TemplateService.getCachedTemplatesSync().length,
   });
 
@@ -135,7 +139,8 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
       const allExts = ExtensionManager.getInstance().getAllInstalledExtensions();
       const activeExts = allExts.filter((e) => e.enabled).length;
 
-      setStats({
+      setStats((prev) => ({
+        ...prev,
         totalUsers: allUsers.length,
         operatorsCount: operators.length,
         pendingLgpdCount: pendingLgpd.length,
@@ -145,7 +150,7 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
         activeExtensionsCount: activeExts,
         totalExtensionsCount: allExts.length,
         templatesCount: templatesList.length,
-      });
+      }));
     } catch (err) {
       console.error('[UnifiedAdminDashboard] Erro ao carregar métricas:', err);
     } finally {
@@ -158,8 +163,13 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
     const unsubTemplates = TemplateService.subscribe((list) => {
       setStats((prev) => ({ ...prev, templatesCount: list.length }));
     });
+    const unsubAdminNotifs = StorageService.subscribeToAllNotificationsForAdmin((list) => {
+      const unseen = list.filter((n) => !n.seen).length;
+      setStats((prev) => ({ ...prev, unseenNotificationsCount: unseen }));
+    });
     return () => {
       unsubTemplates();
+      if (typeof unsubAdminNotifs === 'function') unsubAdminNotifs();
     };
   }, []);
 
@@ -186,6 +196,8 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
         return ['usuários-e-comunidade', 'Gestão de Usuários'];
       case 'council':
         return ['usuários-e-comunidade', 'Conselho e Burocratas'];
+      case 'notifications':
+        return ['governança-e-recursos', 'Notificações e Alertas'];
       case 'data-removal':
         return ['governança-e-recursos', 'Remoção LGPD'];
       case 'unblock-requests':
@@ -272,6 +284,22 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
     }
 
     const governanceChildren: OsExplorerNode[] = [
+      {
+        id: 'cfg-notifications',
+        name: 'Notificações e Alertas',
+        kind: 'config',
+        typeLabel: 'Configuração do sistema',
+        description: 'Alertas de spam, menções e status "Visto" sincronizado com os usuários.',
+        categoryLabel: 'Moderação',
+        sizeLabel: `${stats.unseenNotificationsCount} não vistos`,
+        statusLabel:
+          stats.unseenNotificationsCount > 0
+            ? `${stats.unseenNotificationsCount} não visto(s)`
+            : 'Em dia',
+        statusTone: stats.unseenNotificationsCount > 0 ? 'danger' : 'success',
+        icon: <Bell className="w-4 h-4 text-rose-600 dark:text-rose-400" />,
+        onOpen: () => handleTabChange('notifications'),
+      },
       {
         id: 'cfg-lgpd',
         name: 'Remoção LGPD',
@@ -578,7 +606,7 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
 
           {/* Primary Tab Navigation Strip (classic mode only) */}
           {displayMode === 'tabs' && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-2 pt-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-4">
             {/* Tab 1: Users Management */}
             <button
               type="button"
@@ -640,6 +668,44 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
               </div>
               <span className="text-xs font-mono font-bold px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0">
                 {stats.operatorsCount}
+              </span>
+            </button>
+
+            {/* Tab 2b: Admin & Bureaucrat Notifications */}
+            <button
+              type="button"
+              onClick={() => handleTabChange('notifications')}
+              className={`p-3 rounded-xl border text-left transition flex items-center justify-between group ${
+                activeTab === 'notifications'
+                  ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-500 dark:border-rose-600 ring-2 ring-rose-500/20 text-rose-950 dark:text-rose-100 shadow-xs'
+                  : 'bg-slate-50/70 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700/50'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`p-2 rounded-lg shrink-0 ${
+                    activeTab === 'notifications'
+                      ? 'bg-rose-600 text-white'
+                      : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 group-hover:text-rose-600'
+                  }`}
+                >
+                  <Bell className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold truncate">Notificações</div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                    Spam & status Visto
+                  </div>
+                </div>
+              </div>
+              <span
+                className={`text-xs font-mono font-bold px-2 py-0.5 rounded-md shrink-0 ${
+                  stats.unseenNotificationsCount > 0
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-500'
+                }`}
+              >
+                {stats.unseenNotificationsCount}
               </span>
             </button>
 
@@ -902,6 +968,17 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
               onNavigateToUsersList={() => handleTabChange('users')}
               onNavigateToArbitration={onNavigateToArbitration}
               onNavigateToUCoC={onNavigateToUCoC}
+              onBack={onBack}
+            />
+          </div>
+        )}
+
+        {activeTab === 'notifications' && (
+          <div className="animate-in fade-in duration-200">
+            <AdminNotificationsView
+              currentUser={currentUser}
+              onNavigateToUser={onNavigateToUser}
+              onSelectArticle={onSelectArticle}
               onBack={onBack}
             />
           </div>

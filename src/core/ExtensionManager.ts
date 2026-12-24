@@ -538,16 +538,12 @@ export class ExtensionManager {
     this.loadPersistedData();
     console.info('[ExtensionManager] Varrendo catálogo de extensões dinâmicas...');
 
-    const srcExtensionModules: Record<string, () => Promise<any>> =
-      (import.meta as any).glob('/src/extensions/**/index.ts') || {};
+    const globFn: ((pattern: string) => Record<string, () => Promise<any>>) | null =
+      typeof (import.meta as any).glob === 'function' ? (import.meta as any).glob : null;
 
-    const rootExtensionModules: Record<string, () => Promise<any>> =
-      (import.meta as any).glob('/extensions/**/index.ts') || {};
-
-    const allModulePaths: Record<string, () => Promise<any>> = {
-      ...rootExtensionModules,
-      ...srcExtensionModules,
-    };
+    const allModulePaths: Record<string, () => Promise<any>> = globFn
+      ? globFn('/src/extensions/**/index.ts') || {}
+      : {};
 
     const loadPromises: Promise<void>[] = [];
 

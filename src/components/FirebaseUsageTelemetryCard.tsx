@@ -558,9 +558,11 @@ export const FirebaseUsageTelemetryCard: React.FC<FirebaseUsageTelemetryCardProp
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
                 {/* Linha 1: Artigos */}
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <FileText size={14} className="text-emerald-500 flex-shrink-0" />
-                    <span>artigos (inevitavel/*)</span>
+                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200">
+                    <div className="flex items-center gap-2">
+                      <FileText size={14} className="text-emerald-500 flex-shrink-0" />
+                      <span>artigos (inevitavel/*)</span>
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                     {metrics.memory.breakdown.articlesCount} artigos
@@ -587,9 +589,11 @@ export const FirebaseUsageTelemetryCard: React.FC<FirebaseUsageTelemetryCardProp
 
                 {/* Linha 2: Documentos / Tópicos */}
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <Layers size={14} className="text-blue-500 flex-shrink-0" />
-                    <span>documentos (páginas e seções)</span>
+                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200">
+                    <div className="flex items-center gap-2">
+                      <Layers size={14} className="text-blue-500 flex-shrink-0" />
+                      <span>documentos (páginas e seções)</span>
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                     {metrics.memory.breakdown.documentsCount} páginas
@@ -616,9 +620,11 @@ export const FirebaseUsageTelemetryCard: React.FC<FirebaseUsageTelemetryCardProp
 
                 {/* Linha 3: Perfis de Usuários */}
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <Users size={14} className="text-purple-500 flex-shrink-0" />
-                    <span>users (perfis, papéis RBAC e cotas)</span>
+                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200">
+                    <div className="flex items-center gap-2">
+                      <Users size={14} className="text-purple-500 flex-shrink-0" />
+                      <span>users (perfis, papéis RBAC e cotas)</span>
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                     {metrics.memory.breakdown.usersCount} contas
@@ -645,9 +651,11 @@ export const FirebaseUsageTelemetryCard: React.FC<FirebaseUsageTelemetryCardProp
 
                 {/* Linha 4: Auditoria */}
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <Shield size={14} className="text-amber-500 flex-shrink-0" />
-                    <span>audit_logs (trilhas de auditoria)</span>
+                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200">
+                    <div className="flex items-center gap-2">
+                      <Shield size={14} className="text-amber-500 flex-shrink-0" />
+                      <span>audit_logs (trilhas de auditoria)</span>
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                     {metrics.memory.breakdown.auditLogsCount} logs
@@ -674,9 +682,11 @@ export const FirebaseUsageTelemetryCard: React.FC<FirebaseUsageTelemetryCardProp
 
                 {/* Linha 5: Backups e Snapshots */}
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <Flame size={14} className="text-rose-500 flex-shrink-0" />
-                    <span>Snapshots PITR & Backups GCS</span>
+                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200">
+                    <div className="flex items-center gap-2">
+                      <Flame size={14} className="text-rose-500 flex-shrink-0" />
+                      <span>Snapshots PITR & Backups GCS</span>
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                     {metrics.memory.breakdown.backupsCount} backups
@@ -697,9 +707,11 @@ export const FirebaseUsageTelemetryCard: React.FC<FirebaseUsageTelemetryCardProp
 
                 {/* Linha 6: Cache Offline IndexedDB */}
                 <tr className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
-                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
-                    <Sparkles size={14} className="text-teal-500 flex-shrink-0" />
-                    <span>Cache de Persistência Offline (IndexedDB)</span>
+                  <td className="py-3 px-3 font-sans font-semibold text-slate-800 dark:text-slate-200">
+                    <div className="flex items-center gap-2">
+                      <Sparkles size={14} className="text-teal-500 flex-shrink-0" />
+                      <span>Cache de Persistência Offline (IndexedDB)</span>
+                    </div>
                   </td>
                   <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                     Navegador

@@ -34,6 +34,7 @@ import {
   resizeJsonImageDataUrl,
 } from '../services/jsonImageService';
 import { JsonImageResizePanel } from './JsonImageResizePanel';
+import { JsonImageViewerModal, JsonImageViewerData } from './JsonImageViewerModal';
 import { parseWikitext } from '../utils/wikitextParser';
 import { buildUidPermalink } from '../utils/urlRouter';
 
@@ -78,6 +79,7 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
   const [jsonDocForResize, setJsonDocForResize] = useState<JsonImageDocument | null>(null);
   const [jsonResizeSourceUrl, setJsonResizeSourceUrl] = useState<string | null>(null);
   const [jsonResizeError, setJsonResizeError] = useState<string | null>(null);
+  const [viewingJsonImage, setViewingJsonImage] = useState<JsonImageViewerData | null>(null);
 
   // Load file details
   useEffect(() => {
@@ -518,7 +520,34 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
             src={currentDisplayUrl}
             alt={file.description || file.name}
             style={{ transform: `scale(${zoomLevel})`, transition: 'transform 0.15s ease' }}
-            className="max-h-[500px] w-auto max-w-full object-contain rounded shadow-md border border-slate-200 dark:border-slate-800"
+            onClick={() => {
+              if (file.mimeType === 'application/json' || file.name.toLowerCase().endsWith('.json')) {
+                const cached = JsonImageService.getCachedJsonImageByName(file.name);
+                setViewingJsonImage({
+                  doc: cached,
+                  name: file.name,
+                  imageUrl: cached?.dataUrl || currentDisplayUrl,
+                  description: cached?.description || file.description,
+                  width: cached?.width || file.width,
+                  height: cached?.height || file.height,
+                  sizeBytes: cached?.sizeBytes || file.sizeBytes,
+                  author: cached?.author || file.author,
+                  uploadedAt: cached?.updatedAt || file.uploadedAt,
+                  license: cached?.license || file.license,
+                  categories: cached?.categories || file.categories,
+                });
+              }
+            }}
+            title={
+              file.mimeType === 'application/json' || file.name.toLowerCase().endsWith('.json')
+                ? 'Clique para abrir esta imagem JSON em janela com sua descrição'
+                : undefined
+            }
+            className={`max-h-[500px] w-auto max-w-full object-contain rounded shadow-md border border-slate-200 dark:border-slate-800 ${
+              file.mimeType === 'application/json' || file.name.toLowerCase().endsWith('.json')
+                ? 'cursor-zoom-in'
+                : ''
+            }`}
           />
         </div>
 
@@ -627,17 +656,47 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
                 {file.uploadedBy}
               </td>
             </tr>
-            {file.categories && file.categories.length > 0 && (
+            {(file.categories && file.categories.length > 0 || file.mimeType === 'application/json') && (
               <tr>
                 <th className="py-2.5 px-4 font-semibold text-slate-600 dark:text-slate-400 bg-slate-50/50 dark:bg-slate-850/50 w-1/4 align-top">
                   Categorias
                 </th>
-                <td className="py-2.5 px-4 text-slate-800 dark:text-slate-200 flex flex-wrap gap-1.5">
-                  {file.categories.map((c, i) => (
-                    <span key={i} className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300 font-mono text-[11px] border border-blue-200 dark:border-blue-800">
-                      {c}
-                    </span>
-                  ))}
+                <td className="py-2.5 px-4 text-slate-800 dark:text-slate-200 align-top">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {file.categories && file.categories.length > 0 ? (
+                      file.categories.map((c, i) => (
+                        <span key={i} className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-mono text-[11px] border border-emerald-200 dark:border-emerald-800">
+                          {c}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-[11px] italic text-slate-400">Sem categorias atribuídas</span>
+                    )}
+                    {(file.mimeType === 'application/json' || file.name.toLowerCase().endsWith('.json')) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cached = JsonImageService.getCachedJsonImageByName(file.name);
+                          setViewingJsonImage({
+                            doc: cached,
+                            name: file.name,
+                            imageUrl: cached?.dataUrl || currentDisplayUrl,
+                            description: cached?.description || file.description,
+                            width: cached?.width || file.width,
+                            height: cached?.height || file.height,
+                            sizeBytes: cached?.sizeBytes || file.sizeBytes,
+                            author: cached?.author || file.author,
+                            uploadedAt: cached?.updatedAt || file.uploadedAt,
+                            license: cached?.license || file.license,
+                            categories: cached?.categories || file.categories,
+                          });
+                        }}
+                        className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline ml-1 cursor-pointer"
+                      >
+                        Gerenciar categorias
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             )}
@@ -896,6 +955,25 @@ export const FilePageView: React.FC<FilePageViewProps> = ({
           </div>
         </div>
       )}
+      <JsonImageViewerModal
+        image={viewingJsonImage}
+        user={user}
+        onClose={() => setViewingJsonImage(null)}
+        onEditImage={
+          onOpenInImageEditor
+            ? (doc) => onOpenInImageEditor(doc.name)
+            : undefined
+        }
+        onCategoriesUpdated={(updatedDoc) => {
+          setViewingJsonImage((prev) =>
+            prev ? { ...prev, doc: updatedDoc, categories: updatedDoc.categories } : null
+          );
+          setFile((prev) =>
+            prev ? { ...prev, categories: updatedDoc.categories } : null
+          );
+          onNotify?.('Categorias da imagem JSON atualizadas!', 'success');
+        }}
+      />
     </div>
   );
 };

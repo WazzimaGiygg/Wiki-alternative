@@ -173,6 +173,66 @@ export const DEFAULT_BOT_USERS: WikiBotUser[] = [
     description: 'Verificação contínua das contribuições de usuários e histórico de abusos (4.1.1.18C.1).',
     triggerMode: 'hybrid',
   },
+  {
+    id: 'bot-spam-links',
+    botId: 'spam-links',
+    username: 'WikiBot-AntiSpam-Links',
+    displayName: 'WikiBot Anti-Spam de Links e Domínios',
+    avatarIcon: 'Link2',
+    enabled: true,
+    role: 'bot',
+    permissions: {
+      canEdit: false,
+      canFlag: true,
+      canRevert: false,
+      canSanitize: false,
+      canNotifyAdmins: true,
+    },
+    totalActionsCount: 0,
+    lastRunAt: new Date().toISOString(),
+    description: 'Detecta excesso de URLs externas, encurtadores, domínios suspeitos e links de afiliados (WAL.18.C.1234.7EA).',
+    triggerMode: 'on-edit',
+  },
+  {
+    id: 'bot-spam-promo',
+    botId: 'spam-promo',
+    username: 'WikiBot-AntiSpam-Promo',
+    displayName: 'WikiBot Anti-Spam Promocional e Comercial',
+    avatarIcon: 'ShieldAlert',
+    enabled: true,
+    role: 'bot',
+    permissions: {
+      canEdit: false,
+      canFlag: true,
+      canRevert: false,
+      canSanitize: false,
+      canNotifyAdmins: true,
+    },
+    totalActionsCount: 0,
+    lastRunAt: new Date().toISOString(),
+    description: 'Detecta propaganda comercial, chamadas para WhatsApp/Telegram, cupons e frases caça-cliques (WAL.18.C.1234.7EA).',
+    triggerMode: 'on-edit',
+  },
+  {
+    id: 'bot-spam-content',
+    botId: 'spam-content',
+    username: 'WikiBot-AntiSpam-Conteudo',
+    displayName: 'WikiBot Anti-Spam de Repetição e Conteúdo Artificial',
+    avatarIcon: 'Sparkles',
+    enabled: true,
+    role: 'bot',
+    permissions: {
+      canEdit: false,
+      canFlag: true,
+      canRevert: false,
+      canSanitize: false,
+      canNotifyAdmins: true,
+    },
+    totalActionsCount: 0,
+    lastRunAt: new Date().toISOString(),
+    description: 'Detecta parágrafos duplicados, keyword stuffing, textos de contato/venda e flood de spam (WAL.18.C.1234.7EA).',
+    triggerMode: 'on-edit',
+  },
 ];
 
 export const DEFAULT_BOT_CONFIG: BotAgentConfig = {
@@ -234,6 +294,30 @@ export const DEFAULT_BOT_CONFIG: BotAgentConfig = {
       geminiVerificationEnabled: false,
       intervalMinutes: 60,
     },
+    'spam-links': {
+      enabled: true,
+      autoFix: false,
+      notifyAdmins: true,
+      thresholdMassiveDeletionPercent: 40,
+      geminiVerificationEnabled: false,
+      intervalMinutes: 10,
+    },
+    'spam-promo': {
+      enabled: true,
+      autoFix: false,
+      notifyAdmins: true,
+      thresholdMassiveDeletionPercent: 40,
+      geminiVerificationEnabled: false,
+      intervalMinutes: 10,
+    },
+    'spam-content': {
+      enabled: true,
+      autoFix: false,
+      notifyAdmins: true,
+      thresholdMassiveDeletionPercent: 40,
+      geminiVerificationEnabled: false,
+      intervalMinutes: 10,
+    },
   },
   abuseThresholds: {
     maxEditsPerHour: 20,
@@ -260,7 +344,19 @@ export class BotAgentService {
     try {
       const stored = localStorage.getItem(BOT_CONFIG_KEY);
       if (stored) {
-        return { ...DEFAULT_BOT_CONFIG, ...JSON.parse(stored) };
+        const parsed = JSON.parse(stored);
+        return {
+          ...DEFAULT_BOT_CONFIG,
+          ...parsed,
+          bots: {
+            ...DEFAULT_BOT_CONFIG.bots,
+            ...(parsed?.bots || {}),
+          },
+          abuseThresholds: {
+            ...DEFAULT_BOT_CONFIG.abuseThresholds,
+            ...(parsed?.abuseThresholds || {}),
+          },
+        };
       }
     } catch {
       // Ignora erro de JSON
@@ -853,6 +949,12 @@ export class BotAgentService {
       this.inspectUserContribution(user, allFindings, modifiedArticle.titulo || 'Verbete');
     }
 
+    // 6. Robôs Anti-Spam (WAL.18.C.1234.7EA)
+    const spamFindings = this.inspectSpam(modifiedArticle, previousArticle);
+    if (spamFindings.length > 0) {
+      allFindings.push(...spamFindings);
+    }
+
     this.saveFindings(allFindings);
 
     if (allFindings.length > 0) {
@@ -874,6 +976,364 @@ export class BotAgentService {
       sanitizedArticle: modifiedArticle,
       findings: allFindings,
     };
+  }
+
+  /**
+   * Bot Anti-Spam de Links e Domínios (WAL.18.C.1234.7EA)
+   */
+  static inspectSpamLinks(article: Partial<WikiArticle>): BotFinding[] {
+    const desc = article.descricao || '';
+    const findings: BotFinding[] = [];
+    const now = new Date().toISOString();
+    const articleId = article.id || 'temp';
+    const articleTitle = article.titulo || 'Sem título';
+
+    const urls = desc.match(/https?:\/\/[^\s\]\)"'<>]+/gi) || [];
+    const shortenerRegex = /https?:\/\/(?:www\.)?(bit\.ly|tinyurl\.com|t\.co|cutt\.ly|shorturl\.at|is\.gd|goo\.gl|rb\.gy|ow\.ly)\//i;
+    const suspiciousTldRegex = /https?:\/\/[^\s/]*\.(xyz|click|top|loan|bet|casino|vip|shop|win|gq|tk|ml|cf)(?:\/|\b)/i;
+    const affiliateRegex = /[?&](?:ref|aff|affiliate|promo|coupon|utm_source|invite|referral)=/i;
+
+    const shorteners = urls.filter((u) => shortenerRegex.test(u));
+    if (shorteners.length > 0) {
+      findings.push({
+        id: `spam-shortener-${articleId}-${Date.now()}`,
+        botId: 'spam-links',
+        articleId,
+        articleTitle,
+        pageUid: article.pageUid,
+        severity: 'warning',
+        issueType: 'spam_link_encurtador',
+        summary: `Foram detectados ${shorteners.length} link(s) encurtado(s) que podem ocultar destinos de spam.`,
+        details: 'Encurtadores de URL dificultam a verificação de confiabilidade da fonte.',
+        detectedDataSnippet: shorteners[0].slice(0, 120),
+        suggestedAction: 'Substitua encurtadores pela URL original de fontes confiáveis.',
+        actionTaken: 'flagged',
+        timestamp: now,
+      });
+    }
+
+    const suspiciousDomains = urls.filter((u) => suspiciousTldRegex.test(u));
+    if (suspiciousDomains.length > 0) {
+      findings.push({
+        id: `spam-tld-${articleId}-${Date.now()}`,
+        botId: 'spam-links',
+        articleId,
+        articleTitle,
+        pageUid: article.pageUid,
+        severity: 'critical',
+        issueType: 'spam_dominio_suspeito',
+        summary: `Detectado(s) ${suspiciousDomains.length} link(s) para domínio(s) com extensão de alto risco de spam.`,
+        details: 'Extensões como .xyz, .click, .bet, .top ou .loan são frequentemente associadas a propaganda ou golpes.',
+        detectedDataSnippet: suspiciousDomains[0].slice(0, 120),
+        suggestedAction: 'Remova links para domínios suspeitos ou substitua por fontes verificáveis.',
+        actionTaken: 'flagged',
+        timestamp: now,
+      });
+    }
+
+    const affiliateLinks = urls.filter((u) => affiliateRegex.test(u));
+    if (affiliateLinks.length > 0) {
+      findings.push({
+        id: `spam-affiliate-${articleId}-${Date.now()}`,
+        botId: 'spam-links',
+        articleId,
+        articleTitle,
+        pageUid: article.pageUid,
+        severity: 'warning',
+        issueType: 'spam_link_afiliado',
+        summary: `Detectado(s) ${affiliateLinks.length} link(s) com parâmetros de afiliado, cupom ou rastreamento comercial.`,
+        details: 'Links de indicação/afiliado violam o caráter neutro e enciclopédico da WikiWorldWeb.',
+        detectedDataSnippet: affiliateLinks[0].slice(0, 120),
+        suggestedAction: 'Remova parâmetros de referência comercial (?ref=, ?utm_source=, etc.).',
+        actionTaken: 'flagged',
+        timestamp: now,
+      });
+    }
+
+    const domainCounts = new Map<string, number>();
+    for (const u of urls) {
+      try {
+        const host = new URL(u).hostname.toLowerCase().replace(/^www\./, '');
+        domainCounts.set(host, (domainCounts.get(host) || 0) + 1);
+      } catch {
+        // Ignora URL malformada
+      }
+    }
+    const repeatedEntry = Array.from(domainCounts.entries()).find(([, count]) => count >= 4);
+    const plainLength = desc.replace(/https?:\/\/[^\s\]\)"'<>]+/gi, '').trim().length;
+    if ((urls.length >= 6 && plainLength < 450) || repeatedEntry) {
+      findings.push({
+        id: `spam-linkdump-${articleId}-${Date.now()}`,
+        botId: 'spam-links',
+        articleId,
+        articleTitle,
+        pageUid: article.pageUid,
+        severity: 'warning',
+        issueType: 'spam_excesso_links',
+        summary: repeatedEntry
+          ? `O mesmo domínio "${repeatedEntry[0]}" foi repetido ${repeatedEntry[1]} vezes no artigo.`
+          : `Excesso de links externos (${urls.length}) em relação ao volume de texto enciclopédico.`,
+        details: 'Artigos com alta densidade de URLs ou repetição de um único domínio podem caracterizar link spam.',
+        detectedDataSnippet: repeatedEntry ? repeatedEntry[0] : urls.slice(0, 2).join(', ').slice(0, 120),
+        suggestedAction: 'Reduza os links externos mantendo apenas fontes relevantes.',
+        actionTaken: 'flagged',
+        timestamp: now,
+      });
+    }
+
+    return findings;
+  }
+
+  /**
+   * Bot Anti-Spam Promocional e Comercial (WAL.18.C.1234.7EA)
+   */
+  static inspectSpamPromo(article: Partial<WikiArticle>): BotFinding[] {
+    const combined = `${article.titulo || ''}\n${article.descricao || ''}`;
+    const normalized = combined
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const findings: BotFinding[] = [];
+    const now = new Date().toISOString();
+    const articleId = article.id || 'temp';
+    const articleTitle = article.titulo || 'Sem título';
+
+    const promoPhrases = [
+      'compre agora',
+      'clique aqui',
+      'desconto exclusivo',
+      'promocao imperdivel',
+      'ganhe dinheiro',
+      'renda extra',
+      'pix garantido',
+      'aposte agora',
+      'casa de apostas',
+      'fale no whatsapp',
+      'chame no whatsapp',
+      'entre no telegram',
+      'peca seu orcamento',
+      'cupom de desconto',
+      'frete gratis',
+      'vagas limitadas',
+      'buy now',
+      'click here',
+      'free money',
+      'limited offer',
+      'online casino',
+      'bet365',
+      'tigrinho',
+      'fortune tiger',
+    ];
+
+    const matchedPhrases = promoPhrases.filter((phrase) => normalized.includes(phrase));
+    if (matchedPhrases.length > 0) {
+      findings.push({
+        id: `spam-promo-phrase-${articleId}-${Date.now()}`,
+        botId: 'spam-promo',
+        articleId,
+        articleTitle,
+        pageUid: article.pageUid,
+        severity: matchedPhrases.length >= 2 ? 'critical' : 'warning',
+        issueType: 'spam_linguagem_promocional',
+        summary: `Linguagem promocional/comercial detectada (${matchedPhrases.slice(0, 3).join(', ')}).`,
+        details: 'A enciclopédia exige tom neutro e informativo, sem propaganda ou chamadas para ação comercial.',
+        detectedDataSnippet: matchedPhrases.slice(0, 4).join(', '),
+        suggestedAction: 'Reescreva o texto em tom enciclopédico neutro e remova expressões publicitárias.',
+        actionTaken: 'flagged',
+        timestamp: now,
+      });
+    }
+
+    const messagingCta = /(?:wa\.me\/|api\.whatsapp\.com|t\.me\/|whatsapp\s*[:\-]?\s*\(?\d{2})/i.exec(combined);
+    if (messagingCta) {
+      findings.push({
+        id: `spam-promo-cta-${articleId}-${Date.now()}`,
+        botId: 'spam-promo',
+        articleId,
+        articleTitle,
+        pageUid: article.pageUid,
+        severity: 'warning',
+        issueType: 'spam_contato_comercial',
+        summary: 'Detectada divulgação direta de canal de mensagens (WhatsApp/Telegram) no artigo.',
+        details: 'Convites para contato comercial direto costumam indicar autopromoção ou spam.',
+        detectedDataSnippet: messagingCta[0].slice(0, 100),
+        suggestedAction: 'Remova links ou números de contato direto promocional.',
+        actionTaken: 'flagged',
+        timestamp: now,
+      });
+    }
+
+    const punctSpam = combined.match(/(!{3,}|\${3,})/g);
+    const upperWords = (article.descricao || '')
+      .split(/\s+/)
+      .filter((w) => w.length >= 5 && w === w.toUpperCase() && /[A-ZÁÉÍÓÚÀÂÊÔÃÕÇ]{5,}/.test(w));
+    if (punctSpam || upperWords.length >= 10) {
+      findings.push({
+        id: `spam-promo-shouting-${articleId}-${Date.now()}`,
+        botId: 'spam-promo',
+        articleId,
+        articleTitle,
+        pageUid: article.pageUid,
+        severity: 'warning',
+        issueType: 'spam_pontuacao_exagerada',
+        summary: punctSpam
+          ? 'Uso excessivo de exclamações ou símbolos monetários repetidos (!!! / $$$).'
+          : `Uso exagerado de palavras em CAIXA ALTA (${upperWords.length} ocorrências).`,
+        details: 'Padrões chamativos de pontuação ou maiúsculas são indicadores frequentes de spam.',
+        detectedDataSnippet: punctSpam ? punctSpam[0] : upperWords.slice(0, 4).join(', '),
+        suggestedAction: 'Use capitalização e pontuação padrão da língua portuguesa.',
+        actionTaken: 'flagged',
+        timestamp: now,
+      });
+    }
+
+    return findings;
+  }
+
+  /**
+   * Bot Anti-Spam de Conteúdo Repetitivo e Keyword Stuffing (WAL.18.C.1234.7EA)
+   */
+  static inspectSpamContent(article: Partial<WikiArticle>): BotFinding[] {
+    const desc = (article.descricao || '').trim();
+    const findings: BotFinding[] = [];
+    const now = new Date().toISOString();
+    const articleId = article.id || 'temp';
+    const articleTitle = article.titulo || 'Sem título';
+
+    if (!desc) return findings;
+
+    // 1. Parágrafos exatamente duplicados
+    const paragraphs = desc
+      .split(/\n{2,}/)
+      .map((p) => p.trim().toLowerCase().replace(/\s+/g, ' '))
+      .filter((p) => p.length >= 35);
+    const seenPara = new Map<string, number>();
+    let duplicateParaSnippet = '';
+    for (const p of paragraphs) {
+      const next = (seenPara.get(p) || 0) + 1;
+      seenPara.set(p, next);
+      if (next >= 2 && !duplicateParaSnippet) {
+        duplicateParaSnippet = p.slice(0, 90);
+      }
+    }
+    if (duplicateParaSnippet) {
+      findings.push({
+        id: `spam-content-dup-${articleId}-${Date.now()}`,
+        botId: 'spam-content',
+        articleId,
+        articleTitle,
+        pageUid: article.pageUid,
+        severity: 'warning',
+        issueType: 'spam_conteudo_duplicado',
+        summary: 'Detectado parágrafo idêntico repetido dentro do mesmo artigo.',
+        details: 'Repetição literal de blocos de texto pode indicar preenchimento artificial ou spam.',
+        detectedDataSnippet: `${duplicateParaSnippet}...`,
+        suggestedAction: 'Remova parágrafos duplicados e mantenha texto original e conciso.',
+        actionTaken: 'flagged',
+        timestamp: now,
+      });
+    }
+
+    // 2. Keyword stuffing (mesma palavra >= 5 chars com frequência anômala)
+    const words = desc
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .match(/[a-z]{5,}/g) || [];
+    if (words.length >= 30) {
+      const stop = new Set([
+        'sobre', 'entre', 'quando', 'onde', 'como', 'porque', 'para', 'pelos', 'pelas',
+        'ainda', 'muito', 'todos', 'todas', 'mesmo', 'depois', 'antes', 'assim', 'outro',
+        'outra', 'outros', 'outras', 'tambem', 'forma', 'parte', 'tempo', 'sendo', 'foram',
+      ]);
+      const counts = new Map<string, number>();
+      for (const w of words) {
+        if (stop.has(w)) continue;
+        counts.set(w, (counts.get(w) || 0) + 1);
+      }
+      const worst = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0];
+      if (worst && worst[1] >= 12 && worst[1] / words.length >= 0.14) {
+        findings.push({
+          id: `spam-content-kw-${articleId}-${Date.now()}`,
+          botId: 'spam-content',
+          articleId,
+          articleTitle,
+          pageUid: article.pageUid,
+          severity: 'warning',
+          issueType: 'spam_keyword_stuffing',
+          summary: `Possível repetição excessiva da palavra-chave "${worst[0]}" (${worst[1]} vezes / ${Math.round((worst[1] / words.length) * 100)}%).`,
+          details: 'Keyword stuffing é uma técnica de spam usada para manipulação de buscas.',
+          detectedDataSnippet: `${worst[0]} (${worst[1]}x)`,
+          suggestedAction: 'Use sinônimos naturais e reduza a repetição da palavra.',
+          actionTaken: 'flagged',
+          timestamp: now,
+        });
+      }
+    }
+
+    // 3. Artigo curto que é basicamente só link/anúncio
+    const urlCount = (desc.match(/https?:\/\/[^\s]+/gi) || []).length;
+    const textWithoutUrls = desc.replace(/https?:\/\/[^\s]+/gi, '').trim();
+    if (urlCount >= 1 && textWithoutUrls.length > 0 && textWithoutUrls.length < 40) {
+      findings.push({
+        id: `spam-content-tiny-link-${articleId}-${Date.now()}`,
+        botId: 'spam-content',
+        articleId,
+        articleTitle,
+        pageUid: article.pageUid,
+        severity: 'warning',
+        issueType: 'spam_pagina_link_curta',
+        summary: 'O artigo contém apenas uma frase curta acompanhada de link externo.',
+        details: 'Páginas criadas exclusivamente para divulgar um link são consideradas spam.',
+        detectedDataSnippet: desc.slice(0, 100),
+        suggestedAction: 'Desenvolva conteúdo enciclopédico substantivo com referências adequadas.',
+        actionTaken: 'flagged',
+        timestamp: now,
+      });
+    }
+
+    return findings;
+  }
+
+  /**
+   * Executa todos os robôs anti-spam habilitados sobre um artigo ao adicionar/editar.
+   */
+  static inspectSpam(
+    article: Partial<WikiArticle>,
+    _previousArticle?: Partial<WikiArticle> | null
+  ): BotFinding[] {
+    const config = this.getConfig();
+    if (!config.globalEnabled) return [];
+    const results: BotFinding[] = [];
+    if (config.bots['spam-links']?.enabled !== false) {
+      results.push(...this.inspectSpamLinks(article));
+    }
+    if (config.bots['spam-promo']?.enabled !== false) {
+      results.push(...this.inspectSpamPromo(article));
+    }
+    if (config.bots['spam-content']?.enabled !== false) {
+      results.push(...this.inspectSpamContent(article));
+    }
+    return results;
+  }
+
+  /**
+   * Monta a predefinição {{Suspeita de spam|...}} inserida quando o editor ignora o alerta.
+   */
+  static buildSpamSuspectTemplate(findings: BotFinding[]): string {
+    const botNames = Array.from(
+      new Set(
+        findings.map((f) => {
+          const found = DEFAULT_BOT_USERS.find((b) => b.botId === f.botId);
+          return found?.username || f.botId;
+        })
+      )
+    );
+    const reasons = Array.from(new Set(findings.map((f) => f.summary))).slice(0, 3);
+    const dateLabel = this.formatMonthYearPtBr();
+    const safeReasons = this.sanitizeTemplateArg(reasons.join(' • '));
+    const safeBots = this.sanitizeTemplateArg(botNames.join(', '));
+    return `{{Suspeita de spam|motivo=${safeReasons}|bots=${safeBots}|data=${dateLabel}}}`;
   }
 
   /**
@@ -1097,6 +1557,17 @@ export class BotAgentService {
       if (condition.selectedBots.includes('lgpd-moderator')) {
         const lgpdRes = this.inspectLgpd(art);
         findings.push(...lgpdRes.findings);
+      }
+
+      // Anti-Spam (WAL.18.C.1234.7EA)
+      if (condition.selectedBots.includes('spam-links')) {
+        findings.push(...this.inspectSpamLinks(art));
+      }
+      if (condition.selectedBots.includes('spam-promo')) {
+        findings.push(...this.inspectSpamPromo(art));
+      }
+      if (condition.selectedBots.includes('spam-content')) {
+        findings.push(...this.inspectSpamContent(art));
       }
     }
 
@@ -1337,6 +1808,116 @@ export class BotAgentService {
       amboxKeywords: ['lgpd', '13.709', 'e-mail pessoal', 'dados pessoais'],
       placement: 'top',
       label: 'Exposição de e-mail pessoal (LGPD)',
+    },
+    {
+      id: 'rule-spam-links',
+      issueType: 'spam_link_encurtador',
+      botId: 'spam-links',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Links encurtados / suspeitos (Spam)',
+    },
+    {
+      id: 'rule-spam-tld',
+      issueType: 'spam_dominio_suspeito',
+      botId: 'spam-links',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Domínio de alto risco de spam',
+    },
+    {
+      id: 'rule-spam-affiliate',
+      issueType: 'spam_link_afiliado',
+      botId: 'spam-links',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Link de afiliado/rastreamento comercial',
+    },
+    {
+      id: 'rule-spam-linkdump',
+      issueType: 'spam_excesso_links',
+      botId: 'spam-links',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Excesso ou repetição de links externos',
+    },
+    {
+      id: 'rule-spam-promo-phrase',
+      issueType: 'spam_linguagem_promocional',
+      botId: 'spam-promo',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Linguagem promocional ou comercial (Spam)',
+    },
+    {
+      id: 'rule-spam-promo-cta',
+      issueType: 'spam_contato_comercial',
+      botId: 'spam-promo',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Divulgação de WhatsApp/Telegram comercial',
+    },
+    {
+      id: 'rule-spam-promo-shouting',
+      issueType: 'spam_pontuacao_exagerada',
+      botId: 'spam-promo',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Pontuação ou caixa alta excessiva (Spam)',
+    },
+    {
+      id: 'rule-spam-content-dup',
+      issueType: 'spam_conteudo_duplicado',
+      botId: 'spam-content',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Parágrafos duplicados (Spam)',
+    },
+    {
+      id: 'rule-spam-content-kw',
+      issueType: 'spam_keyword_stuffing',
+      botId: 'spam-content',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Keyword stuffing detectado (Spam)',
+    },
+    {
+      id: 'rule-spam-content-tiny',
+      issueType: 'spam_pagina_link_curta',
+      botId: 'spam-content',
+      templateName: 'Suspeita de spam',
+      familyKey: 'spam',
+      aliases: ['suspeita de spam', 'possivel spam', 'spam', 'aviso spam'],
+      amboxKeywords: ['suspeita de spam', 'possivel spam', 'promocional'],
+      placement: 'top',
+      label: 'Página curta apenas com link externo',
     },
   ];
 
@@ -1657,6 +2238,16 @@ export class BotAgentService {
       if (selectedBots.includes('lgpd-moderator')) {
         const lgpdRes = this.inspectLgpd(article);
         rawFindings.push(...lgpdRes.findings);
+      }
+
+      if (selectedBots.includes('spam-links')) {
+        rawFindings.push(...this.inspectSpamLinks(article));
+      }
+      if (selectedBots.includes('spam-promo')) {
+        rawFindings.push(...this.inspectSpamPromo(article));
+      }
+      if (selectedBots.includes('spam-content')) {
+        rawFindings.push(...this.inspectSpamContent(article));
       }
 
       const filteredFindings = rawFindings.filter((f) => (severityRank[f.severity] || 1) >= minRank);

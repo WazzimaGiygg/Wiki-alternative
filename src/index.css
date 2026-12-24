@@ -2,6 +2,44 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+@theme {
+  --color-slate-750: #293548;
+  --color-slate-850: #162032;
+  --color-blue-850: #1e3d8f;
+}
+
+@keyframes wzz-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@layer utilities {
+  .py-0\.2 {
+    padding-block: 0.1rem;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .animate-fadeIn {
+    animation: wzz-fade-in 0.18s ease-out both;
+  }
+
+  .animate-in.fade-in {
+    animation: wzz-fade-in 0.18s ease-out both;
+  }
+}
+
 @layer base {
   *,
   *::before,

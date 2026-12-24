@@ -5511,6 +5511,44 @@ function renderBuiltinTemplate(
     );
   }
 
+  // 205b. {{Suspeita de spam}} / {{Possível spam}} / {{Spam}} / {{Aviso-spam}} (WAL.18.C.1234.7EA)
+  if (
+    [
+      'suspeita de spam',
+      'possível spam',
+      'possivel spam',
+      'spam',
+      'aviso-spam',
+      'aviso spam',
+    ].includes(normalizedKey)
+  ) {
+    const motivo = getParam(
+      call,
+      ['motivo', 'reason', '1'],
+      'Possíveis irregularidades comerciais, links suspeitos ou repetição excessiva detectadas pelos robôs de verificação.'
+    );
+    const bots = getParam(call, ['bots', 'bot', 'robos', 'robôs'], 'Robôs Anti-Spam');
+    const data = getParam(call, ['data', 'date'], '');
+    const status = getParam(call, ['status', 'situacao', 'situação'], 'Aguardando revisão da administração e burocratas');
+    return compactHtmlBlock(
+      `<section class="wiki-template wiki-template-ambox not-prose my-4 rounded-lg border-l-4 border-l-rose-600 border border-rose-300 dark:border-rose-800 bg-rose-50/90 dark:bg-rose-950/40 p-4 text-xs text-rose-950 dark:text-rose-100 font-sans space-y-1.5" data-template="Suspeita de spam" data-update-id="WAL.18.C.1234.7EA">
+        <div class="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-rose-200 dark:border-rose-800/70">
+          <div class="font-bold text-sm text-rose-800 dark:text-rose-200">⚠️ Este artigo pode conter spam ou conteúdo promocional</div>
+          <span class="font-mono text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-rose-600 text-white">Suspeita de spam</span>
+        </div>
+        <p class="m-0 leading-relaxed"><strong>Motivo detectado:</strong> ${escapeTemplateHtml(motivo)}</p>
+        <div class="text-[11px] text-rose-900/80 dark:text-rose-200/80 flex flex-wrap gap-x-2 gap-y-0.5">
+          <span><strong>Detectado por:</strong> ${escapeTemplateHtml(bots)}</span>
+          ${data ? `<span>· <span class="font-mono tabular-nums">${escapeTemplateHtml(data)}</span></span>` : ''}
+          <span>· ${escapeTemplateHtml(status)}</span>
+        </div>
+        <p class="m-0 text-[11px] text-rose-900/75 dark:text-rose-300/80">
+          Esta marcação foi inserida porque o editor optou por salvar ignorando o alerta preventivo. A administração, os burocratas e o autor foram notificados.
+        </p>
+      </section>`
+    );
+  }
+
   // 206. {{Supressão de conta}} / {{HideUser}} / {{Ocultação de usuário}} / {{Oversight de conta}}
   if (['supressão de conta', 'supressao de conta', 'hideuser', 'ocultação de usuário', 'ocultacao de usuario', 'oversight de conta'].includes(normalizedKey)) {
     const rawId = getParam(call, ['identificador', 'caso', 'referência', 'referencia', 'user', '1'], '');

@@ -68,6 +68,7 @@ import {
   sanitizeJsonImageName,
 } from '../services/jsonImageService';
 import { JsonImageResizePanel } from './JsonImageResizePanel';
+import { JsonImageViewerModal } from './JsonImageViewerModal';
 import { ExtensionManager } from '../core/ExtensionManager';
 import { parseWikitext } from '../utils/wikitextParser';
 import { StorageService } from '../services/storageService';
@@ -75,6 +76,7 @@ import { templateService } from '../services/templateService';
 import { PermissionService, EditPermissionStatus } from '../services/PermissionService';
 import { sanitizeHtml } from '../utils/sanitizeHtml';
 import { BotAgentService } from '../services/botAgentService';
+import type { BotFinding } from '../types/bots';
 import { FULL_MODEL_ARTICLE_WIKITEXT } from '../data/curatedArticles';
 import { SaveReasonModal } from './SaveReasonModal';
 import { PdfExportModal } from './PdfExportModal';
@@ -299,6 +301,11 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
   }, [user, initialArticle, currentSelectedPage]);
 
   const [securityWarningModal, setSecurityWarningModal] = useState<{ title: string; message: string; requiresLogin?: boolean } | null>(null);
+  const [spamAlertModal, setSpamAlertModal] = useState<{
+    findings: BotFinding[];
+    editSummary: string;
+    isMinor: boolean;
+  } | null>(null);
   const [showInfoboxModal, setShowInfoboxModal] = useState<boolean>(false);
   const [infoboxModalTab, setInfoboxModalTab] = useState<InfoboxModalTab>('catalog');
   const [showPredefinicoesModal, setShowPredefinicoesModal] = useState<boolean>(false);
@@ -347,6 +354,7 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
   const [isConvertingImageToJson, setIsConvertingImageToJson] = useState(false);
   const [isSavingPendingJson, setIsSavingPendingJson] = useState(false);
   const [jsonImagesVersion, setJsonImagesVersion] = useState(0);
+  const [viewingJsonImage, setViewingJsonImage] = useState<JsonImageDocument | null>(null);
   const quickJsonFileInputRef = useRef<HTMLInputElement>(null);
   const quickImageToJsonInputRef = useRef<HTMLInputElement>(null);
   const [pasteFeedback, setPasteFeedback] = useState<string | null>(null);
@@ -1332,10 +1340,51 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
     onCancel();
   };
 
-  const handleConfirmSave = async (editSummary: string, isMinor: boolean) => {
+  const handleConfirmSave = async (
+    editSummary: string,
+    isMinor: boolean,
+    ignoreSpamAlerts: boolean = false
+  ) => {
     setIsSaving(true);
     let finalDescricao = descricao;
+    let spamFindingsToNotify: BotFinding[] = [];
     try {
+      // WAL.18.C.1234.7EA: Verificação preventiva por robôs anti-spam ao adicionar ou editar
+      const spamFindings = BotAgentService.inspectSpam(
+        {
+          id: initialArticle?.id,
+          titulo: titulo.trim(),
+          pageUid,
+          categoria,
+          idioma,
+          descricao: finalDescricao,
+        },
+        initialArticle || null
+      );
+
+      if (spamFindings.length > 0 && !ignoreSpamAlerts) {
+        setIsSaving(false);
+        setSpamAlertModal({
+          findings: spamFindings,
+          editSummary,
+          isMinor,
+        });
+        return;
+      }
+
+      if (spamFindings.length > 0 && ignoreSpamAlerts) {
+        spamFindingsToNotify = spamFindings;
+        const alreadyHasSpamNotice =
+          /\{\{\s*(?:suspeita de spam|poss[íi]vel spam|spam|aviso[- ]spam)(?:\s|\||\})/i.test(
+            finalDescricao
+          );
+        if (!alreadyHasSpamNotice) {
+          const spamTemplate = BotAgentService.buildSpamSuspectTemplate(spamFindings);
+          finalDescricao = `${spamTemplate}\n\n${finalDescricao}`;
+          syncSourceRef.current = 'code';
+          setDescricao(finalDescricao);
+        }
+      }
 
       // 4.1.1.18C.1 & 4.1.1.11E.1 & 4.1.1.E0.1 / 4.1.1-L8.3: Interceptação e Auditoria por Bots
       const botCheck = BotAgentService.processArticleOnSave(
@@ -1408,6 +1457,23 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
           baseContent: baseContentRef.current,
         }
       );
+
+      // WAL.18.C.1234.7EA: Se o editor ignorou o alerta de spam, notificar administração, burocratas e o próprio usuário
+      if (spamFindingsToNotify.length > 0) {
+        const botLabels = Array.from(new Set(spamFindingsToNotify.map((f) => f.botId)));
+        const reasons = Array.from(new Set(spamFindingsToNotify.map((f) => f.summary)));
+        await StorageService.sendSpamOverrideNotifications({
+          editor: user || null,
+          articleId: initialArticle?.id,
+          articleTitle: titulo.trim(),
+          isNewArticle,
+          reasons,
+          bots: botLabels,
+          excerpt: finalDescricao.slice(0, 200),
+        }).catch((err) => {
+          console.warn('[WikitextEditor] Falha ao disparar notificações de spam:', err);
+        });
+      }
 
       // Launch celebration confetti
       try {
@@ -1800,6 +1866,107 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
                 className="w-full sm:w-auto px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-medium transition cursor-pointer"
               >
                 Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Spam Alert Modal (WAL.18.C.1234.7EA) */}
+      {spamAlertModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Alerta dos robôs de verificação de spam"
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs animate-in fade-in"
+          onClick={() => setSpamAlertModal(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800 rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col p-5 space-y-4 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-400 shrink-0">
+                  <ShieldAlert size={20} />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                    Possível irregularidade de spam detectada
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-mono">
+                    Robôs Anti-Spam · WAL.18.C.1234.7EA ({spamAlertModal.findings.length}{' '}
+                    {spamAlertModal.findings.length === 1 ? 'alerta' : 'alertas'})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSpamAlertModal(null)}
+                aria-label="Fechar"
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              Os robôs de verificação identificaram sinais de spam ou conteúdo promocional neste artigo.
+              Recomenda-se corrigir antes de publicar. Caso clique em <strong>Ignorar e Salvar</strong>,
+              a predefinição <code className="font-mono font-bold text-rose-700 dark:text-rose-300">{'{{Suspeita de spam}}'}</code>{' '}
+              será adicionada ao topo do artigo e a <strong>administração, os burocratas e sua página de notificações</strong> serão notificados.
+            </p>
+
+            <div className="flex-1 min-h-0 max-h-64 overflow-y-auto space-y-2 pr-1">
+              {spamAlertModal.findings.map((finding) => (
+                <div
+                  key={finding.id}
+                  className={`p-3 rounded-xl border text-xs space-y-1 ${
+                    finding.severity === 'critical'
+                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-950 dark:text-rose-100'
+                      : 'bg-amber-50 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-950 dark:text-amber-100'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-bold text-[10px] uppercase">
+                      {finding.botId}
+                    </span>
+                    <span className="text-[10px] font-mono font-bold uppercase px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900/70">
+                      {finding.severity === 'critical' ? 'Crítico' : 'Alerta'}
+                    </span>
+                  </div>
+                  <p className="font-semibold leading-snug break-words">{finding.summary}</p>
+                  {finding.detectedDataSnippet && (
+                    <code className="block text-[10px] font-mono px-2 py-1 rounded bg-white/70 dark:bg-slate-900/60 break-all">
+                      Trecho: {finding.detectedDataSnippet}
+                    </code>
+                  )}
+                  {finding.suggestedAction && (
+                    <p className="text-[11px] opacity-85 break-words">Sugestão: {finding.suggestedAction}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setSpamAlertModal(null)}
+                className="w-full sm:w-auto px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold transition cursor-pointer"
+              >
+                Voltar e Corrigir
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const pending = spamAlertModal;
+                  setSpamAlertModal(null);
+                  void handleConfirmSave(pending.editSummary, pending.isMinor, true);
+                }}
+                className="w-full sm:w-auto px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-xs cursor-pointer"
+              >
+                <AlertTriangle size={13} />
+                <span>Ignorar e Salvar com Aviso</span>
               </button>
             </div>
           </div>
@@ -2923,11 +3090,18 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
               return (
                 <div className="p-2.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-slate-950 space-y-2.5">
                   <div className="flex flex-wrap items-center gap-3">
-                    <img
-                      src={pendingJsonImport.doc.dataUrl}
-                      alt={pendingJsonImport.doc.name}
-                      className="w-16 h-16 object-contain rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 shrink-0"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setViewingJsonImage(pendingJsonImport.doc)}
+                      title="Visualizar imagem JSON e descrição em janela ampliada"
+                      className="shrink-0 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 overflow-hidden hover:ring-2 hover:ring-emerald-400 transition cursor-pointer"
+                    >
+                      <img
+                        src={pendingJsonImport.doc.dataUrl}
+                        alt={pendingJsonImport.doc.description || pendingJsonImport.doc.name}
+                        className="w-16 h-16 object-contain"
+                      />
+                    </button>
                     <div className="flex-1 min-w-[180px] space-y-1">
                       <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
                         <span className="font-bold text-slate-900 dark:text-slate-100 truncate">
@@ -3115,31 +3289,36 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
                   {jsonImageLibrary.slice(0, 12).map((img) => {
                     const isSelected = quickImageUrl.trim().toLowerCase() === img.name.toLowerCase();
                     return (
-                      <button
+                      <div
                         key={img.id}
-                        type="button"
-                        onClick={() => {
-                          setQuickImageUrl(img.name);
-                          if (!quickImageCaption && img.description) {
-                            setQuickImageCaption(img.description);
-                          }
-                        }}
-                        className={`shrink-0 w-24 p-1 rounded border text-left transition cursor-pointer ${
+                        className={`relative shrink-0 w-24 p-1 rounded border text-left transition ${
                           isSelected
                             ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/50 ring-1 ring-emerald-400'
                             : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:border-emerald-400'
                         }`}
-                        title={`${img.name} (${img.width}×${img.height}px)`}
                       >
-                        <img
-                          src={img.thumbnailSm || img.dataUrl}
-                          alt={img.name}
-                          className="w-full h-12 object-contain rounded-xs bg-slate-50 dark:bg-slate-900"
-                        />
-                        <div className="text-[9px] font-mono truncate mt-1 text-slate-700 dark:text-slate-300">
-                          {img.name}
-                        </div>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickImageUrl(img.name);
+                            if (!quickImageCaption && img.description) {
+                              setQuickImageCaption(img.description);
+                            }
+                            setViewingJsonImage(img);
+                          }}
+                          className="w-full text-left cursor-pointer"
+                          title={`Clique para selecionar e visualizar "${img.name}" (${img.width}×${img.height}px)`}
+                        >
+                          <img
+                            src={img.thumbnailSm || img.dataUrl}
+                            alt={img.description || img.name}
+                            className="w-full h-12 object-contain rounded-xs bg-slate-50 dark:bg-slate-900"
+                          />
+                          <div className="text-[9px] font-mono truncate mt-1 text-slate-700 dark:text-slate-300">
+                            {img.name}
+                          </div>
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -4336,6 +4515,11 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
         onInsertWikitext={(snippet, placement) =>
           insertFormattedWikitextSnippet(snippet, placement)
         }
+      />
+      {/* Modal de Visualização de Imagem JSON com Descrição */}
+      <JsonImageViewerModal
+        image={viewingJsonImage ? { doc: viewingJsonImage, name: viewingJsonImage.name } : null}
+        onClose={() => setViewingJsonImage(null)}
       />
     </div>
   );

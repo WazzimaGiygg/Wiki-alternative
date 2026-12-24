@@ -82,6 +82,7 @@ interface HeaderProps {
   onOpenMobileDrawer?: () => void;
   onOpenMobileSearch?: () => void;
   onMarkNotificationsAsRead: () => void;
+  onMarkNotificationSeen?: (notificationId: string) => void;
   onNotificationClick: (notif: NotificationItem) => void;
   onOpenLanguagesModal?: () => void;
   onOpenSmartTVModal?: () => void;
@@ -128,6 +129,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenMobileDrawer,
   onOpenMobileSearch,
   onMarkNotificationsAsRead,
+  onMarkNotificationSeen,
   onNotificationClick,
   onOpenLanguagesModal,
   onOpenSmartTVModal,
@@ -2546,7 +2548,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* Notification Dropdown */}
             {showNotifs && (
-              <div className="fixed sm:absolute inset-x-2 sm:inset-x-auto right-auto sm:right-0 top-14 sm:top-auto sm:mt-1.5 w-auto sm:w-84 max-w-[calc(100vw-1rem)] bg-white dark:bg-slate-900 rounded-lg border border-slate-300 dark:border-slate-700 shadow-2xl py-1 z-50 animate-in fade-in text-xs">
+              <div className="fixed sm:absolute inset-x-2 sm:inset-x-auto right-auto sm:right-0 top-14 sm:top-auto sm:mt-1.5 w-auto sm:w-84 max-w-[calc(100vw-1rem)] bg-white dark:bg-slate-900 rounded-lg border border-slate-300 dark:border-slate-700 shadow-2xl overflow-hidden z-50 animate-in fade-in text-xs">
                 <div className="px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/50">
                   <div>
                     <div className="flex items-center gap-1.5">
@@ -2777,6 +2779,25 @@ export const Header: React.FC<HeaderProps> = ({
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed line-clamp-2">
                               {notif.message}
                             </p>
+                            <div className="mt-1.5 flex items-center justify-between gap-2">
+                              {notif.seen ? (
+                                <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300">
+                                  ✓ Visto
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onMarkNotificationSeen?.(notif.id);
+                                  }}
+                                  className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                                  title="Marcar como visto (sincroniza com administradores)"
+                                >
+                                  Visto
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </div>
                       );

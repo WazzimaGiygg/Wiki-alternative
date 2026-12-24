@@ -14,10 +14,17 @@ import {
   Layers,
   ArrowRight,
   ExternalLink,
+  Tag,
+  FileJson,
 } from 'lucide-react';
 import { WikiFile, WikiFileLicense, UserProfile } from '../types';
 import { FileStorageService, LICENSE_DEFINITIONS } from '../services/fileStorageService';
-import { JsonImageService } from '../services/jsonImageService';
+import {
+  JsonImageService,
+  JSON_IMAGE_CATEGORIES_UPDATE_ID,
+  collectJsonImageCategories,
+} from '../services/jsonImageService';
+import { JsonImageViewerModal, JsonImageViewerData } from './JsonImageViewerModal';
 
 interface FilesGalleryViewProps {
   user: UserProfile | null;
@@ -36,23 +43,69 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedLicense, setSelectedLicense] = useState<string>('all');
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [onlyJsonImages, setOnlyJsonImages] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<'date-desc' | 'date-asc' | 'name-asc' | 'size-desc'>('date-desc');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [viewingJsonImage, setViewingJsonImage] = useState<JsonImageViewerData | null>(null);
+
+  const handleOpenFileCard = (file: WikiFile) => {
+    if (file.mimeType === 'application/json' || file.name.toLowerCase().endsWith('.json')) {
+      const cached = JsonImageService.getCachedJsonImageByName(file.name);
+      setViewingJsonImage({
+        doc: cached,
+        name: file.name,
+        imageUrl: cached?.dataUrl || file.url,
+        description: cached?.description || file.description,
+        width: cached?.width || file.width,
+        height: cached?.height || file.height,
+        sizeBytes: cached?.sizeBytes || file.sizeBytes,
+        author: cached?.author || file.author,
+        uploadedAt: cached?.updatedAt || file.uploadedAt,
+        license: cached?.license || file.license,
+        categories: cached?.categories || file.categories,
+      });
+      return;
+    }
+    onNavigateToFile(file.name);
+  };
+
+  const reloadFiles = async () => {
+    await JsonImageService.listJsonImages().catch(() => {});
+    const data = await FileStorageService.getFiles();
+    setFiles(data);
+  };
 
   useEffect(() => {
     const load = async () => {
       setIsLoading(true);
-      await JsonImageService.listJsonImages().catch(() => {});
-      const data = await FileStorageService.getFiles();
-      setFiles(data);
+      await reloadFiles();
       setIsLoading(false);
     };
     load();
   }, []);
 
+  const availableCategories = useMemo(() => {
+    const pool = onlyJsonImages
+      ? files.filter((f) => f.mimeType === 'application/json' || f.name.toLowerCase().endsWith('.json'))
+      : files;
+    return collectJsonImageCategories(pool);
+  }, [files, onlyJsonImages]);
+
+  const jsonCount = useMemo(
+    () =>
+      files.filter((f) => f.mimeType === 'application/json' || f.name.toLowerCase().endsWith('.json'))
+        .length,
+    [files]
+  );
+
   const filteredFiles = useMemo(() => {
     return files
       .filter((f) => {
+        const isJson =
+          f.mimeType === 'application/json' || f.name.toLowerCase().endsWith('.json');
+        if (onlyJsonImages && !isJson) return false;
+
         const matchesQuery =
           !searchQuery.trim() ||
           f.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -61,8 +114,16 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
           (f.categories && f.categories.some((c) => c.toLowerCase().includes(searchQuery.toLowerCase())));
 
         const matchesLicense = selectedLicense === 'all' || f.license === selectedLicense;
+        const matchesCategory =
+          selectedCategory === 'all' ||
+          (selectedCategory === '__uncategorized__'
+            ? !f.categories || f.categories.length === 0
+            : Boolean(
+                f.categories &&
+                  f.categories.some((c) => c.toLowerCase() === selectedCategory.toLowerCase())
+              ));
 
-        return matchesQuery && matchesLicense;
+        return matchesQuery && matchesLicense && matchesCategory;
       })
       .sort((a, b) => {
         if (sortBy === 'date-desc') {
@@ -79,7 +140,7 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
         }
         return 0;
       });
-  }, [files, searchQuery, selectedLicense, sortBy]);
+  }, [files, searchQuery, selectedLicense, selectedCategory, onlyJsonImages, sortBy]);
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8">
@@ -122,61 +183,129 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
       </div>
 
       {/* Filters & Search Bar */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[240px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar por nome de ficheiro, autor, descrição..."
-            className="w-full pl-9 pr-3.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
-          />
-        </div>
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-4 shadow-xs mb-6 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[220px]">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Buscar por nome de ficheiro, autor, descrição ou categoria..."
+              className="w-full pl-9 pr-3.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            />
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <select
-            value={selectedLicense}
-            onChange={(e) => setSelectedLicense(e.target.value)}
-            className="py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
-          >
-            <option value="all">Todas as Licenças</option>
-            <option value="cc-by-sa-4.0">CC BY-SA 4.0</option>
-            <option value="cc-by-4.0">CC BY 4.0</option>
-            <option value="cc0-public-domain">Domínio Público</option>
-            <option value="gfdl">GFDL</option>
-            <option value="fair-use">Uso Justo (Fair Use)</option>
-            <option value="own-work">Trabalho Próprio</option>
-          </select>
-
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as any)}
-            className="py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
-          >
-            <option value="date-desc">Mais Recentes</option>
-            <option value="date-asc">Mais Antigos</option>
-            <option value="name-asc">Nome (A-Z)</option>
-            <option value="size-desc">Maior Tamanho</option>
-          </select>
-
-          <div className="border-l border-slate-300 dark:border-slate-700 pl-2 flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
             <button
-              onClick={() => setViewMode('grid')}
-              className={`p-1.5 rounded transition ${viewMode === 'grid' ? 'bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400' : 'text-slate-400 hover:text-slate-600'}`}
-              title="Exibição em Grade"
+              type="button"
+              onClick={() => setOnlyJsonImages((prev) => !prev)}
+              className={`py-1.5 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                onlyJsonImages
+                  ? 'border-emerald-500 bg-emerald-600 text-white'
+                  : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:border-emerald-400'
+              }`}
+              title={`Filtrar apenas imagens JSON (${JSON_IMAGE_CATEGORIES_UPDATE_ID})`}
             >
-              <Grid className="w-4 h-4" />
+              <FileJson className="w-3.5 h-3.5" />
+              <span>Imagens JSON ({jsonCount})</span>
             </button>
-            <button
-              onClick={() => setViewMode('table')}
-              className={`p-1.5 rounded transition ${viewMode === 'table' ? 'bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400' : 'text-slate-400 hover:text-slate-600'}`}
-              title="Exibição em Tabela"
+
+            <select
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              aria-label="Filtrar por categoria"
+              className="py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none"
             >
-              <List className="w-4 h-4" />
-            </button>
+              <option value="all">Todas as Categorias</option>
+              {availableCategories.map((cat) => (
+                <option key={cat.name} value={cat.name}>
+                  {cat.name} ({cat.count})
+                </option>
+              ))}
+              <option value="__uncategorized__">Sem categoria</option>
+            </select>
+
+            <select
+              value={selectedLicense}
+              onChange={(e) => setSelectedLicense(e.target.value)}
+              className="py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            >
+              <option value="all">Todas as Licenças</option>
+              <option value="cc-by-sa-4.0">CC BY-SA 4.0</option>
+              <option value="cc-by-4.0">CC BY 4.0</option>
+              <option value="cc0-public-domain">Domínio Público</option>
+              <option value="gfdl">GFDL</option>
+              <option value="fair-use">Uso Justo (Fair Use)</option>
+              <option value="own-work">Trabalho Próprio</option>
+            </select>
+
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as any)}
+              className="py-1.5 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
+            >
+              <option value="date-desc">Mais Recentes</option>
+              <option value="date-asc">Mais Antigos</option>
+              <option value="name-asc">Nome (A-Z)</option>
+              <option value="size-desc">Maior Tamanho</option>
+            </select>
+
+            <div className="border-l border-slate-300 dark:border-slate-700 pl-2 flex items-center gap-1">
+              <button
+                onClick={() => setViewMode('grid')}
+                className={`p-1.5 rounded transition ${viewMode === 'grid' ? 'bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400' : 'text-slate-400 hover:text-slate-600'}`}
+                title="Exibição em Grade"
+              >
+                <Grid className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => setViewMode('table')}
+                className={`p-1.5 rounded transition ${viewMode === 'table' ? 'bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400' : 'text-slate-400 hover:text-slate-600'}`}
+                title="Exibição em Tabela"
+              >
+                <List className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
+
+        {/* Category Quick Chips */}
+        {availableCategories.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1 mr-1">
+              <Tag className="w-3 h-3" /> Categorias:
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedCategory('all')}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium border transition cursor-pointer ${
+                selectedCategory === 'all'
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+              }`}
+            >
+              Todas ({onlyJsonImages ? jsonCount : files.length})
+            </button>
+            {availableCategories.slice(0, 14).map((cat) => {
+              const active = selectedCategory.toLowerCase() === cat.name.toLowerCase();
+              return (
+                <button
+                  key={cat.name}
+                  type="button"
+                  onClick={() => setSelectedCategory(active ? 'all' : cat.name)}
+                  className={`px-2 py-0.5 rounded text-[11px] font-medium border transition cursor-pointer ${
+                    active
+                      ? 'bg-emerald-600 text-white border-emerald-600'
+                      : 'bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                  }`}
+                >
+                  {cat.name} ({cat.count})
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Content */}
@@ -207,7 +336,7 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
             return (
               <div
                 key={file.id}
-                onClick={() => onNavigateToFile(file.name)}
+                onClick={() => handleOpenFileCard(file)}
                 className="group bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs hover:shadow-md hover:border-blue-300 dark:hover:border-blue-700 transition cursor-pointer flex flex-col"
               >
                 {/* Thumbnail Preview with Checkerboard */}
@@ -250,6 +379,28 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 mt-1 leading-snug">
                       {file.description || 'Sem descrição.'}
                     </p>
+                    {file.categories && file.categories.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-2">
+                        {file.categories.slice(0, 3).map((cat) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedCategory(cat);
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-[10px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 cursor-pointer"
+                          >
+                            {cat}
+                          </button>
+                        ))}
+                        {file.categories.length > 3 && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500">
+                            +{file.categories.length - 3}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[10px] font-mono text-slate-400">
@@ -262,12 +413,13 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
           })}
         </div>
       ) : (
-        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
-          <table className="w-full text-xs text-left border-collapse">
+        <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto shadow-xs">
+          <table className="w-full min-w-[780px] text-xs text-left border-collapse">
             <thead>
               <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-mono text-[11px]">
                 <th className="py-2.5 px-4">Miniatura</th>
                 <th className="py-2.5 px-4">Nome do Ficheiro</th>
+                <th className="py-2.5 px-4">Categorias</th>
                 <th className="py-2.5 px-4">Dimensões</th>
                 <th className="py-2.5 px-4">Tamanho</th>
                 <th className="py-2.5 px-4">Licença</th>
@@ -281,7 +433,7 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
                 return (
                   <tr
                     key={file.id}
-                    onClick={() => onNavigateToFile(file.name)}
+                    onClick={() => handleOpenFileCard(file)}
                     className="hover:bg-slate-50 dark:hover:bg-slate-850/60 cursor-pointer transition"
                   >
                     <td className="py-2 px-4">
@@ -293,6 +445,22 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
                     </td>
                     <td className="py-2 px-4 font-mono font-bold text-blue-600 dark:text-blue-400">
                       {file.name}
+                    </td>
+                    <td className="py-2 px-4">
+                      {file.categories && file.categories.length > 0 ? (
+                        <div className="flex flex-wrap gap-1 max-w-[200px]">
+                          {file.categories.slice(0, 3).map((cat) => (
+                            <span
+                              key={cat}
+                              className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/70 text-[10px] font-medium text-emerald-700 dark:text-emerald-300"
+                            >
+                              {cat}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-[10px] text-slate-400 italic">—</span>
+                      )}
                     </td>
                     <td className="py-2 px-4 font-mono text-slate-600 dark:text-slate-400">
                       {file.width} × {file.height}
@@ -318,6 +486,20 @@ export const FilesGalleryView: React.FC<FilesGalleryViewProps> = ({
           </table>
         </div>
       )}
+      <JsonImageViewerModal
+        image={viewingJsonImage}
+        user={user}
+        onClose={() => setViewingJsonImage(null)}
+        onOpenFilePage={(fileName) => onNavigateToFile(fileName)}
+        onCategoriesUpdated={(updatedDoc) => {
+          setViewingJsonImage((prev) =>
+            prev
+              ? { ...prev, doc: updatedDoc, categories: updatedDoc.categories }
+              : null
+          );
+          void reloadFiles();
+        }}
+      />
     </div>
   );
 };

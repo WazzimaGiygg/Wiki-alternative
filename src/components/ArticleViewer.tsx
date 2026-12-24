@@ -58,6 +58,7 @@ import {
 } from '../types';
 import { parseWikitext, TocItem } from '../utils/wikitextParser';
 import { JsonImageService } from '../services/jsonImageService';
+import { JsonImageViewerModal, JsonImageViewerData } from './JsonImageViewerModal';
 import { templateService } from '../services/templateService';
 import { PageService } from '../services/PageService';
 import {
@@ -162,6 +163,7 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
   const [showPdfModal, setShowPdfModal] = useState(false);
   const [showLockModal, setShowLockModal] = useState(false);
   const [showDossierModal, setShowDossierModal] = useState(false);
+  const [viewingJsonImage, setViewingJsonImage] = useState<JsonImageViewerData | null>(null);
   const [dossierInitialDoc, setDossierInitialDoc] = useState<DossierDocType>('chronus');
   const [securityNotice, setSecurityNotice] = useState<EditPermissionStatus | null>(null);
   const [dossierInitialTab, setDossierInitialTab] = useState<'text' | 'pdf' | 'table'>('text');
@@ -667,7 +669,40 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
     const el = contentRef.current;
     if (!el) return;
 
+    const openJsonImageIfMatched = (e: MouseEvent, container: HTMLElement): boolean => {
+      const target = (e.target as HTMLElement).closest('[data-wiki-target]');
+      if (!target || !container.contains(target)) return false;
+      const jsonImg = target.querySelector('img[data-json-image="true"]') as HTMLImageElement | null;
+      const clickedJsonImg = (e.target as HTMLElement).closest('img[data-json-image="true"]') as HTMLImageElement | null;
+      const imgEl = clickedJsonImg || (e.target === target ? jsonImg : null);
+      if (!imgEl && !jsonImg) return false;
+      const wikiTarget = target.getAttribute('data-wiki-target') || '';
+      if (!/^(?:Arquivo|Ficheiro|File|Imagem|Image):/i.test(wikiTarget)) return false;
+      // Only intercept if the click was on the image container itself (not the caption's magnify link if user wants File: page)
+      if (!target.classList.contains('wiki-file-link')) return false;
+
+      e.preventDefault();
+      const fileName = wikiTarget.replace(/^(?:Arquivo|Ficheiro|File|Imagem|Image):/i, '').trim();
+      const cached = JsonImageService.getCachedJsonImageByName(fileName);
+      const figure = target.closest('figure');
+      const captionEl = figure?.querySelector('figcaption div');
+      const captionText = captionEl?.textContent?.trim() || '';
+      const resolvedImg = imgEl || jsonImg;
+
+      setViewingJsonImage({
+        doc: cached,
+        name: cached?.name || fileName,
+        imageUrl: cached?.dataUrl || resolvedImg?.getAttribute('src') || undefined,
+        description: cached?.description || captionText || resolvedImg?.getAttribute('alt') || '',
+        width: cached?.width || (resolvedImg?.naturalWidth || undefined),
+        height: cached?.height || (resolvedImg?.naturalHeight || undefined),
+      });
+      return true;
+    };
+
     const handleLinkClick = (e: MouseEvent) => {
+      if (openJsonImageIfMatched(e, el)) return;
+
       const target = (e.target as HTMLElement).closest('[data-wiki-target]');
       if (target) {
         e.preventDefault();
@@ -706,6 +741,25 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
     const handleReaderLinkClick = (e: MouseEvent) => {
       const target = (e.target as HTMLElement).closest('[data-wiki-target]');
       if (target) {
+        if (target.classList.contains('wiki-file-link')) {
+          const jsonImg = target.querySelector('img[data-json-image="true"]') as HTMLImageElement | null;
+          if (jsonImg) {
+            e.preventDefault();
+            const wikiTarget = target.getAttribute('data-wiki-target') || '';
+            const fileName = wikiTarget.replace(/^(?:Arquivo|Ficheiro|File|Imagem|Image):/i, '').trim();
+            const cached = JsonImageService.getCachedJsonImageByName(fileName);
+            const captionText = target.closest('figure')?.querySelector('figcaption div')?.textContent?.trim() || '';
+            setViewingJsonImage({
+              doc: cached,
+              name: cached?.name || fileName,
+              imageUrl: cached?.dataUrl || jsonImg.getAttribute('src') || undefined,
+              description: cached?.description || captionText || jsonImg.getAttribute('alt') || '',
+              width: cached?.width || (jsonImg.naturalWidth || undefined),
+              height: cached?.height || (jsonImg.naturalHeight || undefined),
+            });
+            return;
+          }
+        }
         e.preventDefault();
         const wikiTarget = target.getAttribute('data-wiki-target');
         if (wikiTarget) {
@@ -3024,6 +3078,12 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
           </div>
         </div>
       )}
+      {/* Modal de Visualização de Imagem JSON */}
+      <JsonImageViewerModal
+        image={viewingJsonImage}
+        onClose={() => setViewingJsonImage(null)}
+        onOpenFilePage={(fileName) => onNavigateToArticleByTitle(`Arquivo:${fileName}`)}
+      />
     </div>
   );
 };

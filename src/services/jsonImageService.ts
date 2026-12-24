@@ -29,6 +29,70 @@ export const JSON_IMAGE_HARD_ONE_MB_BYTES = 1_000_000;
 export const JSON_IMAGE_METADATA_BUDGET_BYTES = 8_000;
 export const JSON_IMAGES_UPDATED_EVENT = 'wiki:json-images-updated';
 export const JSON_IMAGE_UPDATE_ID = 'WAL.15.C.1607.7EA' as const;
+export const JSON_IMAGE_CATEGORIES_UPDATE_ID = 'WAL.18.C.123429.7EA' as const;
+
+export const JSON_IMAGE_CATEGORIES: readonly string[] = [
+  'Imagens JSON',
+  'Editor de Imagens',
+  'Fotografias',
+  'Diagramas e Gráficos',
+  'Mapas',
+  'Logotipos e Ícones',
+  'Documentos e Evidências',
+  'Ilustrações',
+  'Ciência e Tecnologia',
+  'História',
+  'Natureza',
+  'Educação',
+  'Cultura e Arte',
+  'Outros',
+] as const;
+
+export function normalizeJsonImageCategories(raw: string[] | string | undefined | null): string[] {
+  const parts = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+    ? raw.split(',')
+    : [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of parts) {
+    const clean = String(part || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+    if (result.length >= 12) break;
+  }
+  return result;
+}
+
+export function collectJsonImageCategories(
+  items: Array<{ categories?: string[] }>
+): Array<{ name: string; count: number }> {
+  const counts = new Map<string, { name: string; count: number }>();
+  for (const item of items) {
+    const uniqueForItem = new Set<string>();
+    for (const rawCat of item.categories || []) {
+      const clean = String(rawCat || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (uniqueForItem.has(key)) continue;
+      uniqueForItem.add(key);
+      const existing = counts.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(key, { name: clean, count: 1 });
+      }
+    }
+  }
+  return Array.from(counts.values()).sort((a, b) => {
+    if (b.count !== a.count) return b.count - a.count;
+    return a.name.localeCompare(b.name, 'pt-BR');
+  });
+}
 
 export const DEFAULT_JSON_IMAGE_ADJUSTMENTS: JsonImageAdjustments = {
   brightness: 100,
@@ -934,6 +998,27 @@ export const JsonImageService = {
     return localItems;
   },
 
+  /**
+   * Busca síncronamente uma imagem JSON em cache pelo nome do arquivo (ex: Foto.json ou Arquivo:Foto.json).
+   */
+  getCachedJsonImageByName(rawName: string): JsonImageDocument | null {
+    if (!rawName) return null;
+    const target = sanitizeJsonImageName(rawName).toLowerCase();
+    const rawLower = rawName
+      .trim()
+      .replace(/^(?:Arquivo|Ficheiro|File|Imagem|Image):/i, '')
+      .replace(/\s+/g, '_')
+      .toLowerCase();
+    const localItems = readLocalCache();
+    return (
+      localItems.find((item) => {
+        if (!item || !item.name) return false;
+        const itemName = item.name.trim().toLowerCase();
+        return itemName === target || itemName === rawLower;
+      }) || null
+    );
+  },
+
   subscribeJsonImages,
 
   /**
@@ -1148,6 +1233,45 @@ export const JsonImageService = {
     FileStorageService.removeFileByIdSync(id);
     notifyJsonImagesUpdated();
     return { success: true };
+  },
+
+  /**
+   * Atualiza exclusivamente as categorias de uma imagem JSON já anexada (WAL.18.C.123429.7EA),
+   * preservando o payload válido exigido pelas regras do Firestore.
+   */
+  async updateJsonImageCategories(
+    idOrName: string,
+    categories: string[] | string,
+    user: UserProfile | null
+  ): Promise<{
+    success: boolean;
+    document?: JsonImageDocument;
+    wikiFile?: WikiFile;
+    savedToFirestore: boolean;
+    error?: string;
+  }> {
+    const normalizedCategories = normalizeJsonImageCategories(categories);
+    const list = await this.listJsonImages();
+    const keyLower = (idOrName || '').trim().toLowerCase();
+    const target = list.find(
+      (item) => item.id === idOrName || item.name.toLowerCase() === keyLower
+    );
+
+    if (!target) {
+      return {
+        success: false,
+        savedToFirestore: false,
+        error: 'Imagem JSON não encontrada para atualização de categorias.',
+      };
+    }
+
+    const updatedDoc: JsonImageDocument = {
+      ...target,
+      categories: normalizedCategories.length > 0 ? normalizedCategories : ['Imagens JSON'],
+      updatedAt: new Date().toISOString(),
+    };
+
+    return this.saveJsonImage(updatedDoc, user);
   },
 
   /**

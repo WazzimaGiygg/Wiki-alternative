@@ -385,9 +385,33 @@ export interface NotificationItem {
   message: string;
   date: string;
   read: boolean;
+  /** Indica se o usuário marcou explicitamente esta notificação como "Visto" (WAL.18.C.123412.7EA) */
+  seen?: boolean;
+  seenAt?: string;
+  seenByUid?: string;
+  seenByName?: string;
+  /** Status de visualização sincronizado com o painel administrativo */
+  adminSeen?: boolean;
+  adminSeenAt?: string;
+  adminSeenByUid?: string;
+  adminSeenByName?: string;
+  /** Identificador de grupo/origem para sincronizar "Visto" entre usuário e administradores */
+  groupId?: string;
+  sourceNotificationId?: string;
+  isAdminCopy?: boolean;
+  targetAudience?: 'user' | 'admin' | 'bureaucrat' | 'admin_bureaucrat';
+  spamBots?: string[];
   link?: string;
   type: 'info' | 'success' | 'warning' | 'edit';
-  category?: 'system' | 'lgpd' | 'recent_change' | 'user_mention' | 'talk';
+  category?:
+    | 'system'
+    | 'lgpd'
+    | 'recent_change'
+    | 'user_mention'
+    | 'talk'
+    | 'spam_alert'
+    | 'moderation'
+    | 'bot_alert';
   recipientUid?: string;
   userId?: string;
   senderUid?: string;

@@ -1761,6 +1761,11 @@ export default function App() {
     setNotifications(updated);
   };
 
+  const handleMarkSingleNotificationSeen = async (notificationId: string) => {
+    const updated = await StorageService.markNotificationSeen(notificationId, user);
+    setNotifications(updated);
+  };
+
   const handleNotificationClick = (notif: NotificationItem) => {
     if (!notif.read) {
       void handleMarkSingleNotificationRead(notif.id);
@@ -2206,6 +2211,9 @@ export default function App() {
         onOpenMobileDrawer={() => setIsMobileDrawerOpen(true)}
         onOpenMobileSearch={() => setIsMobileSearchOpen(true)}
         onMarkNotificationsAsRead={handleMarkNotificationsAsRead}
+        onMarkNotificationSeen={(id) => {
+          void handleMarkSingleNotificationSeen(id);
+        }}
         onNotificationClick={handleNotificationClick}
         onOpenLanguagesModal={() => setShowLanguageModal(true)}
         onOpenSmartTVModal={() => setShowSmartTVModal(true)}
@@ -2556,6 +2564,9 @@ export default function App() {
               onMarkAllRead={handleMarkNotificationsAsRead}
               onMarkRead={(id) => {
                 void handleMarkSingleNotificationRead(id);
+              }}
+              onMarkSeen={(id) => {
+                void handleMarkSingleNotificationSeen(id);
               }}
               onNotificationClick={handleNotificationClick}
               onOpenUserPage={(identifier) => handleNavigateToUser(identifier, 'profile')}

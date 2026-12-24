@@ -11,6 +11,9 @@ import {
   History,
   Sparkles,
   LogIn,
+  Eye,
+  EyeOff,
+  ShieldAlert,
 } from 'lucide-react';
 import type { NotificationItem, UserProfile } from '../types';
 
@@ -20,13 +23,14 @@ interface NotificationsViewProps {
   onBack: () => void;
   onMarkAllRead: () => void;
   onMarkRead: (notificationId: string) => void;
+  onMarkSeen?: (notificationId: string) => void;
   onNotificationClick: (notif: NotificationItem) => void;
   onOpenUserPage: (identifier: string) => void;
   onOpenLoginModal: () => void;
   onOpenMyData: () => void;
 }
 
-type NotificationFilter = 'all' | 'mentions' | 'unread' | 'system';
+type NotificationFilter = 'all' | 'unseen' | 'seen' | 'spam' | 'mentions' | 'unread' | 'system';
 
 function formatNotifDate(rawDate: string): string {
   if (!rawDate) return '';
@@ -56,12 +60,21 @@ function isLgpdNotif(n: NotificationItem): boolean {
   );
 }
 
+function isSpamNotif(n: NotificationItem): boolean {
+  return (
+    n.category === 'spam_alert' ||
+    n.category === 'bot_alert' ||
+    n.id?.startsWith('spam-')
+  );
+}
+
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
   notifications,
   user,
   onBack,
   onMarkAllRead,
   onMarkRead,
+  onMarkSeen,
   onNotificationClick,
   onOpenUserPage,
   onOpenLoginModal,
@@ -72,15 +85,21 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   const counts = useMemo(() => {
     const mentions = notifications.filter(isMentionNotif).length;
     const unread = notifications.filter((n) => !n.read).length;
+    const unseen = notifications.filter((n) => !n.seen).length;
+    const seen = notifications.filter((n) => Boolean(n.seen)).length;
+    const spam = notifications.filter(isSpamNotif).length;
     const unreadMentions = notifications.filter((n) => !n.read && isMentionNotif(n)).length;
-    const system = notifications.filter((n) => !isMentionNotif(n)).length;
-    return { total: notifications.length, mentions, unread, unreadMentions, system };
+    const system = notifications.filter((n) => !isMentionNotif(n) && !isSpamNotif(n)).length;
+    return { total: notifications.length, mentions, unread, unseen, seen, spam, unreadMentions, system };
   }, [notifications]);
 
   const filtered = useMemo(() => {
+    if (filter === 'unseen') return notifications.filter((n) => !n.seen);
+    if (filter === 'seen') return notifications.filter((n) => Boolean(n.seen));
+    if (filter === 'spam') return notifications.filter(isSpamNotif);
     if (filter === 'mentions') return notifications.filter(isMentionNotif);
     if (filter === 'unread') return notifications.filter((n) => !n.read);
-    if (filter === 'system') return notifications.filter((n) => !isMentionNotif(n));
+    if (filter === 'system') return notifications.filter((n) => !isMentionNotif(n) && !isSpamNotif(n));
     return notifications;
   }, [notifications, filter]);
 
@@ -89,7 +108,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       {/* Header */}
       <div className="bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg p-4 sm:p-5 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <button
               type="button"
               onClick={onBack}
@@ -190,6 +209,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         {(
           [
             { id: 'all', label: `Todas (${counts.total})` },
+            { id: 'unseen', label: `Não vistos (${counts.unseen})` },
+            { id: 'seen', label: `Vistos (${counts.seen})` },
+            ...(counts.spam > 0 ? [{ id: 'spam' as NotificationFilter, label: `Alertas de Spam (${counts.spam})` }] : []),
             {
               id: 'mentions',
               label: `Menções em Artigos (${counts.mentions})`,
@@ -238,7 +260,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         <div className="space-y-2">
           {filtered.map((notif) => {
             const mention = isMentionNotif(notif);
+            const spam = isSpamNotif(notif);
             const lgpd = isLgpdNotif(notif);
+            const isSeen = Boolean(notif.seen);
             const isRecent =
               notif.link === 'recentchanges' || notif.link === '#recentchanges';
 
@@ -246,7 +270,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
               <article
                 key={notif.id}
                 className={`bg-white dark:bg-slate-900 border rounded-lg p-3.5 sm:p-4 shadow-xs transition ${
-                  !notif.read
+                  spam && !isSeen
+                    ? 'border-rose-400 dark:border-rose-600 bg-rose-50/30 dark:bg-rose-950/20'
+                    : !notif.read
                     ? 'border-blue-400 dark:border-blue-600 bg-blue-50/30 dark:bg-blue-950/20'
                     : 'border-slate-300 dark:border-slate-800'
                 }`}
@@ -254,7 +280,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                 <div className="flex items-start gap-3">
                   <div
                     className={`w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 border ${
-                      mention
+                      spam
+                        ? 'bg-rose-100 dark:bg-rose-950/80 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                        : mention
                         ? 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                         : lgpd
                         ? 'bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
@@ -263,7 +291,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         : 'bg-blue-100 dark:bg-blue-950/80 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
                     }`}
                   >
-                    {mention ? (
+                    {spam ? (
+                      <ShieldAlert size={15} />
+                    ) : mention ? (
                       <AtSign size={15} />
                     ) : lgpd ? (
                       <ShieldCheck size={15} />
@@ -280,9 +310,14 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         {!notif.read && (
                           <span className="w-2 h-2 rounded-full bg-blue-600 flex-shrink-0" title="Não lida" />
                         )}
-                        <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white">
+                        <h2 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white break-words">
                           {notif.title}
                         </h2>
+                        {spam && (
+                          <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300 font-bold">
+                            Alerta Spam
+                          </span>
+                        )}
                         {mention && (
                           <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-bold">
                             Menção
@@ -293,15 +328,36 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                             LGPD
                           </span>
                         )}
+                        {isSeen ? (
+                          <span
+                            className="inline-flex items-center gap-1 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                            title="Sincronizado com a administração"
+                          >
+                            <Eye size={10} /> Visto
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                            <EyeOff size={10} /> Não visto
+                          </span>
+                        )}
                       </div>
                       <span className="text-[10px] font-mono text-slate-400 flex-shrink-0">
                         {formatNotifDate(notif.date)}
                       </span>
                     </div>
 
-                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed break-words">
                       {notif.message}
                     </p>
+
+                    {isSeen && notif.seenAt && (
+                      <div className="text-[10px] text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                        <CheckCheck size={11} />
+                        <span>
+                          Marcada como vista em {formatNotifDate(notif.seenAt)} (sincronizado com a administração).
+                        </span>
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       {notif.link && (
@@ -326,6 +382,24 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
                         >
                           <UserIcon size={11} />
                           <span>Ver perfil de {notif.senderName || 'autor'}</span>
+                        </button>
+                      )}
+
+                      {!isSeen && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onMarkSeen) {
+                              onMarkSeen(notif.id);
+                            } else {
+                              onMarkRead(notif.id);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer"
+                          title="Ao pressionar Visto, o status também será atualizado na página dos administradores"
+                        >
+                          <Eye size={11} />
+                          <span>Visto</span>
                         </button>
                       )}
 

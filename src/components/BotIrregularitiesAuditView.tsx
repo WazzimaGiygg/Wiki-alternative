@@ -103,6 +103,27 @@ const INSPECTABLE_BOTS: Array<{
     description: 'Verifica possível exposição de CPF, CNPJ, cartão ou e-mail pessoal privado.',
     icon: <Lock size={14} className="text-rose-700 dark:text-rose-400" />,
   },
+  {
+    id: 'spam-links',
+    label: 'Anti-Spam: Links',
+    templateLabel: '{{Suspeita de spam}}',
+    description: 'Detecta excesso de URLs externas, encurtadores, TLDs suspeitos e links de afiliado.',
+    icon: <Link2 size={14} className="text-rose-600 dark:text-rose-400" />,
+  },
+  {
+    id: 'spam-promo',
+    label: 'Anti-Spam: Promoção',
+    templateLabel: '{{Suspeita de spam}}',
+    description: 'Identifica linguagem comercial/publicitária, chamadas para WhatsApp/Telegram e caça-cliques.',
+    icon: <ShieldAlert size={14} className="text-rose-600 dark:text-rose-400" />,
+  },
+  {
+    id: 'spam-content',
+    label: 'Anti-Spam: Conteúdo',
+    templateLabel: '{{Suspeita de spam}}',
+    description: 'Aponta parágrafos duplicados, keyword stuffing, flood ou páginas de propaganda curta.',
+    icon: <Sparkles size={14} className="text-rose-600 dark:text-rose-400" />,
+  },
 ];
 
 type ResultStatusFilter = 'all' | 'missing_notice' | 'already_covered' | 'clean' | 'locked';

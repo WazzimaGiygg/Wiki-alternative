@@ -11,7 +11,10 @@ export type WikiBotId =
   | 'quality-audit'        // 4.1.1.IL.1: Bot de qualidade estrutural (intro, seções, mídia)
   | 'broken-links'         // 4.1.1.GW.1: Bot de links quebrados (links externos e formatação)
   | 'lgpd-moderator'       // 4.1.1.E0.1 & 4.1.1-L8.3: Bot LGPD (CPF, CNPJ, RG, telefones, dados sensíveis)
-  | 'user-abuse-sentinel'; // 4.1.1.18C.1: Sentinela de verificação de usuários e abusos de contribuição
+  | 'user-abuse-sentinel'  // 4.1.1.18C.1: Sentinela de verificação de usuários e abusos de contribuição
+  | 'spam-links'           // WAL.18.C.1234.7EA: Bot Anti-Spam de Links e Domínios
+  | 'spam-promo'           // WAL.18.C.1234.7EA: Bot Anti-Spam Promocional e Comercial
+  | 'spam-content';        // WAL.18.C.1234.7EA: Bot Anti-Spam de Conteúdo Repetitivo / Keyword Stuffing
 
 export type BotSeverity = 'info' | 'warning' | 'critical';
 

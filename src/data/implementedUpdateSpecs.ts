@@ -6,9 +6,9 @@
 export interface ImplementedUpdateFeatureSpec {
   updateId: string;
   project: string;
-  category: 'Sistema' | 'Segurança' | 'Ferramenta' | 'Interface';
+  category: 'Sistema' | 'Correção' | 'Segurança' | 'Ferramenta' | 'Interface';
   registeredAt: string;
-  status: 'Publicado';
+  status: 'Publicado' | 'Rascunho';
   title: string;
   summary: string;
   features: string[];
@@ -16,6 +16,69 @@ export interface ImplementedUpdateFeatureSpec {
 }
 
 export const IMPLEMENTED_UPDATE_SPECS: ImplementedUpdateFeatureSpec[] = [
+  {
+    updateId: 'WAL.18.C.123429.7EA',
+    project: 'WikiWorldWeb',
+    category: 'Correção',
+    registeredAt: '24/12/2026, 12:34',
+    status: 'Publicado',
+    title: 'Categorias de imagens anexadas em JSON',
+    summary:
+      'Implementação de categorias padronizadas, seleção rápida por chips, filtragem e edição direta para imagens anexadas em JSON.',
+    features: [
+      'Catálogo de categorias sugeridas (JSON_IMAGE_CATEGORIES) com normalização automática e limite de até 12 categorias por imagem.',
+      'Filtro por categoria, chips clicáveis e filtro exclusivo para imagens JSON na Galeria de Ficheiros.',
+      'Edição inline de categorias diretamente na janela de visualização da imagem JSON, no Editor JSON e na página do arquivo.',
+    ],
+    locations: [
+      'Especial:Ficheiros',
+      'Ferramentas → Editor de Imagens',
+      'Especial:Upload',
+      'Página do Arquivo (Arquivo:*.json)',
+    ],
+  },
+  {
+    updateId: 'WAL.18.C.123412.7EA',
+    project: 'WikiWorldWeb',
+    category: 'Sistema',
+    registeredAt: '24/12/2026, 12:34',
+    status: 'Publicado',
+    title: 'Status "Visto" sincronizado em notificações (usuário e administradores)',
+    summary:
+      'Adiciona o recurso "Visto" / "Não visto" nas notificações. Quando um usuário pressiona "Visto", o status é sincronizado em sua página e no painel dos administradores.',
+    features: [
+      'Botão "Visto" e selo de status com data/hora na página de Notificações e no menu do sininho.',
+      'Painel de Notificações na Administração e Burocracia exibindo status "Visto" sincronizado em tempo real.',
+      'Propagação de visualização entre notificações vinculadas por groupId / sourceNotificationId.',
+    ],
+    locations: [
+      'Página de Notificações',
+      'Menu de Notificações (cabeçalho)',
+      'Painel Admin → Notificações',
+    ],
+  },
+  {
+    updateId: 'WAL.18.C.1234.7EA',
+    project: 'WikiWorldWeb',
+    category: 'Sistema',
+    registeredAt: '24/12/2026, 12:33',
+    status: 'Rascunho',
+    title: 'Robôs adicionais anti-spam com alerta, predefinição e notificação',
+    summary:
+      'Adiciona robôs especializados de verificação de spam ao adicionar ou editar artigos, exibindo alerta preventivo e aplicando {{Suspeita de spam}} com notificação para administração, burocratas e autor caso o editor ignore o aviso.',
+    features: [
+      'Três novos robôs especializados: WikiBot-AntiSpam-Links, WikiBot-AntiSpam-Promo e WikiBot-AntiSpam-Conteudo.',
+      'Modal de alerta preventivo ao salvar/criar artigos com evidências detectadas e opções "Voltar e Corrigir" ou "Ignorar e Salvar com Aviso".',
+      'Inserção automática da predefinição {{Suspeita de spam}} no topo do artigo ao ignorar o alerta.',
+      'Disparo imediato de notificações para administração, burocratas e página de notificações do usuário editor.',
+    ],
+    locations: [
+      'Editor Wikitext (adicionar e editar artigos)',
+      'Painel de Bots / Auditoria de Irregularidades',
+      'Painel Admin → Notificações',
+      'Página de Notificações do usuário',
+    ],
+  },
   {
     updateId: 'WAL.15.C.160721.7EA',
     project: 'WikiWorldWeb (WAL)',
