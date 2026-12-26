@@ -115,6 +115,13 @@ import {
   extractCategoryEntriesFromContent,
   normalizeCategoryKey,
 } from '../utils/categoryResolver';
+import {
+  WriterEnhancementBar,
+  WriterHorizontalRuler,
+  WriterNavigatorPanel,
+} from './WriterEnhancementBar';
+import { CaseTransformMode, transformTextCase } from '../utils/writerHelpers';
+import { LibreOfficeAppId } from '../types/libreoffice';
 
 interface WikitextEditorProps {
   initialArticle?: WikiArticle | null;
@@ -136,6 +143,7 @@ interface WikitextEditorProps {
   onOpenPremiumModal?: (quotaType?: 'chats' | 'images' | 'notebook') => void;
   onOpenNotebookModal?: () => void;
   onOpenImageEditor?: () => void;
+  onOpenLibreOffice?: (app?: LibreOfficeAppId) => void;
   onDirtyChange?: (isDirty: boolean, isNew: boolean) => void;
 }
 
@@ -150,6 +158,7 @@ export const WikitextEditor: React.FC<WikitextEditorProps> = ({
   onOpenPremiumModal,
   onOpenNotebookModal,
   onOpenImageEditor,
+  onOpenLibreOffice,
   onDirtyChange,
 }) => {
   const [titulo, setTitulo] = useState(initialArticle?.titulo || '');
@@ -228,6 +237,88 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
 == Veja Também ==
 * [[História do Metrô de São Paulo|Artigo Relacionado]]`
   );
+
+  // LibreOffice Writer (sw/) enhancements state
+  const [showWriterRuler, setShowWriterRuler] = useState<boolean>(false);
+  const [showWriterNavigator, setShowWriterNavigator] = useState<boolean>(false);
+  const [writerPageMode, setWriterPageMode] = useState<boolean>(false);
+  const [writerZoom, setWriterZoom] = useState<number>(100);
+  const [showWriterStatsModal, setShowWriterStatsModal] = useState<boolean>(false);
+  const writerUndoStackRef = useRef<string[]>([]);
+  const writerRedoStackRef = useRef<string[]>([]);
+  const writerLastValueRef = useRef<string>(descricao);
+  const writerSkipHistoryRef = useRef<boolean>(false);
+  const [, forceHistoryRender] = useState<number>(0);
+
+  useEffect(() => {
+    if (writerSkipHistoryRef.current) {
+      writerSkipHistoryRef.current = false;
+      writerLastValueRef.current = descricao;
+      return;
+    }
+    if (descricao !== writerLastValueRef.current) {
+      const prev = writerLastValueRef.current;
+      writerUndoStackRef.current = [...writerUndoStackRef.current.slice(-49), prev];
+      writerRedoStackRef.current = [];
+      writerLastValueRef.current = descricao;
+      forceHistoryRender((n) => n + 1);
+    }
+  }, [descricao]);
+
+  const handleWriterUndo = useCallback(() => {
+    if (writerUndoStackRef.current.length === 0) return;
+    const previous = writerUndoStackRef.current[writerUndoStackRef.current.length - 1];
+    writerUndoStackRef.current = writerUndoStackRef.current.slice(0, -1);
+    writerRedoStackRef.current = [descricao, ...writerRedoStackRef.current.slice(0, 49)];
+    writerSkipHistoryRef.current = true;
+    setDescricao(previous);
+    forceHistoryRender((n) => n + 1);
+  }, [descricao]);
+
+  const handleWriterRedo = useCallback(() => {
+    if (writerRedoStackRef.current.length === 0) return;
+    const next = writerRedoStackRef.current[0];
+    writerRedoStackRef.current = writerRedoStackRef.current.slice(1);
+    writerUndoStackRef.current = [...writerUndoStackRef.current.slice(-49), descricao];
+    writerSkipHistoryRef.current = true;
+    setDescricao(next);
+    forceHistoryRender((n) => n + 1);
+  }, [descricao]);
+
+  const handleWriterTransformCase = useCallback(
+    (mode: CaseTransformMode) => {
+      const el = textareaRef.current;
+      if (el && el.selectionStart !== el.selectionEnd) {
+        const start = el.selectionStart;
+        const end = el.selectionEnd;
+        const selected = descricao.slice(start, end);
+        const transformed = transformTextCase(selected, mode);
+        const next = descricao.slice(0, start) + transformed + descricao.slice(end);
+        syncSourceRef.current = 'code';
+        setDescricao(next);
+        requestAnimationFrame(() => {
+          el.focus();
+          el.setSelectionRange(start, start + transformed.length);
+        });
+      } else {
+        syncSourceRef.current = 'code';
+        setDescricao(transformTextCase(descricao, mode));
+      }
+    },
+    [descricao]
+  );
+
+  const handleWriterJumpToOffset = useCallback((offset: number) => {
+    setViewMode((prev) => (prev === 'visual' || prev === 'preview' ? 'edit' : prev));
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(offset, offset);
+      const lines = el.value.slice(0, offset).split('\n').length;
+      el.scrollTop = Math.max(0, (lines - 3) * 18);
+    });
+  }, []);
 
   // View modes: 'visual' (Formatted Page) | 'edit' (Raw Wikitext Code) | 'split' (50/50) | 'preview'
   const [viewMode, setViewMode] = useState<'visual' | 'edit' | 'split' | 'preview'>('visual');
@@ -2769,6 +2860,33 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
           </button>
         </div>
 
+        {/* Barra aprimorada inspirada no LibreOffice Writer (sw/) */}
+        <WriterEnhancementBar
+          articleTitle={titulo || 'Artigo'}
+          content={descricao}
+          canUndo={writerUndoStackRef.current.length > 0}
+          canRedo={writerRedoStackRef.current.length > 0}
+          onUndo={handleWriterUndo}
+          onRedo={handleWriterRedo}
+          onInsertSnippet={(before, after = '', defaultText = '') => {
+            const snippet = defaultText ? `${before}${defaultText}${after}` : `${before}${after}`;
+            insertFormattedWikitextSnippet(snippet);
+          }}
+          onTransformCase={handleWriterTransformCase}
+          showRuler={showWriterRuler}
+          onToggleRuler={() => setShowWriterRuler((v) => !v)}
+          showNavigator={showWriterNavigator}
+          onToggleNavigator={() => setShowWriterNavigator((v) => !v)}
+          pageMode={writerPageMode}
+          onTogglePageMode={() => setWriterPageMode((v) => !v)}
+          zoom={writerZoom}
+          onChangeZoom={setWriterZoom}
+          showStatsModal={showWriterStatsModal}
+          onSetShowStatsModal={setShowWriterStatsModal}
+          onOpenLibreOffice={onOpenLibreOffice}
+          onNotify={showTempPasteFeedback}
+        />
+
         {/* Live strip of detected mentioned users */}
         {detectedMentionedUsers.length > 0 && (
           <div className="bg-indigo-50/60 dark:bg-indigo-950/30 border-b border-indigo-200/80 dark:border-indigo-800/70 px-3 py-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -3651,8 +3769,33 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
           />
         )}
 
+        {/* Régua horizontal estilo LibreOffice Writer */}
+        {showWriterRuler && <WriterHorizontalRuler pageMode={writerPageMode} />}
+
         {/* Content Editing Canvas */}
-        <div className="min-h-[440px] flex flex-col">
+        <div className="min-h-[440px] flex flex-col lg:flex-row">
+          {showWriterNavigator && (
+            <WriterNavigatorPanel
+              content={descricao}
+              onJumpToOffset={handleWriterJumpToOffset}
+              onClose={() => setShowWriterNavigator(false)}
+            />
+          )}
+          <div
+            className={`flex-1 min-w-0 flex flex-col ${
+              writerPageMode
+                ? 'bg-slate-200/70 dark:bg-slate-900/90 p-3 sm:p-6 overflow-x-auto'
+                : ''
+            }`}
+          >
+            <div
+              className={`flex-1 flex flex-col ${
+                writerPageMode
+                  ? 'max-w-[794px] w-full mx-auto shadow-md rounded border border-slate-300 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-950'
+                  : ''
+              }`}
+              style={writerZoom !== 100 ? { fontSize: `${writerZoom}%` } : undefined}
+            >
           {/* 1. VISUAL FORMATTED PAGE MODE (WYSIWYG com bridge atômico sem perda) */}
           {viewMode === 'visual' && (
             <div className="p-4 sm:p-6 flex-1 flex flex-col bg-white dark:bg-slate-950">
@@ -3986,6 +4129,8 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
               )}
             </div>
           )}
+            </div>
+          </div>
         </div>
 
         {/* Live Category Tags Bar */}
@@ -4009,7 +4154,12 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
         {/* High Density Bottom Bar */}
         <div className="bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 p-2.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
           {/* Live statistics */}
-          <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+          <button
+            type="button"
+            onClick={() => setShowWriterStatsModal(true)}
+            title="Clique para ver contagem detalhada (palavras, caracteres, parágrafos e páginas A4)"
+            className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 font-mono cursor-pointer text-left"
+          >
             <span>
               Palavras: <strong className="text-slate-800 dark:text-slate-200">{wordCount}</strong>
             </span>
@@ -4017,7 +4167,7 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
               Bytes: <strong className="text-slate-800 dark:text-slate-200">{charCount}</strong>
             </span>
             <span className="hidden sm:inline">~{readingTimeMin} min de leitura</span>
-          </div>
+          </button>
 
           {/* Save Button with Mandatory Reason Trigger */}
           <div className="flex items-center gap-2">

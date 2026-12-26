@@ -34,8 +34,10 @@ import {
   Key,
   Bot,
   FileJson,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { AppTheme, CustomToolConfig, UserProfile, WikiArticle, WikiPage } from '../types';
+import { LibreOfficeAppId } from '../types/libreoffice';
 import { StorageService } from '../services/storageService';
 import { WeatherTool } from './WeatherTool';
 import { GoogleScholarTool } from './GoogleScholarTool';
@@ -52,6 +54,9 @@ const AntiplagiarismTccView = React.lazy(() =>
 const ImageEditorView = React.lazy(() =>
   import('./ImageEditorView').then((m) => ({ default: m.ImageEditorView }))
 );
+const LibreOfficeSuiteView = React.lazy(() =>
+  import('./libreoffice/LibreOfficeSuiteView').then((m) => ({ default: m.LibreOfficeSuiteView }))
+);
 import { CustomInteractiveToolRunner } from './CustomInteractiveToolRunner';
 import { ExtensionManager } from '../core/ExtensionManager';
 
@@ -59,6 +64,7 @@ interface ToolsViewProps {
   theme?: AppTheme;
   initialTab?: ToolTab;
   initialImageEditorFileName?: string | null;
+  initialLibreOfficeApp?: LibreOfficeAppId;
   onNavigateHome?: () => void;
   onOpenEditor?: (title?: string) => void;
   onNavigateToExtensions?: () => void;
@@ -73,7 +79,7 @@ interface ToolsViewProps {
   onOpenBotAudit?: () => void;
 }
 
-export type ToolTab = 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'gemini-assistant' | 'gemini-api-key' | 'bot-agent' | 'anti-plagio' | 'image-editor' | string;
+export type ToolTab = 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'gemini-assistant' | 'gemini-api-key' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice' | string;
 
 // ==========================================
 // AVISO DE EXTENSÃO DE FERRAMENTA DESATIVADA
@@ -459,6 +465,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   pages,
   onSelectArticle,
   onOpenBotAudit,
+  initialLibreOfficeApp = 'home',
 }) => {
   const [activeTab, setActiveTab] = useState<ToolTab>(initialTab);
 
@@ -588,7 +595,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         </div>
 
         {/* Seletor das Ferramentas com Indicadores de Extensão */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-8 gap-2.5 mt-6 pt-5 border-t border-slate-100 dark:border-slate-800">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5 mt-6 pt-5 border-t border-slate-100 dark:border-slate-800">
           {/* Aba 1: Previsão do Tempo (Extensão) */}
           <button
             id="tab-btn-weather"
@@ -968,6 +975,35 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             </div>
           </button>
 
+          {/* Aba 12: Suíte LibreOffice (Calc, Impress, Draw, Math, Base + Writer) */}
+          <button
+            id="tab-btn-libreoffice"
+            onClick={() => setActiveTab('libreoffice')}
+            className={`p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+              activeTab === 'libreoffice'
+                ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/40 text-blue-950 dark:text-blue-100 ring-2 ring-blue-400/20'
+                : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`p-2 rounded-xl shrink-0 ${
+                  activeTab === 'libreoffice'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-400'
+                }`}
+              >
+                <FileSpreadsheet size={18} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold truncate">Suíte LibreOffice</div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  Calc · Impress · Draw · Math · Base
+                </div>
+              </div>
+            </div>
+          </button>
+
           {/* Abas Dinâmicas de Ferramentas de Extensões Instaladas */}
           {customTools.map((ct) => {
             const isSelected = activeTab === ct.toolId || activeTab === `custom-${ct.toolId}`;
@@ -1145,6 +1181,23 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             onOpenEditor={onOpenEditor}
             onNavigateToFile={onNavigateToFile}
             onNotify={onNotify}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Renderização da Suíte LibreOffice (sw, sc, sd, starmath, dbaccess) */}
+      {activeTab === 'libreoffice' && (
+        <React.Suspense
+          fallback={
+            <div className="p-8 text-center text-slate-500 font-mono text-xs">
+              Carregando Suíte LibreOffice...
+            </div>
+          }
+        >
+          <LibreOfficeSuiteView
+            initialApp={initialLibreOfficeApp}
+            onOpenEditor={onOpenEditor}
+            onNotify={(msg) => onNotify?.(msg, 'success')}
           />
         </React.Suspense>
       )}

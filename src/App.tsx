@@ -393,8 +393,9 @@ export default function App() {
   const [uploadInitialTargetName, setUploadInitialTargetName] = useState<string>('');
   const [ucocInitialTab, setUcocInitialTab] = useState<'principles' | 'new-report' | 'track' | 'cases'>('principles');
   const [ucocInitialProtocol, setUcocInitialProtocol] = useState<string>('');
-  const [toolsInitialTab, setToolsInitialTab] = useState<'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio' | 'image-editor'>('weather');
+  const [toolsInitialTab, setToolsInitialTab] = useState<'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice'>('weather');
   const [imageEditorInitialFileName, setImageEditorInitialFileName] = useState<string | null>(null);
+  const [libreOfficeInitialApp, setLibreOfficeInitialApp] = useState<'home' | 'writer' | 'calc' | 'impress' | 'draw' | 'math' | 'base'>('home');
   const [editingEthicsInitialTab, setEditingEthicsInitialTab] = useState<'principles' | 'lgpd' | 'gdpr' | 'free_expression' | 'bpv' | 'enforcement' | 'checklist'>('principles');
   const [firebaseEthicsInitialTab, setFirebaseEthicsInitialTab] = useState<'firebase_ethics' | 'firebase_terms' | 'no_wikimedia' | 'chronus_abuses' | 'checklist'>('firebase_ethics');
   const [realNamesLgpdInitialTab, setRealNamesLgpdInitialTab] = useState<'prohibition' | 'lgpd_alignment' | 'anonymization' | 'checklist'>('prohibition');
@@ -2909,6 +2910,11 @@ export default function App() {
                 setToolsInitialTab('image-editor');
                 handleNavigate('tools');
               }}
+              onOpenLibreOffice={(app = 'home') => {
+                setLibreOfficeInitialApp(app);
+                setToolsInitialTab('libreoffice');
+                handleNavigate('tools');
+              }}
               onDirtyChange={(isDirty, isNew) => {
                 setEditorHasUnsavedChanges(isDirty);
                 setEditorIsNewArticle(isNew);
@@ -3142,6 +3148,7 @@ export default function App() {
               theme={theme}
               initialTab={toolsInitialTab}
               initialImageEditorFileName={imageEditorInitialFileName}
+              initialLibreOfficeApp={libreOfficeInitialApp}
               currentUser={user}
               articles={allEncyclopediaArticles}
               pages={pages}
@@ -3155,8 +3162,17 @@ export default function App() {
               onOpenPremiumModal={handleOpenPremiumModal}
               onOpenEditor={(contentOrTitle) => {
                 if (contentOrTitle) {
-                  const isWikitext = contentOrTitle.startsWith('=') || contentOrTitle.includes('\n');
-                  const title = isWikitext ? 'Novo Artigo Gemini' : contentOrTitle;
+                  const isWikitext =
+                    contentOrTitle.startsWith('=') ||
+                    contentOrTitle.startsWith('{|') ||
+                    contentOrTitle.startsWith('<math') ||
+                    contentOrTitle.startsWith('[[') ||
+                    contentOrTitle.includes('\n');
+                  const title = isWikitext
+                    ? toolsInitialTab === 'libreoffice'
+                      ? 'Novo Artigo da Suíte Office'
+                      : 'Novo Artigo Gemini'
+                    : contentOrTitle;
                   const content = isWikitext
                     ? contentOrTitle
                     : `= ${contentOrTitle} =\nArtigo criado através do painel de ferramentas da WikiWorldWeb.`;
