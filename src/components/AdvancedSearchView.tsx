@@ -30,7 +30,9 @@ import {
   ChevronRight,
   Layers,
   Sparkle,
+  Globe,
 } from 'lucide-react';
+import { parseIdentifier } from '../utils/identifierLookup';
 import { WikiArticle, WikiPage, UserProfile, AppTheme, SystemUpdateEntry } from '../types';
 import { getCleanExcerpt } from '../utils/wikitextParser';
 import {
@@ -60,6 +62,7 @@ interface AdvancedSearchViewProps {
   onSetTheme?: (theme: AppTheme) => void;
   onNavigateToUser?: (identifier: string) => void;
   onNavigate?: (view: any) => void;
+  onOpenIdentifierLookup?: (query?: string) => void;
 }
 
 type SearchScope = 'all' | 'title' | 'content' | 'tags';
@@ -80,6 +83,7 @@ export const AdvancedSearchView: React.FC<AdvancedSearchViewProps> = ({
   onSetTheme,
   onNavigateToUser,
   onNavigate,
+  onOpenIdentifierLookup,
 }) => {
   const [searchTerm, setSearchTerm] = useState(initialQuery);
   const [showFilters, setShowFilters] = useState(false);
@@ -180,6 +184,12 @@ export const AdvancedSearchView: React.FC<AdvancedSearchViewProps> = ({
   // Análise da query para detecção do setor por prefixo tag (3.05.6.c)
   const parsedQuery = useMemo(() => {
     return UnifiedSearchService.parseQuery(searchTerm);
+  }, [searchTerm]);
+
+  const detectedExternalId = useMemo(() => {
+    const trimmed = searchTerm.trim();
+    if (!trimmed) return null;
+    return parseIdentifier(trimmed, 'auto');
   }, [searchTerm]);
 
   const activeSector = parsedQuery.sector;
@@ -736,6 +746,26 @@ export const AdvancedSearchView: React.FC<AdvancedSearchViewProps> = ({
           </button>
         </form>
 
+        {/* Detecção automática de ISBN, ISSN, DOI ou CID para repositórios externos */}
+        {onOpenIdentifierLookup && detectedExternalId && (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-teal-50/90 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800/80 text-xs">
+            <div className="flex items-center gap-2 text-teal-900 dark:text-teal-200 min-w-0">
+              <Globe size={15} className="text-teal-600 dark:text-teal-400 shrink-0" />
+              <span className="truncate">
+                Identificador externo detectado: <strong className="font-mono">{detectedExternalId.normalized}</strong> ({detectedExternalId.label})
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenIdentifierLookup(searchTerm.trim())}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-bold transition cursor-pointer shrink-0"
+            >
+              <span>Buscar em repositórios externos</span>
+              <ArrowRight size={13} />
+            </button>
+          </div>
+        )}
+
         {/* 1.3 Atalhos rápidos de tags e sugestões */}
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
           <span className="text-slate-400 flex items-center gap-1 font-medium">
@@ -782,6 +812,18 @@ export const AdvancedSearchView: React.FC<AdvancedSearchViewProps> = ({
           >
             Inteligência Artificial
           </button>
+
+          {onOpenIdentifierLookup && (
+            <button
+              type="button"
+              id="btn-search-external-identifiers"
+              onClick={() => onOpenIdentifierLookup(searchTerm.trim() || undefined)}
+              className="px-2.5 py-0.5 rounded-md text-[11px] bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition cursor-pointer inline-flex items-center gap-1 font-bold"
+            >
+              <Globe size={11} />
+              <span>Buscar por ISBN / ISSN / DOI / CID</span>
+            </button>
+          )}
 
           {recentSearches.length > 0 && (
             <div className="w-full flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800/80 mt-1">

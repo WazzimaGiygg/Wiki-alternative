@@ -393,8 +393,9 @@ export default function App() {
   const [uploadInitialTargetName, setUploadInitialTargetName] = useState<string>('');
   const [ucocInitialTab, setUcocInitialTab] = useState<'principles' | 'new-report' | 'track' | 'cases'>('principles');
   const [ucocInitialProtocol, setUcocInitialProtocol] = useState<string>('');
-  const [toolsInitialTab, setToolsInitialTab] = useState<'aplicativos' | 'gimp-editor' | 'midi-editor' | 'video-editor' | 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice'>('weather');
+  const [toolsInitialTab, setToolsInitialTab] = useState<'aplicativos' | 'gimp-editor' | 'midi-editor' | 'video-editor' | 'identifier-lookup' | 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice'>('weather');
   const [imageEditorInitialFileName, setImageEditorInitialFileName] = useState<string | null>(null);
+  const [identifierLookupInitialQuery, setIdentifierLookupInitialQuery] = useState<string>('');
   const [libreOfficeInitialApp, setLibreOfficeInitialApp] = useState<'home' | 'writer' | 'calc' | 'impress' | 'draw' | 'math' | 'base'>('home');
   const [editingEthicsInitialTab, setEditingEthicsInitialTab] = useState<'principles' | 'lgpd' | 'gdpr' | 'free_expression' | 'bpv' | 'enforcement' | 'checklist'>('principles');
   const [firebaseEthicsInitialTab, setFirebaseEthicsInitialTab] = useState<'firebase_ethics' | 'firebase_terms' | 'no_wikimedia' | 'chronus_abuses' | 'checklist'>('firebase_ethics');
@@ -3083,6 +3084,11 @@ export default function App() {
               onSetTheme={handleSetTheme}
               onNavigateToUser={handleNavigateToUser}
               onNavigate={handleNavigate}
+              onOpenIdentifierLookup={(q) => {
+                setIdentifierLookupInitialQuery(q || '');
+                setToolsInitialTab('identifier-lookup');
+                handleNavigate('tools');
+              }}
             />
           )}
 
@@ -3171,6 +3177,7 @@ export default function App() {
               initialTab={toolsInitialTab}
               initialImageEditorFileName={imageEditorInitialFileName}
               initialLibreOfficeApp={libreOfficeInitialApp}
+              initialIdentifierQuery={identifierLookupInitialQuery}
               currentUser={user}
               articles={allEncyclopediaArticles}
               pages={pages}

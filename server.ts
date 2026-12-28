@@ -51,6 +51,8 @@ import {
 } from './src/services/similarityEngine';
 import { generateAllReferenceFormats, ReferenceSourceInput } from './src/utils/citationFormatter';
 import { standardizeToWikiMarkdown, isBlockedWikipediaUrl } from './src/utils/wikiMarkdownStandardizer';
+import { lookupExternalIdentifier } from './src/services/externalIdentifierService';
+import type { IdentifierMode } from './src/utils/identifierLookup';
 
 dotenv.config();
 
@@ -5110,6 +5112,51 @@ app.post('/api/academic/repos/:repoId', async (req: Request, res: Response) => {
       error: err?.message || `Erro ao consultar ${source.label}.`,
       totalCount: 0,
       items: [],
+    });
+  }
+});
+
+// -------------------------------------------------------------
+// Busca Externa por Identificador (ISBN, ISSN, DOI, CID)
+// -------------------------------------------------------------
+const ALLOWED_IDENTIFIER_MODES = new Set<IdentifierMode>(['auto', 'isbn', 'issn', 'doi', 'cid']);
+
+function parseIdentifierMode(raw: unknown): IdentifierMode {
+  if (typeof raw === 'string' && ALLOWED_IDENTIFIER_MODES.has(raw as IdentifierMode)) {
+    return raw as IdentifierMode;
+  }
+  return 'auto';
+}
+
+app.get('/api/external/lookup-identifier', async (req: Request, res: Response) => {
+  try {
+    const query = typeof req.query.q === 'string' ? req.query.q : typeof req.query.value === 'string' ? req.query.value : '';
+    const mode = parseIdentifierMode(req.query.type ?? req.query.mode);
+    const result = await lookupExternalIdentifier(query, mode);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(result.status).json(result.body);
+  } catch (err: any) {
+    return res.status(502).json({
+      error: err?.message || 'Erro ao consultar repositórios externos.',
+    });
+  }
+});
+
+app.post('/api/external/lookup-identifier', async (req: Request, res: Response) => {
+  try {
+    const query =
+      typeof req.body?.query === 'string'
+        ? req.body.query
+        : typeof req.body?.value === 'string'
+          ? req.body.value
+          : '';
+    const mode = parseIdentifierMode(req.body?.mode ?? req.body?.type);
+    const result = await lookupExternalIdentifier(query, mode);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(result.status).json(result.body);
+  } catch (err: any) {
+    return res.status(502).json({
+      error: err?.message || 'Erro ao consultar repositórios externos.',
     });
   }
 });

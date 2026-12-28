@@ -73,6 +73,9 @@ const MidiEditorApp = React.lazy(() =>
 const VideoEditorApp = React.lazy(() =>
   import('./apps/VideoEditorApp').then((m) => ({ default: m.VideoEditorApp }))
 );
+const IdentifierLookupTool = React.lazy(() =>
+  import('./IdentifierLookupTool').then((m) => ({ default: m.IdentifierLookupTool }))
+);
 import { CustomInteractiveToolRunner } from './CustomInteractiveToolRunner';
 import { ExtensionManager } from '../core/ExtensionManager';
 
@@ -81,6 +84,7 @@ interface ToolsViewProps {
   initialTab?: ToolTab;
   initialImageEditorFileName?: string | null;
   initialLibreOfficeApp?: LibreOfficeAppId;
+  initialIdentifierQuery?: string;
   onNavigateHome?: () => void;
   onOpenEditor?: (title?: string) => void;
   onNavigateToExtensions?: () => void;
@@ -95,7 +99,7 @@ interface ToolsViewProps {
   onOpenBotAudit?: () => void;
 }
 
-export type ToolTab = 'aplicativos' | 'gimp-editor' | 'midi-editor' | 'video-editor' | 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'gemini-assistant' | 'gemini-api-key' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice' | string;
+export type ToolTab = 'aplicativos' | 'gimp-editor' | 'midi-editor' | 'video-editor' | 'identifier-lookup' | 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'gemini-assistant' | 'gemini-api-key' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice' | string;
 
 // ==========================================
 // AVISO DE EXTENSÃO DE FERRAMENTA DESATIVADA
@@ -469,6 +473,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   theme,
   initialTab = 'weather',
   initialImageEditorFileName,
+  initialIdentifierQuery,
   onNavigateHome,
   onOpenEditor,
   onNavigateToExtensions,
@@ -686,6 +691,33 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
               <div className="text-xs font-bold truncate">Google Acadêmico</div>
               <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                 Pesquisa Científica
+              </div>
+            </div>
+          </button>
+
+          {/* Aba: Busca Externa por ISBN, ISSN, DOI e CID */}
+          <button
+            id="tab-btn-identifier-lookup"
+            onClick={() => setActiveTab('identifier-lookup')}
+            className={`p-3 rounded-2xl border text-left transition flex items-center gap-2.5 cursor-pointer ${
+              activeTab === 'identifier-lookup'
+                ? 'border-teal-500 bg-teal-50/80 dark:bg-teal-950/40 text-teal-950 dark:text-teal-100 ring-2 ring-teal-400/20'
+                : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <div
+              className={`p-2 rounded-xl shrink-0 ${
+                activeTab === 'identifier-lookup'
+                  ? 'bg-teal-600 text-white'
+                  : 'bg-teal-100 dark:bg-teal-950 text-teal-600 dark:text-teal-400'
+              }`}
+            >
+              <Globe size={18} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold truncate">ISBN · ISSN · DOI · CID</div>
+              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                Repositórios externos
               </div>
             </div>
           </button>
@@ -1205,6 +1237,23 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       )}
 
       {activeTab === 'scholar' && <GoogleScholarTool theme={theme} onOpenEditor={onOpenEditor} />}
+
+      {activeTab === 'identifier-lookup' && (
+        <React.Suspense
+          fallback={
+            <div className="p-8 text-center text-slate-500 font-mono text-xs">
+              Carregando buscador de identificadores...
+            </div>
+          }
+        >
+          <IdentifierLookupTool
+            theme={theme}
+            initialQuery={initialIdentifierQuery}
+            onOpenEditor={onOpenEditor}
+            onNotify={onNotify}
+          />
+        </React.Suspense>
+      )}
 
       {activeTab === 'calculator' && (
         isCalculatorActive ? (
