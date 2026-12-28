@@ -1,0 +1,3411 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  ChevronLeft,
+  Clapperboard,
+  Copy,
+  Diamond,
+  Download,
+  Film,
+  Flag,
+  FolderPlus,
+  Layers,
+  LayoutTemplate,
+  Link2,
+  Lock,
+  Magnet,
+  Mic,
+  Monitor,
+  Music,
+  PanelRightClose,
+  PanelRightOpen,
+  Pause,
+  Play,
+  Plus,
+  Redo2,
+  RefreshCw,
+  Repeat,
+  RotateCcw,
+  Save,
+  Scissors,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Trash2,
+  Type,
+  Undo2,
+  Unlock,
+  Upload,
+  Volume2,
+  VolumeX,
+  Wand2,
+} from 'lucide-react';
+import { AUDIO_SYNTH_LIBRARY, AlphaPlayerAudioEngine } from '../lib/alphaPlayerV1/audio';
+import {
+  exportProjectToVideo,
+  isTrackAudible,
+  type ExportFormat,
+  type ExportResolution,
+  type ExportResult,
+} from '../lib/alphaPlayerV1/exporter';
+import { renderFrameToCanvas } from '../lib/alphaPlayerV1/renderer';
+import {
+  createDefaultProject,
+  loadSavedProject,
+  makeBaseClip,
+  PROCEDURAL_SCENES,
+  saveProject,
+  STICKER_PRESETS,
+  TEMPLATE_CATEGORY_LABELS,
+  TEXT_PRESETS,
+  VIDEO_TEMPLATES,
+  type TemplateCategoryId,
+} from '../lib/alphaPlayerV1/templates';
+import {
+  ASPECT_RATIOS,
+  BLEND_MODE_LABELS,
+  DEFAULT_ADJUSTMENTS,
+  DEFAULT_TRACK_SETTINGS,
+  FADE_CURVE_LABELS,
+  FILTER_CATEGORY_LABELS,
+  FILTER_PRESETS,
+  formatTimecode,
+  formatTimecodeSMPTE,
+  TEXT_ANIM_LABELS,
+  TRANSITION_LABELS,
+  uid,
+  type AspectRatioId,
+  type AudioSynthId,
+  type BlendModeId,
+  type AlphaPlayerProject,
+  type ClipItem,
+  type FadeCurveId,
+  type FilterCategoryId,
+  type FilterPresetId,
+  type MediaAsset,
+  type TextAnimId,
+  type TimelineMarker,
+  type TrackId,
+  type TrackSettings,
+  type TransitionId,
+} from '../lib/alphaPlayerV1/types';
+import {
+  VegasAudioPanel,
+  VegasFxPanel,
+  VegasKeyframesPanel,
+  VegasRenderModal,
+  VegasVuMeter,
+} from './VegasInspectorPanels';
+
+export interface AlphaPlayerV1WindowProps {
+  onDirtyChange?: (dirty: boolean) => void;
+}
+
+interface RepoMusicTrack {
+  id: string;
+  name: string;
+  fileName: string;
+  folder: string;
+  url: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+function makeTrackWaveform(seed: string, bars = 40): number[] {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Array.from({ length: bars }, (_, i) => {
+    const x = Math.sin((h >>> 0) * 0.001 + i * 0.72) * 0.5 + 0.5;
+    const y = Math.cos(i * 0.35 + ((h >>> 4) % 7)) * 0.5 + 0.5;
+    return Number((0.22 + 0.72 * (x * 0.65 + y * 0.35)).toFixed(2));
+  });
+}
+
+function formatMusicSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+type LeftTab =
+  | 'media'
+  | 'record'
+  | 'templates'
+  | 'text'
+  | 'transitions'
+  | 'filters'
+  | 'music'
+  | 'elements';
+
+const LEFT_NAV: Array<{ id: LeftTab; label: string; icon: React.ReactNode }> = [
+  { id: 'media', label: 'Mídia', icon: <FolderPlus className="h-4 w-4" /> },
+  { id: 'record', label: 'Gravar', icon: <Camera className="h-4 w-4" /> },
+  { id: 'templates', label: 'Modelos', icon: <LayoutTemplate className="h-4 w-4" /> },
+  { id: 'text', label: 'Texto', icon: <Type className="h-4 w-4" /> },
+  { id: 'transitions', label: 'Transições', icon: <Wand2 className="h-4 w-4" /> },
+  { id: 'filters', label: 'Filtros', icon: <Sparkles className="h-4 w-4" /> },
+  { id: 'music', label: 'Música', icon: <Music className="h-4 w-4" /> },
+  { id: 'elements', label: 'Elementos', icon: <Layers className="h-4 w-4" /> },
+];
+
+const TRACK_META: Array<{ id: TrackId; label: string; height: number; icon: React.ReactNode }> = [
+  { id: 'text', label: 'Texto', height: 42, icon: <Type className="h-3.5 w-3.5" /> },
+  { id: 'overlay', label: 'Elementos', height: 38, icon: <Layers className="h-3.5 w-3.5" /> },
+  { id: 'video', label: 'Vídeo', height: 56, icon: <Film className="h-3.5 w-3.5" /> },
+  { id: 'audio', label: 'Áudio', height: 46, icon: <Music className="h-3.5 w-3.5" /> },
+];
+
+interface DragState {
+  clipId: string;
+  mode: 'move' | 'trimLeft' | 'trimRight';
+  startX: number;
+  origStart: number;
+  origDuration: number;
+  origTrimStart: number;
+}
+
+export const AlphaPlayerV1Window: React.FC<AlphaPlayerV1WindowProps> = ({
+  onDirtyChange,
+}) => {
+  const [project, setProject] = useState<AlphaPlayerProject>(() => loadSavedProject());
+  const [history, setHistory] = useState<ClipItem[][]>([]);
+  const [future, setFuture] = useState<ClipItem[][]>([]);
+  const [activeTab, setActiveTab] = useState<LeftTab>('media');
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<'edit' | 'color' | 'fx' | 'fade' | 'audio'>('edit');
+
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(
+    () => project.clips[0]?.id ?? null
+  );
+  const [playhead, setPlayhead] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [shuttleRate, setShuttleRate] = useState<number>(1);
+  const [loopEnabled, setLoopEnabled] = useState(false);
+  const [globalMuted, setGlobalMuted] = useState(false);
+  const [rippleEnabled, setRippleEnabled] = useState(false);
+  const [vuLevels, setVuLevels] = useState<{ l: number; r: number }>({ l: 0, r: 0 });
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [pxPerSec, setPxPerSec] = useState(64);
+  const [assets, setAssets] = useState<MediaAsset[]>([]);
+  const [previewingAudioId, setPreviewingAudioId] = useState<AudioSynthId | null>(null);
+  const [repoMusic, setRepoMusic] = useState<RepoMusicTrack[]>([]);
+  const [repoMusicLoading, setRepoMusicLoading] = useState(false);
+  const [repoMusicError, setRepoMusicError] = useState<string | null>(null);
+  const [repoMusicFolder, setRepoMusicFolder] = useState<string>('todas');
+  const [repoMusicDurations, setRepoMusicDurations] = useState<Record<string, number>>({});
+  const [previewingRepoUrl, setPreviewingRepoUrl] = useState<string | null>(null);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [templateCategory, setTemplateCategory] = useState<TemplateCategoryId>('todos');
+  const [templateQuery, setTemplateQuery] = useState('');
+  const [filterCategory, setFilterCategory] = useState<FilterCategoryId>('todos');
+  const [filterQuery, setFilterQuery] = useState('');
+  const [lastPickedFilter, setLastPickedFilter] = useState<FilterPresetId>('none');
+
+  // Sony Vegas Pro "Render As..." Export dialog state (MP4 H.264/AAC & WebM)
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('mp4');
+  const [exportRes, setExportRes] = useState<ExportResolution>('720p');
+  const [exportFps, setExportFps] = useState<24 | 30 | 60>(30);
+  const [exportBitrate, setExportBitrate] = useState<number>(6);
+  const [exportLoopOnly, setExportLoopOnly] = useState(false);
+  const [exportIncludeAudio, setExportIncludeAudio] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [exportProgress, setExportProgress] = useState(0);
+  const [exportStage, setExportStage] = useState('Preparando…');
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportResult, setExportResult] = useState<ExportResult | null>(null);
+
+  // Recording state
+  const [recordingMode, setRecordingMode] = useState<'screen' | 'camera' | 'audio' | null>(null);
+  const [recordError, setRecordError] = useState<string | null>(null);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioEngineRef = useRef<AlphaPlayerAudioEngine | null>(null);
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const videoCacheRef = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const audioCacheRef = useRef<Map<string, HTMLAudioElement>>(new Map());
+  const repoPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const dragStateRef = useRef<DragState | null>(null);
+  const scrubbingRef = useRef(false);
+  const exportCancelRef = useRef(false);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const triggeredSfxRef = useRef<Set<string>>(new Set());
+  const playheadRef = useRef(playhead);
+  playheadRef.current = playhead;
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const futureRef = useRef(future);
+  futureRef.current = future;
+  const shuttleRateRef = useRef(shuttleRate);
+  shuttleRateRef.current = shuttleRate;
+
+  const trackSettings: Record<TrackId, TrackSettings> = useMemo(
+    () => project.trackSettings ?? DEFAULT_TRACK_SETTINGS,
+    [project.trackSettings]
+  );
+  const markers: TimelineMarker[] = useMemo(() => project.markers ?? [], [project.markers]);
+  const hasLoopRegion =
+    typeof project.loopStart === 'number' &&
+    typeof project.loopEnd === 'number' &&
+    project.loopEnd > project.loopStart + 0.2;
+
+  const totalDuration = useMemo(() => {
+    const maxEnd = project.clips.reduce((acc, c) => Math.max(acc, c.start + c.duration), 0);
+    return Math.max(5, Math.ceil(maxEnd * 10) / 10);
+  }, [project.clips]);
+
+  const timelineWidth = useMemo(() => {
+    return Math.max(920, Math.ceil((totalDuration + 8) * pxPerSec));
+  }, [totalDuration, pxPerSec]);
+
+  const selectedClip = useMemo(
+    () => project.clips.find((c) => c.id === selectedClipId) ?? null,
+    [project.clips, selectedClipId]
+  );
+
+  const aspectInfo = ASPECT_RATIOS[project.aspectRatio];
+
+  const notifyStatus = useCallback((msg: string) => {
+    setStatusNote(msg);
+    window.setTimeout(() => {
+      setStatusNote((prev) => (prev === msg ? null : prev));
+    }, 2400);
+  }, []);
+
+  // Initialize audio engine & cleanup on unmount
+  useEffect(() => {
+    audioEngineRef.current = new AlphaPlayerAudioEngine();
+    return () => {
+      audioEngineRef.current?.dispose();
+      audioEngineRef.current = null;
+      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+      videoCacheRef.current.forEach((v) => {
+        v.pause();
+        v.src = '';
+      });
+      audioCacheRef.current.forEach((a) => {
+        a.pause();
+        a.src = '';
+      });
+      if (repoPreviewAudioRef.current) {
+        repoPreviewAudioRef.current.pause();
+        repoPreviewAudioRef.current.src = '';
+        repoPreviewAudioRef.current = null;
+      }
+    };
+  }, []);
+
+  const fetchRepoMusic = useCallback(async (showToast = false) => {
+    setRepoMusicLoading(true);
+    setRepoMusicError(null);
+    try {
+      const resp = await fetch('/api/music', { cache: 'no-store' });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = (await resp.json()) as {
+        folder?: string;
+        total?: number;
+        tracks?: RepoMusicTrack[];
+      };
+      const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+      setRepoMusic(tracks);
+
+      // Register MediaAssets + HTMLAudioElement metadata for instant playback/export
+      setAssets((prev) => {
+        const byId = new Map(prev.map((a) => [a.id, a]));
+        let changed = false;
+        for (const t of tracks) {
+          if (!byId.has(t.id)) {
+            byId.set(t.id, {
+              id: t.id,
+              name: t.name,
+              kind: 'audio',
+              duration: 12,
+              url: t.url,
+              color: '#10b981',
+              waveform: makeTrackWaveform(t.id),
+            });
+            changed = true;
+          }
+        }
+        return changed ? Array.from(byId.values()) : prev;
+      });
+
+      for (const t of tracks) {
+        if (!audioCacheRef.current.has(t.id)) {
+          const aud = new Audio();
+          aud.preload = 'metadata';
+          aud.src = t.url;
+          aud.addEventListener('loadedmetadata', () => {
+            if (Number.isFinite(aud.duration) && aud.duration > 0) {
+              const dur = Number(aud.duration.toFixed(1));
+              setRepoMusicDurations((prev) => (prev[t.id] === dur ? prev : { ...prev, [t.id]: dur }));
+              setAssets((prev) =>
+                prev.map((a) => (a.id === t.id ? { ...a, duration: dur } : a))
+              );
+            }
+          });
+          audioCacheRef.current.set(t.id, aud);
+        }
+      }
+
+      if (showToast) {
+        notifyStatus(
+          tracks.length === 0
+            ? 'Nenhum arquivo MP3 encontrado em public/music'
+            : `${tracks.length} ${tracks.length === 1 ? 'música MP3 carregada' : 'músicas MP3 carregadas'} do repositório`
+        );
+      }
+    } catch {
+      setRepoMusicError('Não foi possível ler a pasta public/music.');
+    } finally {
+      setRepoMusicLoading(false);
+    }
+  }, [notifyStatus]);
+
+  // Automatically scan public/music/*.mp3 when the editor opens
+  useEffect(() => {
+    void fetchRepoMusic(false);
+  }, [fetchRepoMusic]);
+
+  const commitClips = useCallback(
+    (updater: (prev: ClipItem[]) => ClipItem[]) => {
+      const prevProject = projectRef.current;
+      const prevClips = prevProject.clips;
+      const nextClips = updater(prevClips);
+      const nextProject: AlphaPlayerProject = {
+        ...prevProject,
+        clips: nextClips,
+        updatedAt: Date.now(),
+      };
+      const nextHistory = [...historyRef.current.slice(-39), prevClips];
+      projectRef.current = nextProject;
+      historyRef.current = nextHistory;
+      futureRef.current = [];
+      setProject(nextProject);
+      setHistory(nextHistory);
+      setFuture([]);
+      onDirtyChange?.(true);
+    },
+    [onDirtyChange]
+  );
+
+  const updateClipLive = useCallback((id: string, patch: Partial<ClipItem>) => {
+    setProject((prev) => ({
+      ...prev,
+      clips: prev.clips.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    }));
+    onDirtyChange?.(true);
+  }, [onDirtyChange]);
+
+  const handleUndo = useCallback(() => {
+    const curHistory = historyRef.current;
+    if (curHistory.length === 0) return;
+    const previous = curHistory[curHistory.length - 1];
+    const nextHistory = curHistory.slice(0, -1);
+    const prevProject = projectRef.current;
+    const nextFuture = [prevProject.clips, ...futureRef.current.slice(0, 39)];
+    const nextProject: AlphaPlayerProject = {
+      ...prevProject,
+      clips: previous,
+      updatedAt: Date.now(),
+    };
+    historyRef.current = nextHistory;
+    futureRef.current = nextFuture;
+    projectRef.current = nextProject;
+    setHistory(nextHistory);
+    setFuture(nextFuture);
+    setProject(nextProject);
+    onDirtyChange?.(true);
+  }, [onDirtyChange]);
+
+  const handleRedo = useCallback(() => {
+    const curFuture = futureRef.current;
+    if (curFuture.length === 0) return;
+    const next = curFuture[0];
+    const nextFuture = curFuture.slice(1);
+    const prevProject = projectRef.current;
+    const nextHistory = [...historyRef.current.slice(-39), prevProject.clips];
+    const nextProject: AlphaPlayerProject = {
+      ...prevProject,
+      clips: next,
+      updatedAt: Date.now(),
+    };
+    futureRef.current = nextFuture;
+    historyRef.current = nextHistory;
+    projectRef.current = nextProject;
+    setFuture(nextFuture);
+    setHistory(nextHistory);
+    setProject(nextProject);
+    onDirtyChange?.(true);
+  }, [onDirtyChange]);
+
+  const handleSave = useCallback(() => {
+    saveProject(projectRef.current);
+    onDirtyChange?.(false);
+    notifyStatus('Projeto salvo localmente');
+  }, [notifyStatus, onDirtyChange]);
+
+  const updateTrackSetting = useCallback(
+    (track: TrackId, patch: Partial<TrackSettings>) => {
+      setProject((prev) => {
+        const cur = prev.trackSettings ?? DEFAULT_TRACK_SETTINGS;
+        return {
+          ...prev,
+          trackSettings: {
+            ...cur,
+            [track]: { ...cur[track], ...patch },
+          },
+          updatedAt: Date.now(),
+        };
+      });
+      onDirtyChange?.(true);
+    },
+    [onDirtyChange]
+  );
+
+  const handleAddMarker = useCallback(() => {
+    const t = Number(playheadRef.current.toFixed(2));
+    const existing = (projectRef.current.markers ?? []).find((m) => Math.abs(m.time - t) < 0.15);
+    if (existing) {
+      setProject((prev) => ({
+        ...prev,
+        markers: (prev.markers ?? []).filter((m) => m.id !== existing.id),
+      }));
+      notifyStatus('Marcador removido');
+      return;
+    }
+    const idx = (projectRef.current.markers?.length ?? 0) + 1;
+    const mk: TimelineMarker = {
+      id: uid('mk'),
+      time: t,
+      label: `M${idx}`,
+      color: '#f59e0b',
+    };
+    setProject((prev) => ({
+      ...prev,
+      markers: [...(prev.markers ?? []), mk].sort((a, b) => a.time - b.time),
+    }));
+    onDirtyChange?.(true);
+    notifyStatus(`Marcador ${mk.label} em ${formatTimecodeSMPTE(t, projectRef.current.fps)}`);
+  }, [notifyStatus, onDirtyChange]);
+
+  const handleRemoveMarker = useCallback(
+    (id: string) => {
+      setProject((prev) => ({
+        ...prev,
+        markers: (prev.markers ?? []).filter((m) => m.id !== id),
+      }));
+      onDirtyChange?.(true);
+    },
+    [onDirtyChange]
+  );
+
+  const handleSetLoopIn = useCallback(() => {
+    const t = Number(playheadRef.current.toFixed(2));
+    setProject((prev) => ({
+      ...prev,
+      loopStart: t,
+      loopEnd:
+        typeof prev.loopEnd === 'number' && prev.loopEnd > t + 0.25
+          ? prev.loopEnd
+          : Number((t + 4).toFixed(2)),
+    }));
+    setLoopEnabled(true);
+    onDirtyChange?.(true);
+    notifyStatus(`Loop In: ${formatTimecodeSMPTE(t, projectRef.current.fps)}`);
+  }, [notifyStatus, onDirtyChange]);
+
+  const handleSetLoopOut = useCallback(() => {
+    const t = Number(playheadRef.current.toFixed(2));
+    setProject((prev) => ({
+      ...prev,
+      loopStart:
+        typeof prev.loopStart === 'number' && prev.loopStart < t - 0.25 ? prev.loopStart : 0,
+      loopEnd: Math.max(0.5, t),
+    }));
+    setLoopEnabled(true);
+    onDirtyChange?.(true);
+    notifyStatus(`Loop Out: ${formatTimecodeSMPTE(t, projectRef.current.fps)}`);
+  }, [notifyStatus, onDirtyChange]);
+
+  const handleClearLoopRegion = useCallback(() => {
+    setProject((prev) => ({ ...prev, loopStart: null, loopEnd: null }));
+    setExportLoopOnly(false);
+    notifyStatus('Loop Region limpa');
+  }, [notifyStatus]);
+
+  const handleSplitAtPlayhead = useCallback(
+    (allTracks = false) => {
+      const t = playheadRef.current;
+      const ts = projectRef.current.trackSettings ?? DEFAULT_TRACK_SETTINGS;
+
+      if (allTracks) {
+        const targets = projectRef.current.clips.filter(
+          (c) => !ts[c.track].locked && t > c.start + 0.15 && t < c.start + c.duration - 0.15
+        );
+        if (targets.length === 0) {
+          notifyStatus('Nenhum clipe sob a agulha para dividir');
+          return;
+        }
+        const targetIds = new Set(targets.map((c) => c.id));
+        commitClips((prev) =>
+          prev.flatMap((c) => {
+            if (!targetIds.has(c.id)) return [c];
+            const leftDur = Number((t - c.start).toFixed(2));
+            const rightDur = Number((c.duration - leftDur).toFixed(2));
+            return [
+              { ...c, duration: leftDur, fadeOut: 0 },
+              {
+                ...c,
+                id: uid('clip'),
+                start: t,
+                duration: rightDur,
+                trimStart: Number((c.trimStart + leftDur * c.speed).toFixed(2)),
+                fadeIn: 0,
+                transitionIn: 'none',
+              },
+            ];
+          })
+        );
+        notifyStatus(`${targets.length} clipes divididos`);
+        return;
+      }
+
+      const target =
+        (selectedClipId &&
+          projectRef.current.clips.find(
+            (c) =>
+              c.id === selectedClipId &&
+              !ts[c.track].locked &&
+              t > c.start + 0.15 &&
+              t < c.start + c.duration - 0.15
+          )) ||
+        projectRef.current.clips.find(
+          (c) =>
+            c.track === 'video' &&
+            !ts.video.locked &&
+            t > c.start + 0.15 &&
+            t < c.start + c.duration - 0.15
+        );
+      if (!target) {
+        notifyStatus('Posicione a agulha dentro de um clipe desbloqueado para dividir');
+        return;
+      }
+      const leftDur = Number((t - target.start).toFixed(2));
+      const rightDur = Number((target.duration - leftDur).toFixed(2));
+      const secondId = uid('clip');
+      commitClips((prev) =>
+        prev.flatMap((c) => {
+          if (c.id !== target.id) return [c];
+          return [
+            { ...c, duration: leftDur, fadeOut: 0 },
+            {
+              ...c,
+              id: secondId,
+              start: t,
+              duration: rightDur,
+              trimStart: Number((c.trimStart + leftDur * c.speed).toFixed(2)),
+              fadeIn: 0,
+              transitionIn: 'none',
+            },
+          ];
+        })
+      );
+      setSelectedClipId(secondId);
+      notifyStatus('Clipe dividido');
+    },
+    [commitClips, notifyStatus, selectedClipId]
+  );
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (!selectedClip) return;
+    const copyId = uid('clip');
+    const clone: ClipItem = {
+      ...selectedClip,
+      id: copyId,
+      start: Number((selectedClip.start + selectedClip.duration).toFixed(2)),
+      adjustments: { ...selectedClip.adjustments },
+      keyframes: selectedClip.keyframes?.map((k) => ({ ...k, id: uid('kf') })),
+    };
+    commitClips((prev) => [...prev, clone]);
+    setSelectedClipId(copyId);
+    notifyStatus('Clipe duplicado');
+  }, [commitClips, notifyStatus, selectedClip]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!selectedClipId) return;
+    const target = projectRef.current.clips.find((c) => c.id === selectedClipId);
+    const ts = projectRef.current.trackSettings ?? DEFAULT_TRACK_SETTINGS;
+    if (target && ts[target.track].locked) {
+      notifyStatus('Esta trilha está bloqueada');
+      return;
+    }
+    commitClips((prev) => {
+      const removed = prev.find((c) => c.id === selectedClipId);
+      const filtered = prev.filter((c) => c.id !== selectedClipId);
+      if (rippleEnabled && removed) {
+        return filtered.map((c) =>
+          c.track === removed.track && c.start >= removed.start + removed.duration - 0.05
+            ? { ...c, start: Math.max(0, Number((c.start - removed.duration).toFixed(2))) }
+            : c
+        );
+      }
+      return filtered;
+    });
+    setSelectedClipId(null);
+    notifyStatus(rippleEnabled ? 'Clipe removido (Ripple)' : 'Clipe removido');
+  }, [commitClips, notifyStatus, rippleEnabled, selectedClipId]);
+
+  const drawCanvas = useCallback(
+    (time: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const assetMap = new Map(assets.map((a) => [a.id, a]));
+      const ts = projectRef.current.trackSettings ?? DEFAULT_TRACK_SETTINGS;
+      const visibleClips = projectRef.current.clips.filter((c) => isTrackAudible(c.track, ts));
+      renderFrameToCanvas(
+        ctx,
+        canvas.width,
+        canvas.height,
+        visibleClips,
+        projectRef.current.bgColor,
+        time,
+        {
+          assets: assetMap,
+          images: imageCacheRef.current,
+          videos: videoCacheRef.current,
+          trackSettings: ts,
+        }
+      );
+    },
+    [assets]
+  );
+
+  // Sync HTMLVideoElement & HTMLAudioElement playback positions when scrubbing or playing
+  const syncMediaElements = useCallback(
+    (time: number, playing: boolean) => {
+      const ts = projectRef.current.trackSettings ?? DEFAULT_TRACK_SETTINGS;
+      for (const clip of projectRef.current.clips) {
+        const audioKey = clip.assetId ?? clip.sourceUrl;
+        if (!audioKey) continue;
+        const active = time >= clip.start && time < clip.start + clip.duration;
+        const targetTime = Math.max(0, clip.trimStart + (time - clip.start) * clip.speed);
+        const trackAud = isTrackAudible(clip.track, ts);
+        const trackVol = ts[clip.track].volume;
+
+        if (clip.kind === 'video') {
+          if (!clip.assetId) continue;
+          const vid = videoCacheRef.current.get(clip.assetId);
+          if (!vid) continue;
+          vid.muted = globalMuted || !trackAud || clip.muted;
+          vid.volume = Math.min(1, Math.max(0, clip.volume * trackVol));
+          vid.playbackRate = Math.min(4, Math.max(0.25, clip.speed));
+          if (active && playing && shuttleRateRef.current > 0) {
+            if (Math.abs(vid.currentTime - targetTime) > 0.35) {
+              vid.currentTime = targetTime;
+            }
+            if (vid.paused) void vid.play().catch(() => {});
+          } else {
+            if (!vid.paused) vid.pause();
+            if (active && Math.abs(vid.currentTime - targetTime) > 0.08) {
+              vid.currentTime = targetTime;
+            }
+          }
+        } else if (clip.kind === 'audio') {
+          let aud = audioCacheRef.current.get(audioKey);
+          if (!aud && clip.sourceUrl && clip.sourceUrl.startsWith('/music/')) {
+            aud = new Audio();
+            aud.preload = 'metadata';
+            aud.src = clip.sourceUrl;
+            audioCacheRef.current.set(audioKey, aud);
+          }
+          if (!aud) continue;
+          aud.muted = globalMuted || !trackAud || clip.muted;
+          aud.volume = Math.min(1, Math.max(0, clip.volume * trackVol));
+          aud.playbackRate = Math.min(4, Math.max(0.25, clip.speed));
+          if (active && playing && shuttleRateRef.current > 0) {
+            if (Math.abs(aud.currentTime - targetTime) > 0.35) {
+              aud.currentTime = targetTime;
+            }
+            if (aud.paused) void aud.play().catch(() => {});
+          } else if (!aud.paused) {
+            aud.pause();
+          }
+        }
+      }
+    },
+    [globalMuted]
+  );
+
+  // Redraw canvas whenever non-playback state changes
+  useEffect(() => {
+    if (!isPlaying) {
+      drawCanvas(playhead);
+      syncMediaElements(playhead, false);
+      setVuLevels({ l: 0, r: 0 });
+    }
+  }, [drawCanvas, isPlaying, playhead, project, syncMediaElements]);
+
+  // Real-time playback loop with Sony Vegas J/K/L shuttle, Loop Region & Stereo VU Meter
+  useEffect(() => {
+    if (!isPlaying) {
+      audioEngineRef.current?.stopAll();
+      triggeredSfxRef.current.clear();
+      return;
+    }
+
+    const ts = projectRef.current.trackSettings ?? DEFAULT_TRACK_SETTINGS;
+    const audioTrackOn = isTrackAudible('audio', ts) && !globalMuted;
+
+    const startMusic = projectRef.current.clips.find(
+      (c) =>
+        c.track === 'audio' &&
+        c.synthId &&
+        (c.synthId === 'electronic' ||
+          c.synthId === 'lofi' ||
+          c.synthId === 'ambient' ||
+          c.synthId === 'epic') &&
+        !c.muted &&
+        audioTrackOn &&
+        playheadRef.current >= c.start &&
+        playheadRef.current < c.start + c.duration
+    );
+    if (startMusic && startMusic.synthId && shuttleRateRef.current > 0) {
+      audioEngineRef.current?.startLoop(
+        startMusic.synthId,
+        startMusic.volume * ts.audio.volume,
+        startMusic.audioFx
+      );
+    }
+
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      const rate = shuttleRateRef.current;
+      let next = playheadRef.current + dt * rate;
+
+      const curProj = projectRef.current;
+      const lStart =
+        loopEnabled && typeof curProj.loopStart === 'number' && typeof curProj.loopEnd === 'number' && curProj.loopEnd > curProj.loopStart + 0.2
+          ? curProj.loopStart
+          : 0;
+      const lEnd =
+        loopEnabled && typeof curProj.loopStart === 'number' && typeof curProj.loopEnd === 'number' && curProj.loopEnd > curProj.loopStart + 0.2
+          ? curProj.loopEnd
+          : totalDuration;
+
+      if (rate > 0 && next >= lEnd) {
+        if (loopEnabled) {
+          next = lStart;
+          triggeredSfxRef.current.clear();
+        } else {
+          next = totalDuration;
+          setPlayhead(next);
+          drawCanvas(next);
+          syncMediaElements(next, false);
+          setIsPlaying(false);
+          setShuttleRate(1);
+          return;
+        }
+      } else if (rate < 0 && next <= lStart) {
+        next = loopEnabled ? lEnd : 0;
+        if (!loopEnabled) {
+          setPlayhead(0);
+          drawCanvas(0);
+          syncMediaElements(0, false);
+          setIsPlaying(false);
+          setShuttleRate(1);
+          return;
+        }
+      }
+
+      // Compute lively stereo VU meter levels from active audible clips
+      const curTs = curProj.trackSettings ?? DEFAULT_TRACK_SETTINGS;
+      let meterL = 0;
+      let meterR = 0;
+      if (!globalMuted) {
+        const pulse = 0.72 + Math.sin(now * 0.021) * 0.16 + Math.cos(now * 0.037) * 0.12;
+        for (const c of curProj.clips) {
+          if (
+            (c.kind === 'audio' || c.kind === 'video') &&
+            !c.muted &&
+            isTrackAudible(c.track, curTs) &&
+            next >= c.start &&
+            next < c.start + c.duration
+          ) {
+            const base = Math.min(1, c.volume * curTs[c.track].volume * (c.kind === 'video' ? 0.35 : 0.85) * pulse);
+            const pan = c.audioFx?.pan ?? 0;
+            meterL = Math.max(meterL, base * (pan > 0 ? 1 - pan * 0.75 : 1));
+            meterR = Math.max(meterR, base * (pan < 0 ? 1 + pan * 0.75 : 1));
+          }
+        }
+      }
+      setVuLevels({ l: meterL, r: meterR });
+
+      // Fire one-shot synth SFX when playhead crosses clip start
+      if (rate > 0 && !globalMuted && isTrackAudible('audio', curTs)) {
+        for (const c of curProj.clips) {
+          if (
+            c.track === 'audio' &&
+            c.synthId &&
+            !c.muted &&
+            (c.synthId === 'whoosh' ||
+              c.synthId === 'pop' ||
+              c.synthId === 'ding' ||
+              c.synthId === 'boom') &&
+            next >= c.start &&
+            next < c.start + 0.18 &&
+            !triggeredSfxRef.current.has(c.id)
+          ) {
+            triggeredSfxRef.current.add(c.id);
+            audioEngineRef.current?.triggerOnce(
+              c.synthId,
+              c.volume * curTs.audio.volume,
+              c.audioFx
+            );
+          }
+        }
+      }
+
+      playheadRef.current = next;
+      setPlayhead(next);
+      drawCanvas(next);
+      syncMediaElements(next, true);
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      audioEngineRef.current?.stopAll();
+    };
+  }, [drawCanvas, globalMuted, isPlaying, loopEnabled, syncMediaElements, totalDuration]);
+
+  // Global keyboard shortcuts (Alpha Player V1 + Sony Vegas Pro J/K/L, I/O, M, Shift+S, Ctrl+L, ←/→)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const lower = e.key.toLowerCase();
+
+      if (e.code === 'Space' || (lower === 'k' && !e.ctrlKey && !e.metaKey)) {
+        e.preventDefault();
+        setShuttleRate(1);
+        setIsPlaying((p) => !p);
+      } else if (lower === 'j' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setShuttleRate((r) => {
+          const next = r > 0 ? -1 : r === -1 ? -2 : r === -2 ? -4 : -4;
+          setIsPlaying(true);
+          return next;
+        });
+      } else if (lower === 'l' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setShuttleRate((r) => {
+          const next = r < 0 ? 1 : r === 1 ? 2 : r === 2 ? 4 : 4;
+          setIsPlaying(true);
+          return next;
+        });
+      } else if (lower === 'l' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        setRippleEnabled((v) => !v);
+        notifyStatus('Modo Auto-Ripple alternado');
+      } else if (lower === 'm' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleAddMarker();
+      } else if (lower === 'i' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleSetLoopIn();
+      } else if (lower === 'o' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleSetLoopOut();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setPlayhead((p) => Math.max(0, Number((p - 1 / (projectRef.current.fps || 30)).toFixed(3))));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setPlayhead((p) => Math.min(totalDuration, Number((p + 1 / (projectRef.current.fps || 30)).toFixed(3))));
+      } else if (lower === 's' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        handleSplitAtPlayhead(e.shiftKey);
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedClipId) {
+          e.preventDefault();
+          handleDeleteSelected();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && lower === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && lower === 'y') {
+        e.preventDefault();
+        handleRedo();
+      } else if ((e.ctrlKey || e.metaKey) && lower === 'd') {
+        e.preventDefault();
+        handleDuplicateSelected();
+      } else if ((e.ctrlKey || e.metaKey) && lower === 's') {
+        e.preventDefault();
+        handleSave();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    handleAddMarker,
+    handleDeleteSelected,
+    handleDuplicateSelected,
+    handleRedo,
+    handleSave,
+    handleSetLoopIn,
+    handleSetLoopOut,
+    handleSplitAtPlayhead,
+    handleUndo,
+    notifyStatus,
+    selectedClipId,
+    totalDuration,
+  ]);
+
+  // Drag / trim timeline clips (respects locked tracks + Auto-Ripple)
+  useEffect(() => {
+    const onMove = (e: PointerEvent) => {
+      const st = dragStateRef.current;
+      if (st) {
+        const dtSec = (e.clientX - st.startX) / pxPerSec;
+        const clip = projectRef.current.clips.find((c) => c.id === st.clipId);
+        if (!clip) return;
+        const ts = projectRef.current.trackSettings ?? DEFAULT_TRACK_SETTINGS;
+        if (ts[clip.track].locked) return;
+
+        if (st.mode === 'move') {
+          let nextStart = Math.max(0, st.origStart + dtSec);
+          if (snapEnabled) {
+            const snapTargets = [
+              0,
+              playheadRef.current,
+              ...(projectRef.current.markers ?? []).map((m) => m.time),
+              ...projectRef.current.clips
+                .filter((c) => c.id !== st.clipId)
+                .flatMap((c) => [c.start, c.start + c.duration]),
+            ];
+            for (const target of snapTargets) {
+              if (Math.abs(nextStart - target) < 0.16) {
+                nextStart = target;
+                break;
+              }
+              if (Math.abs(nextStart + st.origDuration - target) < 0.16) {
+                nextStart = Math.max(0, target - st.origDuration);
+                break;
+              }
+            }
+          }
+          const delta = Number((nextStart - clip.start).toFixed(2));
+          if (rippleEnabled && delta !== 0) {
+            setProject((prev) => ({
+              ...prev,
+              clips: prev.clips.map((c) => {
+                if (c.id === st.clipId) return { ...c, start: Number(nextStart.toFixed(2)) };
+                if (c.track === clip.track && c.start >= clip.start + clip.duration - 0.05) {
+                  return { ...c, start: Math.max(0, Number((c.start + delta).toFixed(2))) };
+                }
+                return c;
+              }),
+            }));
+          } else {
+            updateClipLive(st.clipId, { start: Number(nextStart.toFixed(2)) });
+          }
+        } else if (st.mode === 'trimLeft') {
+          const maxShift = st.origDuration - 0.35;
+          const shift = Math.max(-st.origStart, Math.min(maxShift, dtSec));
+          updateClipLive(st.clipId, {
+            start: Number((st.origStart + shift).toFixed(2)),
+            duration: Number((st.origDuration - shift).toFixed(2)),
+            trimStart: Math.max(0, Number((st.origTrimStart + shift * clip.speed).toFixed(2))),
+          });
+        } else {
+          const nextDur = Math.max(0.35, st.origDuration + dtSec);
+          updateClipLive(st.clipId, { duration: Number(nextDur.toFixed(2)) });
+        }
+        return;
+      }
+
+      if (scrubbingRef.current && timelineScrollRef.current) {
+        const rect = timelineScrollRef.current.getBoundingClientRect();
+        const x = e.clientX - rect.left + timelineScrollRef.current.scrollLeft - 152;
+        const sec = Math.max(0, Math.min(totalDuration + 4, x / pxPerSec));
+        setPlayhead(sec);
+      }
+    };
+
+    const onUp = () => {
+      dragStateRef.current = null;
+      scrubbingRef.current = false;
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [pxPerSec, rippleEnabled, snapEnabled, totalDuration, updateClipLive]);
+
+  // Register uploaded files into media library
+  const ingestFiles = useCallback(
+    (files: FileList | null) => {
+      if (!files || files.length === 0) return;
+      Array.from(files).forEach((file) => {
+        const url = URL.createObjectURL(file);
+        const id = uid('asset');
+        if (file.type.startsWith('image/')) {
+          const img = new Image();
+          img.onload = () => {
+            imageCacheRef.current.set(id, img);
+            setAssets((prev) => [
+              {
+                id,
+                name: file.name,
+                kind: 'image',
+                duration: 5,
+                url,
+                width: img.naturalWidth,
+                height: img.naturalHeight,
+                color: '#0284c7',
+              },
+              ...prev,
+            ]);
+          };
+          img.src = url;
+        } else if (file.type.startsWith('video/')) {
+          const vid = document.createElement('video');
+          vid.preload = 'metadata';
+          vid.src = url;
+          vid.onloadedmetadata = () => {
+            videoCacheRef.current.set(id, vid);
+            setAssets((prev) => [
+              {
+                id,
+                name: file.name,
+                kind: 'video',
+                duration: Number(Math.max(1, vid.duration || 8).toFixed(1)),
+                url,
+                width: vid.videoWidth,
+                height: vid.videoHeight,
+                color: '#7c5cff',
+              },
+              ...prev,
+            ]);
+          };
+        } else if (file.type.startsWith('audio/')) {
+          const aud = new Audio();
+          aud.preload = 'metadata';
+          aud.src = url;
+          aud.onloadedmetadata = () => {
+            audioCacheRef.current.set(id, aud);
+            const dur = Number(Math.max(1, aud.duration || 10).toFixed(1));
+            const wf = Array.from({ length: 40 }, (_, i) =>
+              Math.min(1, 0.25 + Math.abs(Math.sin(i * 0.7)) * 0.65)
+            );
+            setAssets((prev) => [
+              {
+                id,
+                name: file.name,
+                kind: 'audio',
+                duration: dur,
+                url,
+                color: '#10b981',
+                waveform: wf,
+              },
+              ...prev,
+            ]);
+          };
+        }
+      });
+      notifyStatus('Mídia adicionada à biblioteca');
+    },
+    [notifyStatus]
+  );
+
+  // Add clip helpers
+  const appendToTrack = useCallback(
+    (track: TrackId): number => {
+      const existing = projectRef.current.clips.filter((c) => c.track === track);
+      if (existing.length === 0) return 0;
+      return Number(
+        existing.reduce((acc, c) => Math.max(acc, c.start + c.duration), 0).toFixed(2)
+      );
+    },
+    []
+  );
+
+  const addAssetToTimeline = useCallback(
+    (asset: MediaAsset) => {
+      const track: TrackId = asset.kind === 'audio' ? 'audio' : 'video';
+      const start = appendToTrack(track);
+      const clip = makeBaseClip({
+        track,
+        name: asset.name,
+        kind: asset.kind === 'scene' ? 'scene' : asset.kind,
+        assetId: asset.id,
+        sceneId: asset.sceneId,
+        start,
+        duration: asset.duration,
+        color: asset.color,
+        waveform: asset.waveform,
+      });
+      commitClips((prev) => [...prev, clip]);
+      setSelectedClipId(clip.id);
+      notifyStatus(`${asset.name} na linha do tempo`);
+    },
+    [appendToTrack, commitClips, notifyStatus]
+  );
+
+  const addSceneToTimeline = useCallback(
+    (sceneId: (typeof PROCEDURAL_SCENES)[number]['id']) => {
+      const def = PROCEDURAL_SCENES.find((s) => s.id === sceneId)!;
+      const clip = makeBaseClip({
+        track: 'video',
+        name: def.name,
+        kind: 'scene',
+        sceneId: def.id,
+        start: appendToTrack('video'),
+        duration: def.duration,
+        color: def.color,
+        transitionIn: 'fade',
+      });
+      commitClips((prev) => [...prev, clip]);
+      setSelectedClipId(clip.id);
+      notifyStatus(`Cena "${def.name}" adicionada`);
+    },
+    [appendToTrack, commitClips, notifyStatus]
+  );
+
+  const addTextPreset = useCallback(
+    (preset: (typeof TEXT_PRESETS)[number]) => {
+      const clip = makeBaseClip({
+        track: 'text',
+        name: preset.label,
+        kind: 'text',
+        start: playheadRef.current,
+        duration: 4,
+        color: '#8b5cf6',
+        text: preset.text,
+        subText: preset.subText,
+        fontSize: preset.fontSize,
+        textStyle: preset.textStyle,
+        textAnim: preset.textAnim,
+        posY: preset.posY,
+        textColor: preset.textColor,
+        bgColor: preset.bgColor,
+        fadeOut: 0.3,
+      });
+      commitClips((prev) => [...prev, clip]);
+      setSelectedClipId(clip.id);
+      notifyStatus(`Texto "${preset.label}" inserido`);
+    },
+    [commitClips, notifyStatus]
+  );
+
+  const addStickerPreset = useCallback(
+    (preset: (typeof STICKER_PRESETS)[number]) => {
+      const clip = makeBaseClip({
+        track: 'overlay',
+        name: preset.label,
+        kind: 'sticker',
+        stickerKind: preset.id,
+        start: playheadRef.current,
+        duration: 4.5,
+        color: preset.color,
+      });
+      commitClips((prev) => [...prev, clip]);
+      setSelectedClipId(clip.id);
+      notifyStatus(`Elemento "${preset.label}" adicionado`);
+    },
+    [commitClips, notifyStatus]
+  );
+
+  const addSynthAudioToTimeline = useCallback(
+    (id: AudioSynthId) => {
+      const def = AUDIO_SYNTH_LIBRARY.find((a) => a.id === id)!;
+      const clip = makeBaseClip({
+        track: 'audio',
+        name: def.name,
+        kind: 'audio',
+        synthId: def.id,
+        start: def.category === 'sfx' ? playheadRef.current : 0,
+        duration: def.duration,
+        color: def.color,
+        volume: def.category === 'sfx' ? 0.55 : 0.42,
+        waveform: def.waveform,
+      });
+      commitClips((prev) => [...prev, clip]);
+      setSelectedClipId(clip.id);
+      notifyStatus(`Áudio "${def.name}" adicionado`);
+    },
+    [commitClips, notifyStatus]
+  );
+
+  const addRepoMusicToTimeline = useCallback(
+    (track: RepoMusicTrack) => {
+      const dur = repoMusicDurations[track.id] || 12;
+      const folderColors: Record<string, string> = {
+        lofi: '#0ea5e9',
+        eletronica: '#8b5cf6',
+        cinema: '#f59e0b',
+        ambiente: '#10b981',
+      };
+      const color = folderColors[track.folder.toLowerCase()] ?? '#10b981';
+      const clip = makeBaseClip({
+        track: 'audio',
+        name: track.name,
+        kind: 'audio',
+        assetId: track.id,
+        sourceUrl: track.url,
+        start: 0,
+        duration: dur,
+        color,
+        volume: 0.55,
+        fadeOut: Math.min(1.0, dur * 0.15),
+        waveform: makeTrackWaveform(track.id),
+      });
+      commitClips((prev) => [...prev, clip]);
+      setSelectedClipId(clip.id);
+      notifyStatus(`MP3 "${track.name}" adicionado à timeline`);
+    },
+    [commitClips, notifyStatus, repoMusicDurations]
+  );
+
+  const togglePreviewRepoMusic = useCallback(
+    (track: RepoMusicTrack) => {
+      audioEngineRef.current?.stopAll();
+      setPreviewingAudioId(null);
+
+      if (previewingRepoUrl === track.url) {
+        repoPreviewAudioRef.current?.pause();
+        setPreviewingRepoUrl(null);
+        return;
+      }
+
+      if (!repoPreviewAudioRef.current) {
+        const el = new Audio();
+        el.addEventListener('ended', () => setPreviewingRepoUrl(null));
+        repoPreviewAudioRef.current = el;
+      }
+      const el = repoPreviewAudioRef.current;
+      el.pause();
+      el.src = track.url;
+      el.currentTime = 0;
+      el.volume = 0.65;
+      void el.play().catch(() => {
+        setPreviewingRepoUrl(null);
+        notifyStatus(`Não foi possível reproduzir "${track.name}"`);
+      });
+      setPreviewingRepoUrl(track.url);
+    },
+    [notifyStatus, previewingRepoUrl]
+  );
+
+  const applyTemplate = useCallback(
+    (tpl: (typeof VIDEO_TEMPLATES)[number]) => {
+      setIsPlaying(false);
+      const nextClips = tpl.build();
+      const prevProject = projectRef.current;
+      const nextHistory = [...historyRef.current.slice(-39), prevProject.clips];
+      const nextProject: AlphaPlayerProject = {
+        ...prevProject,
+        name: tpl.name,
+        aspectRatio: tpl.aspectRatio,
+        clips: nextClips,
+        updatedAt: Date.now(),
+      };
+      historyRef.current = nextHistory;
+      futureRef.current = [];
+      projectRef.current = nextProject;
+      setHistory(nextHistory);
+      setFuture([]);
+      setProject(nextProject);
+      setPlayhead(0);
+      setSelectedClipId(nextClips[0]?.id ?? null);
+      onDirtyChange?.(true);
+      notifyStatus(`Modelo "${tpl.name}" carregado`);
+    },
+    [notifyStatus, onDirtyChange]
+  );
+
+  const applyTransitionToSelected = useCallback(
+    (tId: TransitionId) => {
+      const target =
+        selectedClip ??
+        projectRef.current.clips.find(
+          (c) => c.track === 'video' && playheadRef.current >= c.start && playheadRef.current < c.start + c.duration
+        );
+      if (!target) {
+        notifyStatus('Selecione um clipe de vídeo primeiro');
+        return;
+      }
+      commitClips((prev) =>
+        prev.map((c) => (c.id === target.id ? { ...c, transitionIn: tId } : c))
+      );
+      setSelectedClipId(target.id);
+      notifyStatus(`Transição: ${TRANSITION_LABELS[tId]}`);
+    },
+    [commitClips, notifyStatus, selectedClip]
+  );
+
+  const applyFilterToSelected = useCallback(
+    (fId: FilterPresetId) => {
+      setLastPickedFilter(fId);
+      const target =
+        (selectedClip && selectedClip.track !== 'audio' ? selectedClip : null) ??
+        projectRef.current.clips.find(
+          (c) => c.track === 'video' && playheadRef.current >= c.start && playheadRef.current < c.start + c.duration
+        );
+      if (!target) {
+        notifyStatus('Selecione um clipe de vídeo ou cena');
+        return;
+      }
+      commitClips((prev) =>
+        prev.map((c) => (c.id === target.id ? { ...c, filter: fId } : c))
+      );
+      setSelectedClipId(target.id);
+      notifyStatus(`Filtro: ${FILTER_PRESETS[fId].label}`);
+    },
+    [commitClips, notifyStatus, selectedClip]
+  );
+
+  const applyFilterToAllVideoClips = useCallback(
+    (fId: FilterPresetId) => {
+      const visualClips = projectRef.current.clips.filter(
+        (c) => c.kind === 'video' || c.kind === 'image' || c.kind === 'scene'
+      );
+      if (visualClips.length === 0) {
+        notifyStatus('Nenhum clipe de vídeo ou cena na linha do tempo');
+        return;
+      }
+      commitClips((prev) =>
+        prev.map((c) =>
+          c.kind === 'video' || c.kind === 'image' || c.kind === 'scene'
+            ? { ...c, filter: fId }
+            : c
+        )
+      );
+      notifyStatus(
+        `Filtro "${FILTER_PRESETS[fId].label}" aplicado em ${visualClips.length} ${visualClips.length === 1 ? 'clipe' : 'clipes'}`
+      );
+    },
+    [commitClips, notifyStatus]
+  );
+
+  // Real Screen / Camera / Voice Recording via MediaRecorder
+  const startRecording = useCallback(
+    async (mode: 'screen' | 'camera' | 'audio') => {
+      setRecordError(null);
+      try {
+        let stream: MediaStream;
+        if (mode === 'screen') {
+          stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        } else if (mode === 'camera') {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        } else {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+        mediaStreamRef.current = stream;
+        const mime = mode === 'audio' ? 'audio/webm' : 'video/webm';
+        const recorder = new MediaRecorder(
+          stream,
+          MediaRecorder.isTypeSupported(mime) ? { mimeType: mime } : undefined
+        );
+        const chunks: Blob[] = [];
+        const startedAt = Date.now();
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.onstop = () => {
+          const dur = Math.max(1, Number(((Date.now() - startedAt) / 1000).toFixed(1)));
+          const blob = new Blob(chunks, { type: mime });
+          const url = URL.createObjectURL(blob);
+          const id = uid('rec');
+          if (mode === 'audio') {
+            const aud = new Audio(url);
+            audioCacheRef.current.set(id, aud);
+            const asset: MediaAsset = {
+              id,
+              name: `Gravação de Voz (${dur}s)`,
+              kind: 'audio',
+              duration: dur,
+              url,
+              color: '#10b981',
+              waveform: Array.from({ length: 32 }, () => 0.25 + Math.random() * 0.65),
+            };
+            setAssets((p) => [asset, ...p]);
+            addAssetToTimeline(asset);
+          } else {
+            const vid = document.createElement('video');
+            vid.src = url;
+            vid.preload = 'metadata';
+            videoCacheRef.current.set(id, vid);
+            const asset: MediaAsset = {
+              id,
+              name: `${mode === 'screen' ? 'Captura de Tela' : 'Webcam'} (${dur}s)`,
+              kind: 'video',
+              duration: dur,
+              url,
+              color: '#7c5cff',
+            };
+            setAssets((p) => [asset, ...p]);
+            addAssetToTimeline(asset);
+          }
+          stream.getTracks().forEach((t) => t.stop());
+          mediaStreamRef.current = null;
+          setRecordingMode(null);
+          setRecordSeconds(0);
+        };
+        recorder.start();
+        mediaRecorderRef.current = recorder;
+        setRecordingMode(mode);
+        setRecordSeconds(0);
+      } catch {
+        setRecordError('Permissão negada ou dispositivo indisponível neste navegador.');
+      }
+    },
+    [addAssetToTimeline]
+  );
+
+  const stopRecording = useCallback(() => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!recordingMode) return;
+    const t = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [recordingMode]);
+
+  // Real client-side MP4 (WebCodecs H.264/AAC) & WebM Exporter (Sony Vegas Render As)
+  const runExport = useCallback(async () => {
+    setExportError(null);
+    setExportResult(null);
+    exportCancelRef.current = false;
+    setIsPlaying(false);
+    setExporting(true);
+    setExportProgress(0);
+    setExportStage('Iniciando renderizador…');
+
+    try {
+      const ratio = ASPECT_RATIOS[projectRef.current.aspectRatio];
+      const scaleMap: Record<ExportResolution, number> = {
+        '480p': 0.66,
+        '720p': 1,
+        '1080p': 1.5,
+        '1440p': 2,
+      };
+      const k = scaleMap[exportRes];
+      const w = Math.round((ratio.w * k) / 2) * 2;
+      const h = Math.round((ratio.h * k) / 2) * 2;
+
+      const cur = projectRef.current;
+      const useLoop =
+        exportLoopOnly &&
+        typeof cur.loopStart === 'number' &&
+        typeof cur.loopEnd === 'number' &&
+        cur.loopEnd > cur.loopStart + 0.2;
+      const startSec = useLoop && cur.loopStart != null ? cur.loopStart : 0;
+      const endSec = useLoop && cur.loopEnd != null ? cur.loopEnd : totalDuration;
+
+      const res = await exportProjectToVideo({
+        format: exportFormat,
+        width: w,
+        height: h,
+        fps: exportFps,
+        bitrateMbps: exportBitrate,
+        startSec,
+        endSec,
+        includeAudio: exportIncludeAudio,
+        bgColor: cur.bgColor,
+        clips: cur.clips,
+        assets,
+        images: imageCacheRef.current,
+        videos: videoCacheRef.current,
+        trackSettings: cur.trackSettings ?? DEFAULT_TRACK_SETTINGS,
+        onProgress: ({ percent, stage }) => {
+          setExportProgress(percent);
+          setExportStage(stage);
+        },
+        shouldCancel: () => exportCancelRef.current,
+      });
+
+      setExportResult(res);
+      setExporting(false);
+      notifyStatus(`Vídeo exportado em .${res.ext.toUpperCase()}`);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'EXPORT_CANCELLED') {
+        setExporting(false);
+        setExportStage('Cancelado');
+        return;
+      }
+      setExportError(err instanceof Error ? err.message : 'Erro ao exportar vídeo.');
+      setExporting(false);
+    }
+  }, [
+    assets,
+    exportBitrate,
+    exportFormat,
+    exportFps,
+    exportIncludeAudio,
+    exportLoopOnly,
+    exportRes,
+    notifyStatus,
+    totalDuration,
+  ]);
+
+  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    scrubbingRef.current = true;
+    const scroller = timelineScrollRef.current;
+    if (!scroller) return;
+    const rect = scroller.getBoundingClientRect();
+    const x = e.clientX - rect.left + scroller.scrollLeft - 152;
+    setPlayhead(Math.max(0, Math.min(totalDuration + 4, x / pxPerSec)));
+  };
+
+  const handleNewProject = () => {
+    const fresh = createDefaultProject();
+    setProject(fresh);
+    setSelectedClipId(fresh.clips[0]?.id ?? null);
+    setHistory([]);
+    setFuture([]);
+    setPlayhead(0);
+    setIsPlaying(false);
+    onDirtyChange?.(false);
+    notifyStatus('Novo projeto iniciado');
+  };
+
+  const tickMarks = useMemo(() => {
+    const step = pxPerSec < 36 ? 5 : pxPerSec < 75 ? 2 : 1;
+    const maxSec = Math.ceil(totalDuration + 8);
+    const out: number[] = [];
+    for (let s = 0; s <= maxSec; s += step) out.push(s);
+    return out;
+  }, [pxPerSec, totalDuration]);
+
+  return (
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[#14151b] text-[#f1f2f6] select-none">
+      {/* Top Studio Bar */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-[#2a2c38] bg-[#191a22] px-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#7c5cff] text-white">
+            <Clapperboard className="h-4 w-4" />
+          </div>
+          <input
+            type="text"
+            value={project.name}
+            onChange={(e) => {
+              setProject((p) => ({ ...p, name: e.target.value }));
+              onDirtyChange?.(true);
+            }}
+            aria-label="Nome do projeto"
+            className="w-44 truncate rounded border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-[#f1f2f6] focus:border-[#7c5cff] focus:bg-[#232530] focus:outline-none sm:w-56"
+          />
+          <button
+            type="button"
+            onClick={handleNewProject}
+            title="Novo projeto"
+            className="rounded px-2 py-1 text-xs font-medium text-[#a3a7b8] transition-colors hover:bg-[#252734] hover:text-white whitespace-nowrap shrink-0"
+          >
+            Novo
+          </button>
+          {statusNote && (
+            <span className="hidden text-xs text-[#a5b4fc] md:inline whitespace-nowrap">
+              · {statusNote}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          {/* Aspect Ratio Picker */}
+          <div className="hidden items-center gap-0.5 rounded-md border border-[#2d2f3c] bg-[#14151b] p-0.5 lg:flex">
+            {(Object.keys(ASPECT_RATIOS) as AspectRatioId[]).map((ratio) => (
+              <button
+                key={ratio}
+                type="button"
+                onClick={() => {
+                  setProject((p) => ({ ...p, aspectRatio: ratio }));
+                  onDirtyChange?.(true);
+                }}
+                title={ASPECT_RATIOS[ratio].desc}
+                className={`rounded px-2 py-1 text-[11px] font-medium tabular-nums transition-colors whitespace-nowrap ${
+                  project.aspectRatio === ratio
+                    ? 'bg-[#7c5cff] text-white'
+                    : 'text-[#a3a7b8] hover:text-white'
+                }`}
+              >
+                {ratio}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={history.length === 0}
+            title="Desfazer (Ctrl+Z)"
+            className="rounded p-1.5 text-[#c8cbd8] transition-colors hover:bg-[#252734] disabled:opacity-35"
+          >
+            <Undo2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleRedo}
+            disabled={future.length === 0}
+            title="Refazer (Ctrl+Y)"
+            className="rounded p-1.5 text-[#c8cbd8] transition-colors hover:bg-[#252734] disabled:opacity-35"
+          >
+            <Redo2 className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            title="Salvar localmente (Ctrl+S)"
+            className="flex items-center gap-1.5 rounded-md border border-[#323544] bg-[#22242e] px-2.5 py-1.5 text-xs font-medium text-[#e6e8f0] transition-colors hover:bg-[#2b2d3a] whitespace-nowrap shrink-0"
+          >
+            <Save className="h-3.5 w-3.5" />
+            <span>Salvar</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setExportResult(null);
+              setExportError(null);
+              setExportOpen(true);
+            }}
+            className="flex items-center gap-1.5 rounded-md bg-[#7c5cff] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#6a48f5] whitespace-nowrap shrink-0"
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Exportar MP4</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Middle Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Left Navigation Rail */}
+        <nav className="flex w-[68px] shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-[#2a2c38] bg-[#181921] py-2">
+          {LEFT_NAV.map((item) => {
+            const active = activeTab === item.id && drawerOpen;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (activeTab === item.id && drawerOpen) setDrawerOpen(false);
+                  else {
+                    setActiveTab(item.id);
+                    setDrawerOpen(true);
+                  }
+                }}
+                className={`flex w-14 flex-col items-center gap-1 rounded-lg py-2 text-[10px] font-medium transition-colors ${
+                  active
+                    ? 'bg-[#2a283d] text-[#c4b5fd]'
+                    : 'text-[#9ea3b5] hover:bg-[#22242f] hover:text-white'
+                }`}
+              >
+                {item.icon}
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Left Contextual Drawer */}
+        {drawerOpen && (
+          <aside className="flex w-[256px] shrink-0 flex-col border-r border-[#2a2c38] bg-[#1d1e27]">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#2a2c38] px-3">
+              <span className="text-xs font-semibold text-[#e6e8f0]">
+                {LEFT_NAV.find((n) => n.id === activeTab)?.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Recolher painel"
+                className="rounded p-1 text-[#9ea3b5] hover:bg-[#282a36] hover:text-white"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3">
+              {activeTab === 'media' && (
+                <div className="flex flex-col gap-3">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="video/*,image/*,audio/*"
+                    onChange={(e) => {
+                      ingestFiles(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="flex w-full items-center justify-center gap-2 rounded-md bg-[#7c5cff] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#6a48f5]"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>Importar mídia</span>
+                  </button>
+                  <div
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      ingestFiles(e.dataTransfer.files);
+                    }}
+                    className="rounded-md border border-dashed border-[#3a3d4d] bg-[#16171f] px-3 py-3 text-center text-[11px] text-[#9ea3b5]"
+                  >
+                    Arraste vídeos, imagens ou áudios do computador aqui
+                  </div>
+
+                  {assets.length > 0 && (
+                    <div className="flex flex-col gap-1.5">
+                      <p className="text-[11px] font-medium text-[#8d92a5]">Seus arquivos</p>
+                      {assets.map((asset) => (
+                        <div
+                          key={asset.id}
+                          className="flex items-center justify-between gap-2 rounded-md border border-[#2f313f] bg-[#242632] p-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-medium text-[#eceef4]">
+                              {asset.name}
+                            </p>
+                            <p className="text-[10px] text-[#9ea3b5] tabular-nums">
+                              {asset.kind === 'video' ? 'Vídeo' : asset.kind === 'image' ? 'Imagem' : 'Áudio'} · {asset.duration}s
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => addAssetToTimeline(asset)}
+                            title="Adicionar à linha do tempo"
+                            className="rounded bg-[#7c5cff] p-1.5 text-white hover:bg-[#6a48f5]"
+                          >
+                            <Plus className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col gap-1.5">
+                    <p className="text-[11px] font-medium text-[#8d92a5]">Cenas animadas prontas</p>
+                    <div className="grid grid-cols-1 gap-2">
+                      {PROCEDURAL_SCENES.map((scene) => (
+                        <button
+                          key={scene.id}
+                          type="button"
+                          onClick={() => addSceneToTimeline(scene.id)}
+                          className="group flex items-center gap-2.5 rounded-md border border-[#2e303e] bg-[#232531] p-1.5 text-left transition-colors hover:border-[#7c5cff]"
+                        >
+                          <div
+                            className="h-10 w-16 shrink-0 rounded"
+                            style={{ background: scene.preview }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-medium text-[#f1f2f6]">
+                              {scene.name}
+                            </p>
+                            <p className="text-[10px] text-[#9ea3b5] tabular-nums">
+                              {scene.duration}s · Cena
+                            </p>
+                          </div>
+                          <Plus className="h-3.5 w-3.5 shrink-0 text-[#9ea3b5] group-hover:text-white" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'record' && (
+                <div className="flex flex-col gap-2.5">
+                  <p className="text-xs text-[#a3a7b8]">
+                    Capture diretamente no navegador e insira na linha do tempo.
+                  </p>
+                  {recordingMode ? (
+                    <div className="flex flex-col gap-3 rounded-md border border-[#dc2626]/50 bg-[#2a191b] p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-[#fca5a5]">
+                          Gravando {recordingMode === 'screen' ? 'tela' : recordingMode === 'camera' ? 'câmera' : 'áudio'}
+                        </span>
+                        <span className="font-mono text-xs tabular-nums text-white">
+                          {formatTimecode(recordSeconds)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={stopRecording}
+                        className="flex items-center justify-center gap-2 rounded-md bg-[#dc2626] px-3 py-2 text-xs font-semibold text-white hover:bg-[#b91c1c]"
+                      >
+                        <Square className="h-3.5 w-3.5 fill-current" />
+                        <span>Parar e adicionar</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void startRecording('screen')}
+                        className="flex items-center gap-3 rounded-md border border-[#2f3241] bg-[#242632] p-3 text-left transition-colors hover:border-[#7c5cff]"
+                      >
+                        <Monitor className="h-5 w-5 shrink-0 text-[#a5b4fc]" />
+                        <div>
+                          <p className="text-xs font-semibold text-white">Gravar tela</p>
+                          <p className="text-[11px] text-[#9ea3b5]">Janela, aba ou monitor</p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void startRecording('camera')}
+                        className="flex items-center gap-3 rounded-md border border-[#2f3241] bg-[#242632] p-3 text-left transition-colors hover:border-[#7c5cff]"
+                      >
+                        <Camera className="h-5 w-5 shrink-0 text-[#38bdf8]" />
+                        <div>
+                          <p className="text-xs font-semibold text-white">Gravar câmera</p>
+                          <p className="text-[11px] text-[#9ea3b5]">Webcam + microfone</p>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void startRecording('audio')}
+                        className="flex items-center gap-3 rounded-md border border-[#2f3241] bg-[#242632] p-3 text-left transition-colors hover:border-[#7c5cff]"
+                      >
+                        <Mic className="h-5 w-5 shrink-0 text-[#34d399]" />
+                        <div>
+                          <p className="text-xs font-semibold text-white">Gravar narração</p>
+                          <p className="text-[11px] text-[#9ea3b5]">Áudio para a trilha</p>
+                        </div>
+                      </button>
+                    </>
+                  )}
+                  {recordError && (
+                    <p className="rounded-md border border-[#7f1d1d] bg-[#2a1517] p-2.5 text-[11px] text-[#fca5a5]">
+                      {recordError}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {activeTab === 'templates' && (() => {
+                const tQuery = templateQuery.trim().toLowerCase();
+                const visibleTemplates = VIDEO_TEMPLATES.filter((tpl) => {
+                  const matchCat = templateCategory === 'todos' || tpl.category === templateCategory;
+                  const matchQuery =
+                    !tQuery ||
+                    tpl.name.toLowerCase().includes(tQuery) ||
+                    tpl.subtitle.toLowerCase().includes(tQuery);
+                  return matchCat && matchQuery;
+                });
+                return (
+                  <div className="flex flex-col gap-2.5">
+                    <p className="text-[11px] text-[#9ea3b5]">
+                      Substitui a linha do tempo por um modelo pronto editável ({VIDEO_TEMPLATES.length} modelos).
+                    </p>
+                    <input
+                      type="text"
+                      value={templateQuery}
+                      onChange={(e) => setTemplateQuery(e.target.value)}
+                      placeholder="Buscar modelo..."
+                      className="w-full rounded border border-[#2f313f] bg-[#181922] px-2.5 py-1.5 text-[11px] text-[#f1f2f6] placeholder:text-[#6e7386] focus:border-[#7c5cff] focus:outline-none"
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {(Object.keys(TEMPLATE_CATEGORY_LABELS) as TemplateCategoryId[]).map((cat) => {
+                        const active = templateCategory === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setTemplateCategory(cat)}
+                            className={`rounded border px-2 py-1 text-[10px] font-medium transition-colors ${
+                              active
+                                ? 'border-[#7c5cff] bg-[#2f294a] text-white'
+                                : 'border-[#2e303e] bg-[#232531] text-[#b4b8c8] hover:border-[#7c5cff]'
+                            }`}
+                          >
+                            {TEMPLATE_CATEGORY_LABELS[cat]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {visibleTemplates.length === 0 ? (
+                      <p className="py-6 text-center text-[11px] text-[#8d93a8]">
+                        Nenhum modelo encontrado.
+                      </p>
+                    ) : (
+                      visibleTemplates.map((tpl) => (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => applyTemplate(tpl)}
+                          className="group flex flex-col overflow-hidden rounded-md border border-[#2e303e] bg-[#232531] text-left transition-colors hover:border-[#7c5cff]"
+                        >
+                          <div
+                            className="relative flex h-20 w-full items-center justify-center text-sm font-bold text-white"
+                            style={{ background: tpl.preview }}
+                          >
+                            <span className="drop-shadow">{tpl.aspectRatio}</span>
+                            <span className="absolute right-1.5 top-1.5 rounded bg-black/55 px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wide text-white/90">
+                              {TEMPLATE_CATEGORY_LABELS[tpl.category]}
+                            </span>
+                          </div>
+                          <div className="p-2.5">
+                            <p className="text-xs font-semibold text-[#f1f2f6]">{tpl.name}</p>
+                            <p className="text-[11px] text-[#9ea3b5]">{tpl.subtitle}</p>
+                          </div>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                );
+              })()}
+
+              {activeTab === 'text' && (
+                <div className="flex flex-col gap-2">
+                  {TEXT_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => addTextPreset(preset)}
+                      className="group flex items-center justify-between gap-2 rounded-md border border-[#2f313f] bg-[#242632] p-2.5 text-left transition-colors hover:border-[#7c5cff]"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-white">{preset.label}</p>
+                        <p className="truncate text-[11px] text-[#9ea3b5]">
+                          {preset.text} · {TEXT_ANIM_LABELS[preset.textAnim]}
+                        </p>
+                      </div>
+                      <Plus className="h-3.5 w-3.5 shrink-0 text-[#9ea3b5] group-hover:text-white" />
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {activeTab === 'transitions' && (
+                <div className="flex flex-col gap-2">
+                  <p className="text-[11px] text-[#9ea3b5]">
+                    Clique para aplicar na entrada do clipe selecionado.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(Object.keys(TRANSITION_LABELS) as TransitionId[]).map((tId) => {
+                      const active = selectedClip?.transitionIn === tId;
+                      return (
+                        <button
+                          key={tId}
+                          type="button"
+                          onClick={() => applyTransitionToSelected(tId)}
+                          className={`rounded-md border px-2 py-3 text-center text-xs font-medium transition-colors ${
+                            active
+                              ? 'border-[#7c5cff] bg-[#2f294a] text-white'
+                              : 'border-[#2f313f] bg-[#242632] text-[#d5d7e0] hover:border-[#7c5cff]'
+                          }`}
+                        >
+                          {TRANSITION_LABELS[tId]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'filters' && (() => {
+                const normalizedQuery = filterQuery.trim().toLowerCase();
+                const filteredIds = (Object.keys(FILTER_PRESETS) as FilterPresetId[]).filter((fId) => {
+                  const preset = FILTER_PRESETS[fId];
+                  const matchCat = filterCategory === 'todos' || preset.category === filterCategory;
+                  const matchQuery =
+                    !normalizedQuery || preset.label.toLowerCase().includes(normalizedQuery);
+                  return matchCat && matchQuery;
+                });
+                const activeFilterId: FilterPresetId =
+                  selectedClip && selectedClip.track !== 'audio'
+                    ? selectedClip.filter
+                    : lastPickedFilter;
+                return (
+                  <div className="flex flex-col gap-2">
+                    <p className="text-[11px] text-[#9ea3b5]">
+                      {Object.keys(FILTER_PRESETS).length} filtros e LUTs. Clique para aplicar ao clipe selecionado.
+                    </p>
+                    <input
+                      type="text"
+                      value={filterQuery}
+                      onChange={(e) => setFilterQuery(e.target.value)}
+                      placeholder="Buscar filtro..."
+                      className="w-full rounded border border-[#2f313f] bg-[#181922] px-2.5 py-1.5 text-[11px] text-[#f1f2f6] placeholder:text-[#6e7386] focus:border-[#7c5cff] focus:outline-none"
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {(Object.keys(FILTER_CATEGORY_LABELS) as FilterCategoryId[]).map((cat) => {
+                        const active = filterCategory === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setFilterCategory(cat)}
+                            className={`rounded border px-2 py-1 text-[10px] font-medium transition-colors ${
+                              active
+                                ? 'border-[#7c5cff] bg-[#2f294a] text-white'
+                                : 'border-[#2e303e] bg-[#232531] text-[#b4b8c8] hover:border-[#7c5cff]'
+                            }`}
+                          >
+                            {FILTER_CATEGORY_LABELS[cat]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => applyFilterToAllVideoClips(activeFilterId)}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#4c3aa8] bg-[#2a2346] px-2.5 py-1.5 text-[11px] font-medium text-[#e9e5ff] transition-colors hover:border-[#7c5cff] hover:bg-[#382d61]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Aplicar “{FILTER_PRESETS[activeFilterId].label}” em todos
+                    </button>
+                    {filteredIds.length === 0 ? (
+                      <p className="py-6 text-center text-[11px] text-[#8d93a8]">
+                        Nenhum filtro encontrado.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        {filteredIds.map((fId) => {
+                          const preset = FILTER_PRESETS[fId];
+                          const active = selectedClip?.filter === fId;
+                          return (
+                            <button
+                              key={fId}
+                              type="button"
+                              onClick={() => applyFilterToSelected(fId)}
+                              className={`overflow-hidden rounded-md border text-left transition-colors ${
+                                active
+                                  ? 'border-[#7c5cff] bg-[#2f294a]'
+                                  : 'border-[#2f313f] bg-[#242632] hover:border-[#7c5cff]'
+                              }`}
+                            >
+                              <div className="relative h-12 w-full" style={{ background: preset.preview }}>
+                                <span className="absolute bottom-1 right-1 rounded bg-black/55 px-1 py-0.5 text-[8px] font-medium uppercase text-white/85">
+                                  {FILTER_CATEGORY_LABELS[preset.category]}
+                                </span>
+                              </div>
+                              <p className="truncate px-2 py-1.5 text-[11px] font-medium text-[#eceef4]">
+                                {preset.label}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {activeTab === 'music' && (() => {
+                const folders = Array.from(new Set(repoMusic.map((m) => m.folder))).sort((a, b) =>
+                  a.localeCompare(b, 'pt-BR')
+                );
+                const visibleRepoTracks = repoMusic.filter(
+                  (m) => repoMusicFolder === 'todas' || m.folder === repoMusicFolder
+                );
+                return (
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-semibold text-[#eceef4]">
+                            Músicas MP3 do repositório
+                          </p>
+                          <p className="truncate text-[10px] text-[#9ea3b5]">
+                            Pasta: public/music ({repoMusic.length}{' '}
+                            {repoMusic.length === 1 ? 'arquivo' : 'arquivos'})
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void fetchRepoMusic(true)}
+                          disabled={repoMusicLoading}
+                          title="Buscar novamente arquivos MP3 na pasta public/music"
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-[#2f313f] bg-[#242632] text-[#d5d7e0] transition-colors hover:border-[#7c5cff] hover:text-white disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${repoMusicLoading ? 'animate-spin' : ''}`}
+                          />
+                        </button>
+                      </div>
+
+                      {folders.length > 1 && (
+                        <div className="flex flex-wrap gap-1">
+                          {['todas', ...folders].map((f) => {
+                            const active = repoMusicFolder === f;
+                            return (
+                              <button
+                                key={f}
+                                type="button"
+                                onClick={() => setRepoMusicFolder(f)}
+                                className={`rounded border px-2 py-0.5 text-[10px] font-medium capitalize transition-colors ${
+                                  active
+                                    ? 'border-[#10b981] bg-[#14332a] text-[#d1fae5]'
+                                    : 'border-[#2e303e] bg-[#232531] text-[#b4b8c8] hover:border-[#10b981]'
+                                }`}
+                              >
+                                {f === 'todas' ? 'Todas' : f}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {repoMusicError && (
+                        <p className="rounded border border-[#7f1d1d] bg-[#2a1517] px-2.5 py-2 text-[10px] text-[#fca5a5]">
+                          {repoMusicError}
+                        </p>
+                      )}
+
+                      {repoMusicLoading && repoMusic.length === 0 ? (
+                        <p className="py-3 text-center text-[11px] text-[#9ea3b5]">
+                          Buscando arquivos MP3…
+                        </p>
+                      ) : visibleRepoTracks.length === 0 ? (
+                        <p className="rounded border border-[#2f313f] bg-[#1d1f29] px-2.5 py-2.5 text-[10px] text-[#9ea3b5]">
+                          Nenhum arquivo .mp3 encontrado em <code className="text-[#d5d7e0]">public/music</code>.
+                        </p>
+                      ) : (
+                        <div className="flex flex-col gap-1.5">
+                          {visibleRepoTracks.map((m) => {
+                            const playingThis = previewingRepoUrl === m.url;
+                            const dur = repoMusicDurations[m.id];
+                            return (
+                              <div
+                                key={m.id}
+                                className="flex items-center gap-2 rounded-md border border-[#2f313f] bg-[#242632] p-2"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => togglePreviewRepoMusic(m)}
+                                  title={playingThis ? 'Parar prévia' : 'Ouvir MP3'}
+                                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded text-white transition-colors ${
+                                    playingThis
+                                      ? 'bg-[#10b981]'
+                                      : 'bg-[#323544] hover:bg-[#10b981]'
+                                  }`}
+                                >
+                                  {playingThis ? (
+                                    <Pause className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Play className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-xs font-medium text-[#eceef4]">
+                                    {m.name}
+                                  </p>
+                                  <p className="truncate text-[10px] text-[#9ea3b5] tabular-nums">
+                                    MP3 · {m.folder}
+                                    {dur ? ` · ${dur}s` : ''} · {formatMusicSize(m.sizeBytes)}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => addRepoMusicToTimeline(m)}
+                                  title="Adicionar MP3 à trilha de áudio"
+                                  className="rounded bg-[#10b981] p-1.5 text-white hover:bg-[#059669]"
+                                >
+                                  <Plus className="h-3 w-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="border-t border-[#2d2f3c] pt-2.5">
+                      <p className="mb-1.5 text-[11px] font-semibold text-[#eceef4]">
+                        Trilhas e efeitos sintetizados
+                      </p>
+                      <div className="flex flex-col gap-1.5">
+                        {AUDIO_SYNTH_LIBRARY.map((a) => {
+                          const playingThis = previewingAudioId === a.id;
+                          return (
+                            <div
+                              key={a.id}
+                              className="flex items-center gap-2 rounded-md border border-[#2f313f] bg-[#242632] p-2"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (repoPreviewAudioRef.current) {
+                                    repoPreviewAudioRef.current.pause();
+                                    setPreviewingRepoUrl(null);
+                                  }
+                                  if (playingThis) {
+                                    audioEngineRef.current?.stopAll();
+                                    setPreviewingAudioId(null);
+                                  } else {
+                                    audioEngineRef.current?.startLoop(a.id, 0.45);
+                                    setPreviewingAudioId(a.id);
+                                  }
+                                }}
+                                title={playingThis ? 'Parar prévia' : 'Ouvir prévia'}
+                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-[#323544] text-white hover:bg-[#7c5cff]"
+                              >
+                                {playingThis ? (
+                                  <Pause className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Play className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-medium text-[#eceef4]">{a.name}</p>
+                                <p className="text-[10px] text-[#9ea3b5] tabular-nums">
+                                  {a.category === 'music' ? `Música · ${a.bpm} BPM` : 'Efeito SFX'} · {a.duration}s
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => addSynthAudioToTimeline(a.id)}
+                                title="Adicionar à trilha de áudio"
+                                className="rounded bg-[#7c5cff] p-1.5 text-white hover:bg-[#6a48f5]"
+                              >
+                                <Plus className="h-3 w-3" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {activeTab === 'elements' && (
+                <div className="flex flex-col gap-2">
+                  {STICKER_PRESETS.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => addStickerPreset(st)}
+                      className="group flex items-center justify-between gap-2 rounded-md border border-[#2f313f] bg-[#242632] p-2.5 text-left transition-colors hover:border-[#7c5cff]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className="h-6 w-6 shrink-0 rounded"
+                          style={{ backgroundColor: st.color }}
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-white">{st.label}</p>
+                          <p className="truncate text-[11px] text-[#9ea3b5]">{st.desc}</p>
+                        </div>
+                      </div>
+                      <Plus className="h-3.5 w-3.5 shrink-0 text-[#9ea3b5] group-hover:text-white" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Center Video Preview Stage */}
+        <main className="flex min-w-0 flex-1 flex-col bg-[#0e0f14]">
+          <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+            <canvas
+              ref={canvasRef}
+              width={aspectInfo.w}
+              height={aspectInfo.h}
+              onClick={() => setIsPlaying((p) => !p)}
+              className="max-h-full max-w-full cursor-pointer rounded border border-[#2a2c38] bg-black shadow-2xl"
+              style={{
+                aspectRatio: `${aspectInfo.w} / ${aspectInfo.h}`,
+              }}
+            />
+          </div>
+
+          {/* Playback Transport Strip (SMPTE + J/K/L Shuttle + Live Stereo VU Meter) */}
+          <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-t border-[#262834] bg-[#16171f] px-3">
+            <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums text-[#cfd2df]">
+              <span title="Timecode SMPTE (HH:MM:SS;FF)" className="text-white">
+                {formatTimecodeSMPTE(playhead, project.fps || 30)}
+              </span>
+              <span className="hidden text-[#6c7082] md:inline">/</span>
+              <span className="hidden text-[#8e92a6] md:inline">
+                {formatTimecodeSMPTE(totalDuration, project.fps || 30)}
+              </span>
+              {isPlaying && shuttleRate !== 1 && (
+                <span className="rounded bg-[#d97706]/25 px-1.5 py-0.5 text-[10px] font-bold text-[#fbbf24]">
+                  {shuttleRate > 0 ? `+${shuttleRate}x` : `${shuttleRate}x`}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setShuttleRate((r) => (r > 0 ? -1 : r === -1 ? -2 : -4));
+                  setIsPlaying(true);
+                }}
+                title="Reverter / Shuttle J"
+                className="rounded px-1.5 py-1 font-mono text-[10px] font-bold text-[#a3a7b8] hover:bg-[#252734] hover:text-white"
+              >
+                J
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlayhead((p) => Math.max(0, p - 5))}
+                title="Voltar 5s"
+                className="rounded p-1.5 text-[#c8cbd8] hover:bg-[#252734] hover:text-white"
+              >
+                <SkipBack className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShuttleRate(1);
+                  if (!isPlaying && playhead >= totalDuration - 0.05) setPlayhead(0);
+                  setIsPlaying((p) => !p);
+                }}
+                title="Reproduzir / Pausar (Espaço ou K)"
+                className="flex h-8 w-8 items-center justify-center rounded-full bg-[#f1f2f6] text-[#11131a] transition-colors hover:bg-white"
+              >
+                {isPlaying ? (
+                  <Pause className="h-4 w-4 fill-current" />
+                ) : (
+                  <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlayhead((p) => Math.min(totalDuration, p + 5))}
+                title="Avançar 5s"
+                className="rounded p-1.5 text-[#c8cbd8] hover:bg-[#252734] hover:text-white"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShuttleRate((r) => (r < 0 ? 1 : r === 1 ? 2 : 4));
+                  setIsPlaying(true);
+                }}
+                title="Acelerar / Shuttle L"
+                className="rounded px-1.5 py-1 font-mono text-[10px] font-bold text-[#a3a7b8] hover:bg-[#252734] hover:text-white"
+              >
+                L
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <VegasVuMeter levelL={vuLevels.l} levelR={vuLevels.r} />
+              <button
+                type="button"
+                onClick={() => setLoopEnabled((v) => !v)}
+                title={hasLoopRegion ? 'Repetir Loop Region (I/O)' : 'Repetir reprodução'}
+                className={`rounded p-1.5 transition-colors ${
+                  loopEnabled ? 'bg-[#2f294a] text-[#fbbf24]' : 'text-[#9ea3b5] hover:bg-[#252734] hover:text-white'
+                }`}
+              >
+                <Repeat className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setGlobalMuted((v) => !v)}
+                title={globalMuted ? 'Ativar áudio' : 'Silenciar tudo'}
+                className={`rounded p-1.5 transition-colors ${
+                  globalMuted ? 'bg-[#3b1d22] text-[#fca5a5]' : 'text-[#9ea3b5] hover:bg-[#252734] hover:text-white'
+                }`}
+              >
+                {globalMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectorOpen((v) => !v)}
+                title="Alternar painel de propriedades"
+                className="rounded p-1.5 text-[#9ea3b5] hover:bg-[#252734] hover:text-white"
+              >
+                {inspectorOpen ? (
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                ) : (
+                  <PanelRightOpen className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+        </main>
+
+        {/* Right Contextual Properties Inspector (Sony Vegas Pro FX / Keyframes / Audio EQ) */}
+        {inspectorOpen && (
+          <aside className="flex w-[268px] shrink-0 flex-col border-l border-[#2a2c38] bg-[#1d1e27]">
+            <div className="flex h-10 shrink-0 items-center justify-between border-b border-[#2a2c38] px-3">
+              <span className="truncate text-xs font-semibold text-[#e6e8f0]">
+                {selectedClip ? selectedClip.name : 'Propriedades'}
+              </span>
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[#8e92a6]" />
+            </div>
+
+            {selectedClip ? (
+              <>
+                <div className="flex shrink-0 border-b border-[#2a2c38] px-1 pt-1.5">
+                  {(
+                    [
+                      { id: 'edit', label: 'Editar' },
+                      { id: 'color', label: 'Cor' },
+                      { id: 'fx', label: 'FX' },
+                      { id: 'fade', label: 'Fade' },
+                      { id: 'audio', label: 'Áudio' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setInspectorTab(tab.id)}
+                      className={`flex-1 border-b-2 pb-1.5 text-[10px] font-semibold transition-colors ${
+                        inspectorTab === tab.id
+                          ? tab.id === 'fx'
+                            ? 'border-[#f59e0b] text-[#fbbf24]'
+                            : tab.id === 'audio'
+                              ? 'border-[#38bdf8] text-[#7dd3fc]'
+                              : 'border-[#7c5cff] text-white'
+                          : 'border-transparent text-[#8e92a6] hover:text-[#d5d7e0]'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-3 text-xs">
+                  {inspectorTab === 'edit' && (
+                    <>
+                      {selectedClip.kind === 'text' && (
+                        <>
+                          <label className="flex flex-col gap-1">
+                            <span className="text-[11px] text-[#9ea3b5]">Texto principal</span>
+                            <textarea
+                              rows={2}
+                              value={selectedClip.text ?? ''}
+                              onChange={(e) => updateClipLive(selectedClip.id, { text: e.target.value })}
+                              className="rounded border border-[#323544] bg-[#14151c] px-2 py-1.5 text-xs text-white focus:border-[#7c5cff] focus:outline-none"
+                            />
+                          </label>
+                          {selectedClip.textStyle === 'lowerThird' && (
+                            <label className="flex flex-col gap-1">
+                              <span className="text-[11px] text-[#9ea3b5]">Subtítulo</span>
+                              <input
+                                type="text"
+                                value={selectedClip.subText ?? ''}
+                                onChange={(e) => updateClipLive(selectedClip.id, { subText: e.target.value })}
+                                className="rounded border border-[#323544] bg-[#14151c] px-2 py-1 text-xs text-white focus:border-[#7c5cff] focus:outline-none"
+                              />
+                            </label>
+                          )}
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="flex flex-col gap-1">
+                              <span className="text-[11px] text-[#9ea3b5]">Cor</span>
+                              <input
+                                type="color"
+                                value={selectedClip.textColor ?? '#f8fafc'}
+                                onChange={(e) => updateClipLive(selectedClip.id, { textColor: e.target.value })}
+                                className="h-7 w-full cursor-pointer rounded border border-[#323544] bg-[#14151c]"
+                              />
+                            </label>
+                            <label className="flex flex-col gap-1">
+                              <span className="text-[11px] text-[#9ea3b5]">Animação</span>
+                              <select
+                                value={selectedClip.textAnim ?? 'fade'}
+                                onChange={(e) =>
+                                  updateClipLive(selectedClip.id, { textAnim: e.target.value as TextAnimId })
+                                }
+                                className="h-7 rounded border border-[#323544] bg-[#14151c] px-1.5 text-[11px] text-white"
+                              >
+                                {(Object.keys(TEXT_ANIM_LABELS) as TextAnimId[]).map((id) => (
+                                  <option key={id} value={id}>
+                                    {TEXT_ANIM_LABELS[id]}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                          <label className="flex flex-col gap-1">
+                            <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                              <span>Tamanho</span>
+                              <span className="tabular-nums">{selectedClip.fontSize ?? 52}px</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={18}
+                              max={110}
+                              value={selectedClip.fontSize ?? 52}
+                              onChange={(e) =>
+                                updateClipLive(selectedClip.id, { fontSize: Number(e.target.value) })
+                              }
+                              className="accent-[#7c5cff]"
+                            />
+                          </label>
+                        </>
+                      )}
+
+                      {selectedClip.kind !== 'audio' && (
+                        <>
+                          <label className="flex flex-col gap-1">
+                            <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                              <span>Escala</span>
+                              <span className="tabular-nums">{Math.round(selectedClip.scale * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.4}
+                              max={2.4}
+                              step={0.05}
+                              value={selectedClip.scale}
+                              onChange={(e) => updateClipLive(selectedClip.id, { scale: Number(e.target.value) })}
+                              className="accent-[#7c5cff]"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1">
+                            <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                              <span>Posição X</span>
+                              <span className="tabular-nums">{selectedClip.posX}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-45}
+                              max={45}
+                              value={selectedClip.posX}
+                              onChange={(e) => updateClipLive(selectedClip.id, { posX: Number(e.target.value) })}
+                              className="accent-[#7c5cff]"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1">
+                            <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                              <span>Posição Y</span>
+                              <span className="tabular-nums">{selectedClip.posY}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-45}
+                              max={45}
+                              value={selectedClip.posY}
+                              onChange={(e) => updateClipLive(selectedClip.id, { posY: Number(e.target.value) })}
+                              className="accent-[#7c5cff]"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1">
+                            <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                              <span>Opacidade</span>
+                              <span className="tabular-nums">{Math.round(selectedClip.opacity * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.05}
+                              max={1}
+                              step={0.05}
+                              value={selectedClip.opacity}
+                              onChange={(e) => updateClipLive(selectedClip.id, { opacity: Number(e.target.value) })}
+                              className="accent-[#7c5cff]"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1">
+                            <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                              <span>Rotação</span>
+                              <span className="tabular-nums">{selectedClip.rotation}°</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-180}
+                              max={180}
+                              value={selectedClip.rotation}
+                              onChange={(e) => updateClipLive(selectedClip.id, { rotation: Number(e.target.value) })}
+                              className="accent-[#7c5cff]"
+                            />
+                          </label>
+                        </>
+                      )}
+
+                      {(selectedClip.kind === 'video' || selectedClip.kind === 'audio' || selectedClip.kind === 'scene') && (
+                        <>
+                          <label className="flex flex-col gap-1">
+                            <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                              <span>Velocidade</span>
+                              <span className="tabular-nums">{selectedClip.speed.toFixed(2)}x</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.25}
+                              max={4}
+                              step={0.05}
+                              value={selectedClip.speed}
+                              onChange={(e) => updateClipLive(selectedClip.id, { speed: Number(e.target.value) })}
+                              className="accent-[#7c5cff]"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1">
+                            <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                              <span>Volume</span>
+                              <span className="tabular-nums">{Math.round(selectedClip.volume * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1.5}
+                              step={0.05}
+                              value={selectedClip.volume}
+                              onChange={(e) => updateClipLive(selectedClip.id, { volume: Number(e.target.value) })}
+                              className="accent-[#7c5cff]"
+                            />
+                          </label>
+                        </>
+                      )}
+
+                      <div className="flex items-center gap-2 pt-1">
+                        {selectedClip.kind !== 'audio' && (
+                          <button
+                            type="button"
+                            onClick={() => updateClipLive(selectedClip.id, { flipH: !selectedClip.flipH })}
+                            className={`flex-1 rounded border py-1.5 text-[11px] font-medium ${
+                              selectedClip.flipH
+                                ? 'border-[#7c5cff] bg-[#2f294a] text-white'
+                                : 'border-[#323544] bg-[#242632] text-[#c8cbd8]'
+                            }`}
+                          >
+                            Espelhar H
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => updateClipLive(selectedClip.id, { muted: !selectedClip.muted })}
+                          className={`flex-1 rounded border py-1.5 text-[11px] font-medium ${
+                            selectedClip.muted
+                              ? 'border-[#dc2626] bg-[#3b1d22] text-[#fca5a5]'
+                              : 'border-[#323544] bg-[#242632] text-[#c8cbd8]'
+                          }`}
+                        >
+                          {selectedClip.muted ? 'Silenciado' : 'Silenciar'}
+                        </button>
+                      </div>
+
+                      {selectedClip.kind !== 'audio' && (
+                        <VegasKeyframesPanel
+                          clip={selectedClip}
+                          playhead={playhead}
+                          onSeek={(time) => {
+                            setIsPlaying(false);
+                            setPlayhead(time);
+                          }}
+                          onUpdate={(patch) => updateClipLive(selectedClip.id, patch)}
+                        />
+                      )}
+                    </>
+                  )}
+
+                  {inspectorTab === 'color' && (
+                    <>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[#9ea3b5]">Filtro</span>
+                        <select
+                          value={selectedClip.filter}
+                          onChange={(e) =>
+                            updateClipLive(selectedClip.id, { filter: e.target.value as FilterPresetId })
+                          }
+                          className="h-8 rounded border border-[#323544] bg-[#14151c] px-2 text-xs text-white"
+                        >
+                          {(Object.keys(FILTER_PRESETS) as FilterPresetId[]).map((id) => (
+                            <option key={id} value={id}>
+                              {FILTER_PRESETS[id].label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {(
+                        [
+                          { key: 'brightness', label: 'Brilho', min: 20, max: 200, unit: '%' },
+                          { key: 'contrast', label: 'Contraste', min: 20, max: 200, unit: '%' },
+                          { key: 'saturation', label: 'Saturação', min: 0, max: 200, unit: '%' },
+                          { key: 'hueRotate', label: 'Matiz', min: -180, max: 180, unit: '°' },
+                          { key: 'blur', label: 'Desfoque', min: 0, max: 10, unit: 'px' },
+                          { key: 'vignette', label: 'Vinheta', min: 0, max: 100, unit: '%' },
+                        ] as const
+                      ).map((row) => (
+                        <label key={row.key} className="flex flex-col gap-1">
+                          <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                            <span>{row.label}</span>
+                            <span className="tabular-nums">
+                              {selectedClip.adjustments[row.key]}
+                              {row.unit}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={row.min}
+                            max={row.max}
+                            value={selectedClip.adjustments[row.key]}
+                            onChange={(e) =>
+                              updateClipLive(selectedClip.id, {
+                                adjustments: {
+                                  ...selectedClip.adjustments,
+                                  [row.key]: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="accent-[#7c5cff]"
+                          />
+                        </label>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateClipLive(selectedClip.id, {
+                            filter: 'none',
+                            adjustments: { ...DEFAULT_ADJUSTMENTS },
+                          })
+                        }
+                        className="mt-1 flex items-center justify-center gap-1.5 rounded border border-[#323544] bg-[#242632] py-1.5 text-[11px] font-medium text-[#d5d7e0] hover:bg-[#2d303f]"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        <span>Redefinir cor</span>
+                      </button>
+                    </>
+                  )}
+
+                  {inspectorTab === 'fx' && (
+                    <VegasFxPanel
+                      clip={selectedClip}
+                      onUpdate={(patch) => updateClipLive(selectedClip.id, patch)}
+                    />
+                  )}
+
+                  {inspectorTab === 'fade' && (
+                    <>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[#9ea3b5]">Transição de entrada</span>
+                        <select
+                          value={selectedClip.transitionIn}
+                          onChange={(e) =>
+                            updateClipLive(selectedClip.id, { transitionIn: e.target.value as TransitionId })
+                          }
+                          className="h-8 rounded border border-[#323544] bg-[#14151c] px-2 text-xs text-white"
+                        >
+                          {(Object.keys(TRANSITION_LABELS) as TransitionId[]).map((id) => (
+                            <option key={id} value={id}>
+                              {TRANSITION_LABELS[id]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[11px] text-[#9ea3b5]">Curva de Fade (Vegas)</span>
+                        <select
+                          value={selectedClip.fadeCurve ?? 'linear'}
+                          onChange={(e) =>
+                            updateClipLive(selectedClip.id, { fadeCurve: e.target.value as FadeCurveId })
+                          }
+                          className="h-8 rounded border border-[#323544] bg-[#14151c] px-2 text-xs text-white"
+                        >
+                          {(Object.keys(FADE_CURVE_LABELS) as FadeCurveId[]).map((id) => (
+                            <option key={id} value={id}>
+                              {FADE_CURVE_LABELS[id]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                          <span>Fade In</span>
+                          <span className="tabular-nums">{selectedClip.fadeIn.toFixed(1)}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={3}
+                          step={0.1}
+                          value={selectedClip.fadeIn}
+                          onChange={(e) => updateClipLive(selectedClip.id, { fadeIn: Number(e.target.value) })}
+                          className="accent-[#7c5cff]"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <div className="flex justify-between text-[11px] text-[#9ea3b5]">
+                          <span>Fade Out</span>
+                          <span className="tabular-nums">{selectedClip.fadeOut.toFixed(1)}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={3}
+                          step={0.1}
+                          value={selectedClip.fadeOut}
+                          onChange={(e) => updateClipLive(selectedClip.id, { fadeOut: Number(e.target.value) })}
+                          className="accent-[#7c5cff]"
+                        />
+                      </label>
+                    </>
+                  )}
+
+                  {inspectorTab === 'audio' && (
+                    <VegasAudioPanel
+                      clip={selectedClip}
+                      onUpdate={(patch) => updateClipLive(selectedClip.id, patch)}
+                    />
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center p-4 text-center text-xs text-[#8e92a6]">
+                Selecione um clipe na linha do tempo para ajustar cor, movimento, velocidade e áudio.
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
+
+      {/* Bottom Multi-Track Timeline (Sony Vegas Pro Style) */}
+      <section className="flex h-[264px] shrink-0 flex-col border-t border-[#2a2c38] bg-[#171820]">
+        {/* Timeline Toolbar */}
+        <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-[#252734] px-2.5">
+          <div className="flex items-center gap-0.5 whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => handleSplitAtPlayhead(false)}
+              title="Dividir clipe selecionado na agulha (S)"
+              className="flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-[#d5d7e0] hover:bg-[#252734] hover:text-white"
+            >
+              <Scissors className="h-3.5 w-3.5" />
+              <span>Dividir</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSplitAtPlayhead(true)}
+              title="Dividir todas as trilhas na agulha (Shift+S)"
+              className="hidden items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-[#d5d7e0] hover:bg-[#252734] hover:text-white sm:flex"
+            >
+              <Scissors className="h-3 w-3 text-[#f59e0b]" />
+              <span>Tudo</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDuplicateSelected}
+              disabled={!selectedClip}
+              title="Duplicar clipe (Ctrl+D)"
+              className="flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-[#d5d7e0] hover:bg-[#252734] hover:text-white disabled:opacity-35"
+            >
+              <Copy className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteSelected}
+              disabled={!selectedClip}
+              title="Excluir clipe (Del)"
+              className="flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-[#fca5a5] hover:bg-[#3b1d22] disabled:opacity-35"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+            <span className="mx-1 h-4 w-[1px] bg-[#2a2c38]" />
+            <button
+              type="button"
+              onClick={handleAddMarker}
+              title="Adicionar / remover marcador na agulha (M)"
+              className="flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium text-[#fbbf24] hover:bg-[#2d2518]"
+            >
+              <Flag className="h-3 w-3" />
+              <span className="hidden md:inline">Marcador</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSetLoopIn}
+              title="Definir Loop Region In (I)"
+              className="rounded px-1.5 py-1 font-mono text-[10px] font-bold text-[#fbbf24] hover:bg-[#2d2518]"
+            >
+              [I
+            </button>
+            <button
+              type="button"
+              onClick={handleSetLoopOut}
+              title="Definir Loop Region Out (O)"
+              className="rounded px-1.5 py-1 font-mono text-[10px] font-bold text-[#fbbf24] hover:bg-[#2d2518]"
+            >
+              O]
+            </button>
+            {hasLoopRegion && (
+              <button
+                type="button"
+                onClick={handleClearLoopRegion}
+                title="Limpar Loop Region"
+                className="rounded px-1.5 py-1 text-[10px] text-[#9ea3b5] hover:bg-[#252734] hover:text-white"
+              >
+                ×I/O
+              </button>
+            )}
+            <span className="mx-1 h-4 w-[1px] bg-[#2a2c38]" />
+            <button
+              type="button"
+              onClick={() => setSnapEnabled((v) => !v)}
+              title="Alinhamento magnético"
+              className={`flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                snapEnabled ? 'bg-[#2f294a] text-[#c4b5fd]' : 'text-[#9ea3b5] hover:bg-[#252734]'
+              }`}
+            >
+              <Magnet className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Ímã</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRippleEnabled((v) => !v)}
+              title="Auto-Ripple: mover/excluir desloca clipes seguintes (Ctrl+L)"
+              className={`flex items-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium transition-colors ${
+                rippleEnabled ? 'bg-[#3b2912] text-[#fbbf24]' : 'text-[#9ea3b5] hover:bg-[#252734]'
+              }`}
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Ripple</span>
+            </button>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2 text-[11px] text-[#9ea3b5]">
+            <span className="hidden sm:inline">Zoom</span>
+            <input
+              type="range"
+              min={24}
+              max={160}
+              value={pxPerSec}
+              onChange={(e) => setPxPerSec(Number(e.target.value))}
+              className="w-20 accent-[#7c5cff]"
+            />
+            <button
+              type="button"
+              onClick={() => setPxPerSec(64)}
+              className="rounded px-1.5 py-0.5 text-[11px] text-[#d5d7e0] hover:bg-[#252734]"
+            >
+              Ajustar
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Tracks Grid */}
+        <div
+          ref={timelineScrollRef}
+          className="relative flex-1 overflow-x-auto overflow-y-auto"
+        >
+          <div className="relative min-w-full" style={{ width: `${timelineWidth + 152}px` }}>
+            {/* Time Ruler Row + Loop Region + Diamond Markers */}
+            <div className="sticky top-0 z-20 flex h-7 border-b border-[#262834] bg-[#1a1b24]">
+              <div className="sticky left-0 z-30 flex w-[152px] shrink-0 items-center justify-between border-r border-[#262834] bg-[#1a1b24] px-2 text-[10px] font-semibold text-[#8e92a6]">
+                <span>Trilhas</span>
+                <span className="font-mono text-[9px] text-[#fbbf24]">
+                  {markers.length > 0 ? `${markers.length} ◆` : ''}
+                </span>
+              </div>
+              <div
+                onPointerDown={handleRulerPointerDown}
+                className="relative flex-1 cursor-ew-resize"
+              >
+                {/* Sony Vegas Loop Region Bar */}
+                {hasLoopRegion && project.loopStart != null && project.loopEnd != null && (
+                  <div
+                    style={{
+                      left: `${project.loopStart * pxPerSec}px`,
+                      width: `${Math.max(6, (project.loopEnd - project.loopStart) * pxPerSec)}px`,
+                    }}
+                    className="pointer-events-none absolute top-0 h-1.5 bg-[#f59e0b]/90"
+                  />
+                )}
+
+                {tickMarks.map((s) => (
+                  <div
+                    key={s}
+                    style={{ left: `${s * pxPerSec}px` }}
+                    className="absolute top-0 flex h-full flex-col justify-end border-l border-[#303344] pb-0.5 pl-1 text-[9px] tabular-nums text-[#8e92a6]"
+                  >
+                    <span>{formatTimecode(s).slice(0, 5)}</span>
+                  </div>
+                ))}
+
+                {/* Vegas Diamond Markers */}
+                {markers.map((mk) => (
+                  <button
+                    key={mk.id}
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={() => setPlayhead(mk.time)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      handleRemoveMarker(mk.id);
+                    }}
+                    style={{ left: `${mk.time * pxPerSec}px` }}
+                    title={`${mk.label} (${formatTimecodeSMPTE(mk.time, project.fps || 30)}) · Clique: ir · Botão dir.: remover`}
+                    className="absolute top-0.5 z-30 flex -translate-x-1/2 items-center gap-0.5 rounded bg-[#f59e0b] px-1 py-[1px] text-[8px] font-bold text-black shadow hover:bg-[#fbbf24]"
+                  >
+                    <span>◆</span>
+                    <span>{mk.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Track Rows with Vegas Headers (M/S/Lock + Blend Mode / Volume) */}
+            {TRACK_META.map((track) => {
+              const trackClips = project.clips
+                .filter((c) => c.track === track.id)
+                .sort((a, b) => a.start - b.start);
+              const ts = trackSettings[track.id];
+              const audible = isTrackAudible(track.id, trackSettings);
+
+              // Detect overlapping pairs for Sony Vegas Auto-Crossfade X overlay
+              const overlaps: Array<{ id: string; start: number; width: number }> = [];
+              for (let i = 0; i < trackClips.length; i++) {
+                for (let j = i + 1; j < trackClips.length; j++) {
+                  const a = trackClips[i];
+                  const b = trackClips[j];
+                  const s = Math.max(a.start, b.start);
+                  const e = Math.min(a.start + a.duration, b.start + b.duration);
+                  if (e > s + 0.05) {
+                    overlaps.push({ id: `${a.id}-${b.id}`, start: s, width: e - s });
+                  }
+                }
+              }
+
+              return (
+                <div
+                  key={track.id}
+                  style={{ height: `${Math.max(track.height, 46)}px` }}
+                  className="flex border-b border-[#232530]"
+                >
+                  {/* Vegas Track Control Header */}
+                  <div className="sticky left-0 z-20 flex w-[152px] shrink-0 flex-col justify-center gap-1 border-r border-[#262834] bg-[#1b1c26] px-2">
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex min-w-0 items-center gap-1 text-[10px] font-semibold text-[#cfd2df]">
+                        {track.icon}
+                        <span className="truncate">{track.label}</span>
+                      </div>
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => updateTrackSetting(track.id, { muted: !ts.muted })}
+                          title="Mute (M)"
+                          className={`flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold ${
+                            ts.muted ? 'bg-[#dc2626] text-white' : 'bg-[#262834] text-[#9ea3b5] hover:text-white'
+                          }`}
+                        >
+                          M
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateTrackSetting(track.id, { solo: !ts.solo })}
+                          title="Solo (S)"
+                          className={`flex h-4 w-4 items-center justify-center rounded text-[9px] font-bold ${
+                            ts.solo ? 'bg-[#d97706] text-white' : 'bg-[#262834] text-[#9ea3b5] hover:text-white'
+                          }`}
+                        >
+                          S
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateTrackSetting(track.id, { locked: !ts.locked })}
+                          title={ts.locked ? 'Desbloquear trilha' : 'Bloquear trilha'}
+                          className={`flex h-4 w-4 items-center justify-center rounded ${
+                            ts.locked ? 'bg-[#475569] text-[#fbbf24]' : 'bg-[#262834] text-[#9ea3b5] hover:text-white'
+                          }`}
+                        >
+                          {ts.locked ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {track.id === 'audio' ? (
+                      <div className="flex items-center gap-1.5">
+                        <Volume2 className="h-2.5 w-2.5 shrink-0 text-[#8e92a6]" />
+                        <input
+                          type="range"
+                          min={0}
+                          max={1.5}
+                          step={0.05}
+                          value={ts.volume}
+                          onChange={(e) =>
+                            updateTrackSetting('audio', { volume: Number(e.target.value) })
+                          }
+                          className="h-1 flex-1 accent-[#38bdf8]"
+                        />
+                        <span className="w-7 text-right font-mono text-[8px] tabular-nums text-[#8e92a6]">
+                          {Math.round(ts.volume * 100)}%
+                        </span>
+                      </div>
+                    ) : (
+                      <select
+                        value={ts.blendMode}
+                        onChange={(e) =>
+                          updateTrackSetting(track.id, {
+                            blendMode: e.target.value as BlendModeId,
+                          })
+                        }
+                        title="Modo de composição da trilha (Sony Vegas)"
+                        className="h-4 w-full rounded bg-[#14151c] px-1 text-[9px] text-[#b4b9cc] focus:outline-none"
+                      >
+                        {(Object.keys(BLEND_MODE_LABELS) as BlendModeId[]).map((bm) => (
+                          <option key={bm} value={bm}>
+                            {BLEND_MODE_LABELS[bm]}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {/* Track Lane */}
+                  <div
+                    className={`relative flex-1 bg-[#14151b] ${!audible ? 'opacity-40' : ''}`}
+                    onPointerDown={(e) => {
+                      if (e.target === e.currentTarget) {
+                        setSelectedClipId(null);
+                      }
+                    }}
+                  >
+                    {trackClips.map((clip) => {
+                      const selected = clip.id === selectedClipId;
+                      const widthPx = Math.max(20, clip.duration * pxPerSec);
+                      const hasVegasFx = Boolean(
+                        clip.vegasFx &&
+                          (clip.vegasFx.chromaKey.enabled ||
+                            clip.vegasFx.rgbSplit > 0 ||
+                            clip.vegasFx.scanlines > 0 ||
+                            clip.vegasFx.pixelate > 0 ||
+                            clip.vegasFx.glow > 0 ||
+                            clip.vegasFx.temperature !== 0)
+                      );
+                      const kfs = clip.keyframes ?? [];
+
+                      return (
+                        <div
+                          key={clip.id}
+                          style={{
+                            left: `${clip.start * pxPerSec}px`,
+                            width: `${widthPx}px`,
+                            backgroundColor: clip.color,
+                          }}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setSelectedClipId(clip.id);
+                            if (ts.locked) return;
+                            dragStateRef.current = {
+                              clipId: clip.id,
+                              mode: 'move',
+                              startX: e.clientX,
+                              origStart: clip.start,
+                              origDuration: clip.duration,
+                              origTrimStart: clip.trimStart,
+                            };
+                          }}
+                          className={`group absolute top-1 bottom-1 flex flex-col justify-center overflow-hidden rounded-md px-2 ${
+                            ts.locked ? 'cursor-not-allowed' : 'cursor-grab active:cursor-grabbing'
+                          } ${selected ? 'ring-2 ring-white z-10' : 'opacity-90 hover:opacity-100'}`}
+                        >
+                          {/* Waveform preview for audio clips */}
+                          {clip.kind === 'audio' && clip.waveform && (
+                            <div className="pointer-events-none absolute inset-0 flex items-center gap-[2px] px-1 opacity-40">
+                              {clip.waveform.map((amp, idx) => (
+                                <div
+                                  key={idx}
+                                  style={{ height: `${Math.round(amp * 80)}%` }}
+                                  className="min-w-[2px] flex-1 rounded-full bg-white"
+                                />
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Vegas Fade In/Out Corner Curves */}
+                          {clip.fadeIn > 0 && (
+                            <svg
+                              className="pointer-events-none absolute top-0 bottom-0 left-0 h-full opacity-40"
+                              style={{ width: `${Math.min(widthPx * 0.45, clip.fadeIn * pxPerSec)}px` }}
+                              viewBox="0 0 100 100"
+                              preserveAspectRatio="none"
+                            >
+                              <path d="M0,0 L100,0 Q30,25 0,100 Z" fill="#000" />
+                            </svg>
+                          )}
+                          {clip.fadeOut > 0 && (
+                            <svg
+                              className="pointer-events-none absolute top-0 right-0 bottom-0 h-full opacity-40"
+                              style={{ width: `${Math.min(widthPx * 0.45, clip.fadeOut * pxPerSec)}px` }}
+                              viewBox="0 0 100 100"
+                              preserveAspectRatio="none"
+                            >
+                              <path d="M0,0 L100,0 L100,100 Q70,25 0,0 Z" fill="#000" />
+                            </svg>
+                          )}
+
+                          {/* Opacity / Volume Envelope Line */}
+                          <div
+                            style={{
+                              top: `${Math.round((1 - Math.min(1, clip.kind === 'audio' ? clip.volume : clip.opacity)) * 78 + 10)}%`,
+                            }}
+                            className="pointer-events-none absolute right-0 left-0 h-[1px] bg-white/45"
+                          />
+
+                          <div className="relative z-10 flex items-center justify-between gap-1">
+                            <span className="truncate text-[10px] font-semibold text-white drop-shadow">
+                              {clip.name}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              {clip.speed !== 1 && (
+                                <span className="rounded bg-black/45 px-1 text-[8px] font-bold text-[#fbbf24]">
+                                  {clip.speed.toFixed(1)}x
+                                </span>
+                              )}
+                              {hasVegasFx && (
+                                <span className="rounded bg-emerald-500/80 px-1 text-[8px] font-bold text-black">
+                                  FX
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <span className="relative z-10 text-[9px] tabular-nums text-white/80">
+                            {clip.duration.toFixed(1)}s
+                          </span>
+
+                          {/* Keyframe Diamonds ◆ inside clip */}
+                          {kfs.map((kf) => (
+                            <span
+                              key={kf.id}
+                              style={{ left: `${(kf.time / Math.max(0.01, clip.duration)) * 100}%` }}
+                              className="pointer-events-none absolute bottom-0.5 z-20 -translate-x-1/2 text-[#fbbf24]"
+                            >
+                              <Diamond className="h-2.5 w-2.5 fill-current" />
+                            </span>
+                          ))}
+
+                          {/* Left & right trim handles */}
+                          {!ts.locked && (
+                            <>
+                              <div
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedClipId(clip.id);
+                                  dragStateRef.current = {
+                                    clipId: clip.id,
+                                    mode: 'trimLeft',
+                                    startX: e.clientX,
+                                    origStart: clip.start,
+                                    origDuration: clip.duration,
+                                    origTrimStart: clip.trimStart,
+                                  };
+                                }}
+                                title="Aparar início"
+                                className="absolute top-0 bottom-0 left-0 w-2 cursor-col-resize bg-white/0 transition-colors hover:bg-white/60"
+                              />
+                              <div
+                                onPointerDown={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedClipId(clip.id);
+                                  dragStateRef.current = {
+                                    clipId: clip.id,
+                                    mode: 'trimRight',
+                                    startX: e.clientX,
+                                    origStart: clip.start,
+                                    origDuration: clip.duration,
+                                    origTrimStart: clip.trimStart,
+                                  };
+                                }}
+                                title="Aparar fim"
+                                className="absolute top-0 right-0 bottom-0 w-2 cursor-col-resize bg-white/0 transition-colors hover:bg-white/60"
+                              />
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Sony Vegas Auto-Crossfade X Overlay on Overlapping Events */}
+                    {overlaps.map((ov) => (
+                      <svg
+                        key={ov.id}
+                        style={{
+                          left: `${ov.start * pxPerSec}px`,
+                          width: `${ov.width * pxPerSec}px`,
+                        }}
+                        className="pointer-events-none absolute top-1 bottom-1 z-20 h-[calc(100%-8px)] rounded border border-[#fbbf24]/70 bg-black/25"
+                        viewBox="0 0 100 100"
+                        preserveAspectRatio="none"
+                      >
+                        <line x1="0" y1="0" x2="100" y2="100" stroke="#fbbf24" strokeWidth="3" />
+                        <line x1="0" y1="100" x2="100" y2="0" stroke="#fbbf24" strokeWidth="3" />
+                      </svg>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* Playhead Indicator Line */}
+            <div
+              style={{ left: `${152 + playhead * pxPerSec}px` }}
+              className="pointer-events-none absolute top-0 bottom-0 z-30 w-[2px] bg-[#f8fafc]"
+            >
+              <div className="h-3 w-3 -translate-x-[5px] rounded-b bg-[#f8fafc]" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Sony Vegas Pro "Renderizar como…" MP4 / WebM Modal */}
+      {exportOpen && (
+        <VegasRenderModal
+          projectName={project.name}
+          aspectRatio={project.aspectRatio}
+          totalDuration={totalDuration}
+          hasLoopRegion={hasLoopRegion}
+          loopStart={project.loopStart ?? null}
+          loopEnd={project.loopEnd ?? null}
+          exportFormat={exportFormat}
+          setExportFormat={setExportFormat}
+          exportRes={exportRes}
+          setExportRes={setExportRes}
+          exportFps={exportFps}
+          setExportFps={setExportFps}
+          exportBitrate={exportBitrate}
+          setExportBitrate={setExportBitrate}
+          exportLoopOnly={exportLoopOnly}
+          setExportLoopOnly={setExportLoopOnly}
+          exportIncludeAudio={exportIncludeAudio}
+          setExportIncludeAudio={setExportIncludeAudio}
+          exporting={exporting}
+          progress={exportProgress}
+          stageLabel={exportStage}
+          exportError={exportError}
+          result={exportResult}
+          onStart={() => void runExport()}
+          onCancel={() => {
+            exportCancelRef.current = true;
+          }}
+          onClose={() => {
+            if (exporting) exportCancelRef.current = true;
+            setExportOpen(false);
+          }}
+          onResetResult={() => setExportResult(null)}
+        />
+      )}
+    </div>
+  );
+};

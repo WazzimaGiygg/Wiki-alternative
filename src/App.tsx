@@ -393,7 +393,7 @@ export default function App() {
   const [uploadInitialTargetName, setUploadInitialTargetName] = useState<string>('');
   const [ucocInitialTab, setUcocInitialTab] = useState<'principles' | 'new-report' | 'track' | 'cases'>('principles');
   const [ucocInitialProtocol, setUcocInitialProtocol] = useState<string>('');
-  const [toolsInitialTab, setToolsInitialTab] = useState<'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice'>('weather');
+  const [toolsInitialTab, setToolsInitialTab] = useState<'aplicativos' | 'gimp-editor' | 'midi-editor' | 'video-editor' | 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice'>('weather');
   const [imageEditorInitialFileName, setImageEditorInitialFileName] = useState<string | null>(null);
   const [libreOfficeInitialApp, setLibreOfficeInitialApp] = useState<'home' | 'writer' | 'calc' | 'impress' | 'draw' | 'math' | 'base'>('home');
   const [editingEthicsInitialTab, setEditingEthicsInitialTab] = useState<'principles' | 'lgpd' | 'gdpr' | 'free_expression' | 'bpv' | 'enforcement' | 'checklist'>('principles');
@@ -2263,6 +2263,10 @@ export default function App() {
           onSelectArticle={handleSelectArticle}
           onOpenHelp={() => setShowHelpModal(true)}
           onOpenChecklist={() => setShowChecklistModal(true)}
+          onOpenApplications={() => {
+            setToolsInitialTab('aplicativos');
+            handleNavigate('tools');
+          }}
           unreadNotificationsCount={notifications.filter((n) => !n.read).length}
         />
 
@@ -2801,6 +2805,24 @@ export default function App() {
                 setCurrentView('editor');
               }}
               onSelectArticle={handleSelectArticle}
+              onOpenApplication={(app) => {
+                if (app === 'text') {
+                  handleOpenNewEditor();
+                  return;
+                }
+                setToolsInitialTab(
+                  app === 'gimp'
+                    ? 'gimp-editor'
+                    : app === 'midi'
+                    ? 'midi-editor'
+                    : app === 'video'
+                    ? 'video-editor'
+                    : app === 'json-image'
+                    ? 'image-editor'
+                    : 'aplicativos'
+                );
+                handleNavigate('tools');
+              }}
               onBack={() => handleNavigate('hub')}
             />
           )}

@@ -54,6 +54,7 @@ import {
   Megaphone,
   Braces,
   Bot,
+  FolderOpen,
 } from 'lucide-react';
 import { ViewMode, DeviceMode, AppTheme } from '../types';
 import { useLanguage } from '../context/LanguageContext';
@@ -97,6 +98,7 @@ interface SidebarProps {
   onSelectArticle?: (articleId: string) => void;
   onOpenHelp?: () => void;
   onOpenChecklist?: () => void;
+  onOpenApplications?: () => void;
   unreadNotificationsCount?: number;
 }
 
@@ -121,6 +123,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectArticle,
   onOpenHelp,
   onOpenChecklist,
+  onOpenApplications,
   unreadNotificationsCount = 0,
 }) => {
   const { currentLanguage, t } = useLanguage();
@@ -472,6 +475,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <span className="truncate">Ferramentas</span>
                   <span className="text-[8px] bg-indigo-100 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 font-mono font-bold px-1 rounded-xs">
                     ÚTIL
+                  </span>
+                </div>
+              )}
+            </button>
+
+            <button
+              id="btn-sidebar-aplicativos"
+              onClick={() => (onOpenApplications ? onOpenApplications() : onNavigate('tools'))}
+              title="Pasta de Aplicativos: Editores de Texto, Imagem (GIMP Studio), MIDI e Vídeo (Alpha Player V1)"
+              className="w-full flex items-center gap-2.5 px-2 py-1.5 rounded text-xs transition text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60"
+            >
+              <FolderOpen size={15} className="text-amber-600 dark:text-amber-400 flex-shrink-0" />
+              {!isCollapsed && (
+                <div className="flex items-center justify-between w-full truncate">
+                  <span className="truncate">Aplicativos</span>
+                  <span className="text-[8px] bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 font-mono font-bold px-1 rounded-xs">
+                    APPS
                   </span>
                 </div>
               )}

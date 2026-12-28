@@ -21,6 +21,7 @@
         "geminiPlan": { "type": "string" },
         "twoFactorEnabled": { "type": "boolean" },
         "twoFactorEnrolledAt": { "type": "string" },
+        "isFoundingBureaucrat": { "type": "boolean" },
         "createdAt": { "type": "string" }
       },
       "required": ["uid", "email", "role"]

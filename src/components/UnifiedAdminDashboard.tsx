@@ -26,6 +26,11 @@ import {
   ArrowUpLeft,
   Folder,
   Bell,
+  FileEdit,
+  FileJson,
+  Music,
+  Paintbrush,
+  Film,
 } from 'lucide-react';
 import { UserProfile, WikiArticle, WikiPage } from '../types';
 import { StorageService } from '../services/storageService';
@@ -70,6 +75,7 @@ export interface UnifiedAdminDashboardProps {
   ) => Promise<void>;
   onOpenInEditor?: (draft: Partial<WikiArticle> & { titulo: string; pageUid: string; descricao: string }) => void;
   onSelectArticle?: (articleId: string) => void;
+  onOpenApplication?: (app: 'folder' | 'text' | 'gimp' | 'json-image' | 'midi' | 'video') => void;
   onBack?: () => void;
 }
 
@@ -89,6 +95,7 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
   onPublishArticle,
   onOpenInEditor,
   onSelectArticle,
+  onOpenApplication,
   onBack,
 }) => {
   const [activeTab, setActiveTab] = useState<AdminDashboardTab>(initialTab);
@@ -450,6 +457,73 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
         categoryLabel: 'Conteúdo',
         children: contentChildren,
       },
+      {
+        id: 'aplicativos',
+        name: 'aplicativos',
+        kind: 'folder',
+        typeLabel: 'Pasta',
+        description: 'Editores de texto, imagem (GIMP Studio e JSON), MIDI e vídeo (Alpha Player V1) reunidos em uma única pasta.',
+        categoryLabel: 'Aplicativos',
+        statusLabel: '5 editores',
+        statusTone: 'accent',
+        children: [
+          {
+            id: 'app-editor-texto',
+            name: 'Editor de Texto.app',
+            kind: 'editable-app',
+            typeLabel: 'Aplicativo · Texto',
+            description: 'Editor de texto e documentos com formatação rica inspirado no LibreOffice Writer.',
+            categoryLabel: 'Editores',
+            sizeLabel: 'Writer',
+            icon: <FileEdit className="w-4 h-4 text-blue-600 dark:text-blue-400" />,
+            onOpen: () => onOpenApplication?.('text'),
+          },
+          {
+            id: 'app-editor-gimp',
+            name: 'Editor de Imagem (GIMP Studio).app',
+            kind: 'editable-app',
+            typeLabel: 'Aplicativo · Imagem',
+            description: 'Editor raster com camadas, 18 ferramentas, seleções, histórico, histograma RGB e filtros.',
+            categoryLabel: 'Editores',
+            sizeLabel: 'GIMP Studio',
+            icon: <Paintbrush className="w-4 h-4 text-rose-600 dark:text-rose-400" />,
+            onOpen: () => onOpenApplication?.('gimp'),
+          },
+          {
+            id: 'app-editor-imagem-json',
+            name: 'Editor de Imagens JSON.app',
+            kind: 'editable-app',
+            typeLabel: 'Aplicativo · Imagem JSON',
+            description: 'Editor para imagens estruturadas e categorias anexadas em JSON.',
+            categoryLabel: 'Editores',
+            sizeLabel: 'WAL.15.C',
+            icon: <FileJson className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />,
+            onOpen: () => onOpenApplication?.('json-image'),
+          },
+          {
+            id: 'app-editor-midi',
+            name: 'Editor MIDI.app',
+            kind: 'editable-app',
+            typeLabel: 'Aplicativo · Áudio & MIDI',
+            description: 'Estúdio MIDI com Piano Roll, Web Audio e exportação de arquivo .mid.',
+            categoryLabel: 'Editores',
+            sizeLabel: 'SMF .mid',
+            icon: <Music className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />,
+            onOpen: () => onOpenApplication?.('midi'),
+          },
+          {
+            id: 'app-editor-video',
+            name: 'Editor de Vídeo (Alpha Player V1).app',
+            kind: 'editable-app',
+            typeLabel: 'Aplicativo · Vídeo',
+            description: 'Editor de vídeo multifaixa com timeline, transições, keyframes, efeitos e exportação MP4/WebM.',
+            categoryLabel: 'Editores',
+            sizeLabel: 'Alpha V1',
+            icon: <Film className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />,
+            onOpen: () => onOpenApplication?.('video'),
+          },
+        ],
+      },
     ];
   }, [
     stats,
@@ -457,6 +531,7 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
     onNavigateToPromotionRequests,
     onNavigateToArbitration,
     onNavigateToFirebaseAdmin,
+    onOpenApplication,
   ]);
 
   return (

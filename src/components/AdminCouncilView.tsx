@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { UserProfile, UserRole, UserAuditLog, PromotionRequest } from '../types';
 import { StorageService } from '../services/storageService';
+import { checkAdminElectionEligibility } from '../utils/adminEligibility';
 
 interface AdminCouncilViewProps {
   currentUser: UserProfile | null;
@@ -159,6 +160,19 @@ export const AdminCouncilView: React.FC<AdminCouncilViewProps> = ({
         message: 'A fundamentação legal e comunitária é estritamente obrigatória para alteração de cargo.',
       });
       return;
+    }
+
+    if (targetRole === 'admin' && selectedUserForFlag.role !== 'admin') {
+      const eligibility = checkAdminElectionEligibility(selectedUserForFlag);
+      if (!eligibility.eligible) {
+        setActionFeedback({
+          type: 'error',
+          message:
+            eligibility.reason ||
+            'O usuário precisa estar com o Google Authenticator (2FA) ativado para ser promovido a Administrador.',
+        });
+        return;
+      }
     }
 
     setIsSubmittingFlag(true);
@@ -1207,11 +1221,42 @@ export const AdminCouncilView: React.FC<AdminCouncilViewProps> = ({
                   onChange={(e) => setTargetRole(e.target.value as UserRole)}
                   className="w-full p-2.5 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100 font-medium"
                 >
-                  <option value="admin">🛡️ Administrador (Sysop / Burocrata com plenos poderes)</option>
+                  <option value="admin">🛡️ Administrador (Sysop / Burocrata — exige Google Authenticator 2FA)</option>
                   <option value="moderador">🛡️ Moderador & Eliminador (Patrulha de Conteúdo)</option>
                   <option value="editor">✏️ Editor Pleno (Criação e edição geral)</option>
                   <option value="leitor">📖 Leitor / Visitante Registrado</option>
                 </select>
+                {targetRole === 'admin' && selectedUserForFlag.role !== 'admin' && (() => {
+                  const elig = checkAdminElectionEligibility(selectedUserForFlag);
+                  return (
+                    <div
+                      className={`mt-2 p-2.5 rounded-lg border text-[11px] flex items-start gap-2 ${
+                        elig.eligible
+                          ? elig.isExemptFoundingBureaucrat
+                            ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                            : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                          : 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                      }`}
+                    >
+                      {elig.eligible ? (
+                        elig.isExemptFoundingBureaucrat ? (
+                          <Crown className="w-4 h-4 shrink-0 mt-0.5" />
+                        ) : (
+                          <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                        )
+                      ) : (
+                        <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+                      )}
+                      <span>
+                        {elig.eligible
+                          ? elig.isExemptFoundingBureaucrat
+                            ? 'Isento: primeiro burocrata do Wiki-site dispensado da obrigatoriedade do Google Authenticator.'
+                            : 'Requisito atendido: Google Authenticator (2FA) ativo.'
+                          : elig.reason}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div>
@@ -1239,8 +1284,13 @@ export const AdminCouncilView: React.FC<AdminCouncilViewProps> = ({
               <button
                 type="button"
                 onClick={handleApplyRoleChange}
-                disabled={isSubmittingFlag}
-                className="flex-1 py-2 px-3 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow transition flex items-center justify-center gap-1.5"
+                disabled={
+                  isSubmittingFlag ||
+                  (targetRole === 'admin' &&
+                    selectedUserForFlag.role !== 'admin' &&
+                    !checkAdminElectionEligibility(selectedUserForFlag).eligible)
+                }
+                className="flex-1 py-2 px-3 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow transition flex items-center justify-center gap-1.5"
               >
                 {isSubmittingFlag ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                 Confirmar Outorga de Flag

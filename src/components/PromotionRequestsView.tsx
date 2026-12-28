@@ -37,6 +37,11 @@ import {
   UserRole,
 } from '../types';
 import { StorageService } from '../services/storageService';
+import { getTwoFactorStatus } from '../services/totpAuthService';
+import {
+  checkAdminElectionEligibility,
+  getAdminTwoFactorPolicySummary,
+} from '../utils/adminEligibility';
 
 interface PromotionRequestsViewProps {
   currentUser: UserProfile | null;
@@ -68,6 +73,8 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
   // Resolution form state (Admin / Bureaucrat)
   const [resolutionNotes, setResolutionNotes] = useState<string>('');
   const [isResolving, setIsResolving] = useState<boolean>(false);
+  const [resolutionFeedback, setResolutionFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [currentUserTwoFactorEnrolled, setCurrentUserTwoFactorEnrolled] = useState<boolean>(false);
 
   // New Request Modal state
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
@@ -134,9 +141,75 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    if (!currentUser?.uid || currentUser.isGuest) {
+      setCurrentUserTwoFactorEnrolled(false);
+      return;
+    }
+    getTwoFactorStatus(currentUser.uid)
+      .then((res) => {
+        if (active) setCurrentUserTwoFactorEnrolled(Boolean(res.enrolled));
+      })
+      .catch(() => {
+        if (active) setCurrentUserTwoFactorEnrolled(Boolean(currentUser.twoFactorEnabled));
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.uid, currentUser?.isGuest, currentUser?.twoFactorEnabled]);
+
+  const getCandidateEligibility = (
+    candidateUid: string,
+    fallback?: { email?: string; username?: string; displayName?: string; role?: UserRole }
+  ) => {
+    const profile = communityUsers.find((u) => u.uid === candidateUid);
+    const merged = profile
+      ? {
+          ...profile,
+          email: profile.email || fallback?.email || '',
+          username: profile.username || fallback?.username,
+          displayName: profile.displayName || fallback?.displayName,
+        }
+      : {
+          uid: candidateUid,
+          email: fallback?.email || (currentUser?.uid === candidateUid ? currentUser.email : ''),
+          username: fallback?.username || (currentUser?.uid === candidateUid ? currentUser.username : undefined),
+          displayName: fallback?.displayName || (currentUser?.uid === candidateUid ? currentUser.displayName : undefined),
+          role: fallback?.role || 'leitor',
+          twoFactorEnabled: currentUser?.uid === candidateUid ? currentUser.twoFactorEnabled : undefined,
+          isFoundingBureaucrat: currentUser?.uid === candidateUid ? currentUser.isFoundingBureaucrat : undefined,
+          group: currentUser?.uid === candidateUid ? currentUser.group : undefined,
+        };
+    return checkAdminElectionEligibility(merged, {
+      liveTwoFactorEnrolled: currentUser?.uid === candidateUid ? currentUserTwoFactorEnrolled : undefined,
+    });
+  };
+
   const selectedRequest = useMemo(() => {
     return requests.find((r) => r.id === selectedId) || null;
   }, [requests, selectedId]);
+
+  const selectedRequestAdminEligibility = useMemo(() => {
+    if (!selectedRequest) return null;
+    return getCandidateEligibility(selectedRequest.candidateUid, {
+      email: selectedRequest.candidateEmail,
+      username: selectedRequest.candidateUsername,
+      displayName: selectedRequest.candidateDisplayName,
+      role: selectedRequest.currentRole,
+    });
+  }, [selectedRequest, communityUsers, currentUser, currentUserTwoFactorEnrolled]);
+
+  const modalCandidateEligibility = useMemo(() => {
+    const candidate =
+      nominationType === 'self'
+        ? currentUser
+        : communityUsers.find((u) => u.uid === nominatedUserUid) || null;
+    if (!candidate) return null;
+    return checkAdminElectionEligibility(candidate, {
+      liveTwoFactorEnrolled: currentUser?.uid === candidate.uid ? currentUserTwoFactorEnrolled : undefined,
+    });
+  }, [nominationType, currentUser, communityUsers, nominatedUserUid, currentUserTwoFactorEnrolled]);
 
   // Set existing vote if user already voted
   useEffect(() => {
@@ -154,6 +227,7 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
         setVoteReason('');
       }
       setVoteMessage(null);
+      setResolutionFeedback(null);
     }
   }, [selectedId, currentUser]);
 
@@ -257,6 +331,22 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
   // Handle Admin / Bureaucrat conclusion
   const handleConcludeElection = async (decision: 'aprovada' | 'rejeitada') => {
     if (!selectedRequest || !currentUser || !isAdminOrBureaucrat) return;
+    setResolutionFeedback(null);
+
+    if (
+      decision === 'aprovada' &&
+      selectedRequest.targetRole === 'admin' &&
+      selectedRequestAdminEligibility &&
+      !selectedRequestAdminEligibility.eligible
+    ) {
+      setResolutionFeedback({
+        type: 'error',
+        text:
+          selectedRequestAdminEligibility.reason ||
+          'O candidato precisa estar com o Google Authenticator (2FA) ativado para ser promovido a Administrador.',
+      });
+      return;
+    }
 
     const confirmText =
       decision === 'aprovada'
@@ -279,12 +369,12 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
           prev.map((r) => (r.id === res.updatedRequest!.id ? res.updatedRequest! : r))
         );
         setResolutionNotes('');
-        alert(res.message);
+        setResolutionFeedback({ type: 'success', text: res.message });
       } else {
-        alert(res.message);
+        setResolutionFeedback({ type: 'error', text: res.message });
       }
     } catch (err: any) {
-      alert(`Erro ao homologar: ${err?.message || err}`);
+      setResolutionFeedback({ type: 'error', text: `Erro ao homologar: ${err?.message || err}` });
     } finally {
       setIsResolving(false);
     }
@@ -316,6 +406,20 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
       }
     }
 
+    if (targetRole === 'admin') {
+      const eligibility = checkAdminElectionEligibility(candidateUser, {
+        liveTwoFactorEnrolled:
+          currentUser.uid === candidateUser.uid ? currentUserTwoFactorEnrolled : undefined,
+      });
+      if (!eligibility.eligible) {
+        setNewError(
+          eligibility.reason ||
+            'O candidato precisa estar com o Google Authenticator (2FA) ativado para concorrer a Administrador.'
+        );
+        return;
+      }
+    }
+
     setIsSubmittingNew(true);
     try {
       const res = await StorageService.createPromotionRequest(
@@ -343,7 +447,7 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
         setStatement('');
         setContributionsSummary('');
         setNominatedUserUid('');
-        alert(res.message);
+        setResolutionFeedback({ type: 'success', text: res.message });
       } else {
         setNewError(res.message);
       }
@@ -485,7 +589,7 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
               <span>• <strong>Teto de Quórum:</strong> Máximo de 10 votos por eleição.</span>
               <span>• <strong>Fundamentação:</strong> Motivo do voto a favor ou contra é obrigatório.</span>
               <span>• <strong>Estatuto de Moderador:</strong> Exige ≥ 60% de aprovação substantiva.</span>
-              <span>• <strong>Estatuto de Administrador:</strong> Exige ≥ 75% de aprovação substantiva.</span>
+              <span>• <strong>Estatuto de Administrador:</strong> Exige ≥ 75% de aprovação substantiva e <strong>Google Authenticator (2FA) ativado</strong> (exceção: primeiros burocratas do Wiki-site).</span>
             </div>
           </div>
         </div>
@@ -641,6 +745,35 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
                       <div>{getStatusBadge(req.status)}</div>
                     </div>
 
+                    {req.targetRole === 'admin' && (() => {
+                      const elig = getCandidateEligibility(req.candidateUid, {
+                        email: req.candidateEmail,
+                        username: req.candidateUsername,
+                        displayName: req.candidateDisplayName,
+                        role: req.currentRole,
+                      });
+                      return (
+                        <div className="mb-2">
+                          {elig.isExemptFoundingBureaucrat ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-800 text-[10px] font-semibold">
+                              <Crown size={11} />
+                              <span>Burocrata Fundador (Isento de 2FA)</span>
+                            </span>
+                          ) : elig.hasTwoFactor ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800 text-[10px] font-semibold">
+                              <CheckCircle2 size={11} />
+                              <span>Google Authenticator Ativo (2FA)</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 text-[10px] font-semibold">
+                              <Lock size={11} />
+                              <span>Sem Google Authenticator — Inelegível</span>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 mb-3 italic">
                       "{req.statement}"
                     </p>
@@ -738,6 +871,24 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
                         <span>Cargo Atual: {getRoleBadge(selectedRequest.currentRole)}</span>
                         <span>➔</span>
                         <span>Candidatura a: {getRoleBadge(selectedRequest.targetRole)}</span>
+                        {selectedRequest.targetRole === 'admin' && selectedRequestAdminEligibility && (
+                          selectedRequestAdminEligibility.isExemptFoundingBureaucrat ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-800 text-[10px] font-semibold">
+                              <Crown size={11} />
+                              <span>Burocrata Fundador (Isento de 2FA)</span>
+                            </span>
+                          ) : selectedRequestAdminEligibility.hasTwoFactor ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800 text-[10px] font-semibold">
+                              <CheckCircle2 size={11} />
+                              <span>Google Authenticator Ativo</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 text-[10px] font-semibold">
+                              <Lock size={11} />
+                              <span>Sem Google Authenticator</span>
+                            </span>
+                          )
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1125,6 +1276,35 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
                       página de discussão do titular.
                     </p>
 
+                    {resolutionFeedback && (
+                      <div
+                        className={`p-3 rounded-lg text-xs flex items-start gap-2 border ${
+                          resolutionFeedback.type === 'success'
+                            ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-100'
+                            : 'bg-rose-950/80 border-rose-500/60 text-rose-100'
+                        }`}
+                      >
+                        {resolutionFeedback.type === 'success' ? (
+                          <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                        )}
+                        <span>{resolutionFeedback.text}</span>
+                      </div>
+                    )}
+
+                    {selectedRequest.targetRole === 'admin' &&
+                      selectedRequestAdminEligibility &&
+                      !selectedRequestAdminEligibility.eligible && (
+                        <div className="p-3 rounded-lg bg-rose-950/90 border border-rose-400/70 text-rose-100 flex items-start gap-2">
+                          <Lock size={15} className="shrink-0 mt-0.5 text-rose-300" />
+                          <span>
+                            <strong>Homologação bloqueada:</strong>{' '}
+                            {selectedRequestAdminEligibility.reason}
+                          </span>
+                        </div>
+                      )}
+
                     <div className="space-y-1">
                       <label className="block font-mono text-purple-200 font-bold">
                         Parecer do Burocrata / Motivação da Decisão:
@@ -1141,7 +1321,11 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-3 pt-2">
                       <button
                         onClick={() => handleConcludeElection('aprovada')}
-                        disabled={isResolving}
+                        disabled={
+                          isResolving ||
+                          (selectedRequest.targetRole === 'admin' &&
+                            Boolean(selectedRequestAdminEligibility && !selectedRequestAdminEligibility.eligible))
+                        }
                         className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-2 transition shadow-md disabled:opacity-50"
                       >
                         <CheckCircle2 size={16} />
@@ -1293,11 +1477,40 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
                     <div>
                       <div className="font-bold">Administrador (Sysop)</div>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        Exclusão definitiva, retificação LGPD, auditoria de permissões e infraestrutura. Quórum: ≥75%.
+                        Exclusão definitiva, retificação LGPD, auditoria de permissões e infraestrutura. Quórum: ≥75%. Exige Google Authenticator (2FA), exceto primeiros burocratas.
                       </p>
                     </div>
                   </button>
                 </div>
+
+                {targetRole === 'admin' && modalCandidateEligibility && (
+                  <div
+                    className={`p-3 rounded-lg border text-[11px] flex items-start gap-2 mt-2 ${
+                      modalCandidateEligibility.eligible
+                        ? modalCandidateEligibility.isExemptFoundingBureaucrat
+                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                          : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+                        : 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+                    }`}
+                  >
+                    {modalCandidateEligibility.eligible ? (
+                      modalCandidateEligibility.isExemptFoundingBureaucrat ? (
+                        <Crown size={15} className="shrink-0 mt-0.5" />
+                      ) : (
+                        <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                      )
+                    ) : (
+                      <Lock size={15} className="shrink-0 mt-0.5" />
+                    )}
+                    <span>
+                      {modalCandidateEligibility.eligible
+                        ? modalCandidateEligibility.isExemptFoundingBureaucrat
+                          ? 'Candidato isento: primeiro burocrata do Wiki-site dispensado da obrigatoriedade do Google Authenticator.'
+                          : 'Requisito atendido: Google Authenticator (2FA) ativo para este candidato.'
+                        : modalCandidateEligibility.reason || getAdminTwoFactorPolicySummary()}
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Statement */}
@@ -1338,7 +1551,10 @@ export const PromotionRequestsView: React.FC<PromotionRequestsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingNew}
+                  disabled={
+                    isSubmittingNew ||
+                    (targetRole === 'admin' && Boolean(modalCandidateEligibility && !modalCandidateEligibility.eligible))
+                  }
                   className="px-5 py-2 rounded-lg bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white font-bold flex items-center gap-2 shadow-xs"
                 >
                   {isSubmittingNew ? (

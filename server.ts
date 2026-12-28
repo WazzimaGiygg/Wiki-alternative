@@ -10,7 +10,6 @@ import path from 'path';
 import fs from 'fs';
 import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
-import { createServer as createViteServer } from 'vite';
 import { WAZZIMA_SOURCES_BY_ID } from './src/data/wazzimaAcademicSources';
 import {
   normalizeText,
@@ -56,7 +55,7 @@ import { standardizeToWikiMarkdown, isBlockedWikipediaUrl } from './src/utils/wi
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(compression());
 app.use(express.json({ limit: '10mb' }));
@@ -5116,10 +5115,93 @@ app.post('/api/academic/repos/:repoId', async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
+// Biblioteca de Músicas Locais (Editor de Vídeo Alpha Player V1)
+// -------------------------------------------------------------
+const AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a)$/i;
+
+app.get('/api/music', (_req: Request, res: Response) => {
+  try {
+    const publicMusicDir = path.join(process.cwd(), 'public', 'music');
+    const distMusicDir = path.join(process.cwd(), 'dist', 'music');
+    const musicRoot = fs.existsSync(publicMusicDir)
+      ? publicMusicDir
+      : fs.existsSync(distMusicDir)
+        ? distMusicDir
+        : null;
+
+    if (!musicRoot) {
+      return res.json({ folder: 'public/music', total: 0, tracks: [] });
+    }
+
+    const resolvedRoot = path.resolve(musicRoot);
+    const tracks: Array<{
+      id: string;
+      name: string;
+      fileName: string;
+      folder: string;
+      url: string;
+      sizeBytes: number;
+      modifiedAt: string;
+    }> = [];
+
+    const walk = (dir: string, relDir: string) => {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) continue;
+        const fullPath = path.resolve(dir, entry.name);
+        if (!fullPath.startsWith(resolvedRoot + path.sep)) continue;
+        const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          walk(fullPath, relPath);
+        } else if (entry.isFile() && AUDIO_EXT_RE.test(entry.name)) {
+          const stat = fs.statSync(fullPath);
+          const baseName = entry.name.replace(AUDIO_EXT_RE, '').replace(/[_-]+/g, ' ').trim();
+          const prettyName = baseName
+            .split(/\s+/)
+            .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+            .join(' ');
+          const url = `/music/${relPath.split('/').map(encodeURIComponent).join('/')}`;
+          const id = `repo-music-${relPath.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+          tracks.push({
+            id,
+            name: prettyName || entry.name,
+            fileName: entry.name,
+            folder: relDir || 'raiz',
+            url,
+            sizeBytes: stat.size,
+            modifiedAt: stat.mtime.toISOString(),
+          });
+        }
+      }
+    };
+
+    walk(resolvedRoot, '');
+    tracks.sort((a, b) => a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name));
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ folder: 'public/music', total: tracks.length, tracks });
+  } catch (err: any) {
+    return res.status(500).json({
+      error: err?.message || 'Erro ao listar trilhas de public/music.',
+      folder: 'public/music',
+      total: 0,
+      tracks: [],
+    });
+  }
+});
+
+// -------------------------------------------------------------
 // Servidor Vite / Estático
 // -------------------------------------------------------------
 async function startServer() {
-  if (process.env.NODE_ENV !== 'production') {
+  const distPath = path.join(process.cwd(), 'dist');
+  const isBundledServer =
+    typeof __filename !== 'undefined' && __filename.endsWith(`${path.sep}server.cjs`);
+  const useStaticBuild =
+    process.env.NODE_ENV === 'production' ||
+    (isBundledServer && fs.existsSync(path.join(distPath, 'index.html')) && process.env.VITE_DEV !== 'true');
+
+  if (!useStaticBuild) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -5214,7 +5296,6 @@ if (typeof customElements !== 'undefined' && !customElements.get('vite-error-ove
 
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), 'dist');
     app.use(
       '/assets',
       express.static(path.join(distPath, 'assets'), {

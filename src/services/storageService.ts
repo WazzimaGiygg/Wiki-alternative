@@ -38,6 +38,7 @@ import {
   hasInfoboxInWikitext,
 } from '../utils/infoboxCatalog';
 import { extractAllCategoriesFromArticle } from '../utils/categoryResolver';
+import { checkAdminElectionEligibility } from '../utils/adminEligibility';
 
 function isFounderVerifiedAdminAuth(): boolean {
   const fbUser = getAuthSafe()?.currentUser;
@@ -64,6 +65,7 @@ function buildSafeUserDocUpdatePayload(user: UserProfile, removeAvatar: boolean)
     delete payload.group;
     delete payload.permissions;
     delete payload.isBanned;
+    delete payload.isFoundingBureaucrat;
     delete payload.uid;
     delete payload.id;
   }
@@ -4436,6 +4438,23 @@ export const StorageService = {
     const user = await this.getUserProfile(uid);
     if (!user) return null;
 
+    if (newRole === 'admin' && user.role !== 'admin') {
+      let liveTwoFactorEnrolled = false;
+      const fbUser = getAuthSafe()?.currentUser;
+      if (fbUser && fbUser.uid === uid && !fbUser.isAnonymous) {
+        try {
+          const status = await getTwoFactorStatus(uid);
+          liveTwoFactorEnrolled = status.enrolled;
+        } catch {
+          liveTwoFactorEnrolled = false;
+        }
+      }
+      const eligibility = checkAdminElectionEligibility(user, { liveTwoFactorEnrolled });
+      if (!eligibility.eligible) {
+        throw new Error(eligibility.reason);
+      }
+    }
+
     const oldRole = user.role;
     const updated: UserProfile = {
       ...user,
@@ -8206,6 +8225,50 @@ export const StorageService = {
     },
     _creator?: UserProfile | null
   ): Promise<{ success: boolean; message: string; request?: PromotionRequest }> {
+    if (data.targetRole === 'admin') {
+      const storedCandidate = await this.getUserProfile(data.candidateUid).catch(() => null);
+      let liveTwoFactorEnrolled = false;
+      const fbUser = getAuthSafe()?.currentUser;
+      if (fbUser && fbUser.uid === data.candidateUid && !fbUser.isAnonymous) {
+        try {
+          const status = await getTwoFactorStatus(data.candidateUid);
+          liveTwoFactorEnrolled = status.enrolled;
+        } catch {
+          liveTwoFactorEnrolled = false;
+        }
+      }
+      const candidateForCheck = storedCandidate
+        ? {
+            ...storedCandidate,
+            email: storedCandidate.email || data.candidateEmail || '',
+            username: storedCandidate.username || data.candidateUsername,
+            displayName: storedCandidate.displayName || data.candidateDisplayName,
+          }
+        : {
+            uid: data.candidateUid,
+            email: data.candidateEmail || (_creator?.uid === data.candidateUid ? _creator.email : ''),
+            username: data.candidateUsername,
+            displayName: data.candidateDisplayName,
+            role: data.currentRole,
+            twoFactorEnabled: _creator?.uid === data.candidateUid ? _creator.twoFactorEnabled : undefined,
+            isFoundingBureaucrat:
+              _creator?.uid === data.candidateUid ? _creator.isFoundingBureaucrat : undefined,
+            group: _creator?.uid === data.candidateUid ? _creator.group : undefined,
+          };
+
+      const eligibility = checkAdminElectionEligibility(candidateForCheck, {
+        liveTwoFactorEnrolled,
+      });
+      if (!eligibility.eligible) {
+        return {
+          success: false,
+          message:
+            eligibility.reason ||
+            'O candidato precisa estar com o Google Authenticator (2FA) ativado para concorrer ao cargo de Administrador.',
+        };
+      }
+    }
+
     const list = await this.getPromotionRequests();
     const id = `promo-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`;
     const newReq: PromotionRequest = {
@@ -8300,6 +8363,49 @@ export const StorageService = {
     if (idx === -1) return { success: false, message: 'Candidatura não encontrada.' };
 
     const req = list[idx];
+
+    // Revalidar elegibilidade de Google Authenticator (2FA) antes de homologar promoção a Administrador
+    if (outcome === 'aprovada' && req.targetRole === 'admin') {
+      const storedCandidate = await this.getUserProfile(req.candidateUid).catch(() => null);
+      let liveTwoFactorEnrolled = false;
+      const fbUser = getAuthSafe()?.currentUser;
+      if (fbUser && fbUser.uid === req.candidateUid && !fbUser.isAnonymous) {
+        try {
+          const status = await getTwoFactorStatus(req.candidateUid);
+          liveTwoFactorEnrolled = status.enrolled;
+        } catch {
+          liveTwoFactorEnrolled = false;
+        }
+      }
+
+      const candidateForCheck = storedCandidate
+        ? {
+            ...storedCandidate,
+            email: storedCandidate.email || req.candidateEmail || '',
+            username: storedCandidate.username || req.candidateUsername,
+            displayName: storedCandidate.displayName || req.candidateDisplayName,
+          }
+        : {
+            uid: req.candidateUid,
+            email: req.candidateEmail || '',
+            username: req.candidateUsername,
+            displayName: req.candidateDisplayName,
+            role: req.currentRole,
+          };
+
+      const eligibility = checkAdminElectionEligibility(candidateForCheck, {
+        liveTwoFactorEnrolled,
+      });
+      if (!eligibility.eligible) {
+        return {
+          success: false,
+          message:
+            eligibility.reason ||
+            'Não é possível homologar a eleição para Administrador: o candidato não está com o Google Authenticator (2FA) ativado.',
+        };
+      }
+    }
+
     req.status = outcome;
     req.closedAt = new Date().toISOString();
     req.closedBy = adminUser.displayName || adminUser.username;
@@ -8318,7 +8424,7 @@ export const StorageService = {
       }
     }
 
-    // Se aprovada, promover cargo do usuário
+    // Se aprovada, promover cargo do usuário em users e userpage
     if (outcome === 'aprovada') {
       try {
         const users = await this.getCommunityUsers();
@@ -8326,10 +8432,13 @@ export const StorageService = {
         if (uIdx >= 0) {
           users[uIdx].role = req.targetRole;
           localStorage.setItem(STORAGE_KEYS.COMMUNITY_USERS, JSON.stringify(users));
-          if (firebaseActive && db) {
-            await ensureFirebaseAuth();
-            await setDoc(doc(db, 'users', req.candidateUid), { role: req.targetRole }, { merge: true });
-          }
+        }
+        if (firebaseActive && db) {
+          await ensureFirebaseAuth();
+          await Promise.all([
+            setDoc(doc(db, 'users', req.candidateUid), { role: req.targetRole }, { merge: true }),
+            setDoc(doc(db, 'userpage', req.candidateUid), { role: req.targetRole }, { merge: true }),
+          ]);
         }
       } catch (e) {
         console.warn('Erro ao atualizar cargo de usuário:', e);

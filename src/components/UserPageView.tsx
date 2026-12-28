@@ -78,6 +78,10 @@ import {
   prepareEnrollment,
   TwoFactorEnrollmentSetup,
 } from '../services/totpAuthService';
+import {
+  checkAdminElectionEligibility,
+  isFoundingBureaucrat,
+} from '../utils/adminEligibility';
 import { buildUidPermalink } from '../utils/urlRouter';
 import { sanitizeHtml } from '../utils/sanitizeHtml';
 import { InfoboxTutorialModal, InfoboxModalTab } from './InfoboxTutorialModal';
@@ -796,12 +800,19 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
   // Handle Admin Change Role
   const handleChangeRole = async () => {
     if (!userProfile) return;
-    const updated = await StorageService.updateUserRole(userProfile.uid, selectedRole, currentUser);
-    if (updated) {
-      setUserProfile(updated);
-      setAuditLogs(StorageService.getUserAuditLogs(userProfile.uid));
-      setAdminFeedback({ msg: `Cargo alterado para "${selectedRole}" com sucesso.`, type: 'success' });
-      setTimeout(() => setAdminFeedback(null), 4000);
+    try {
+      const updated = await StorageService.updateUserRole(userProfile.uid, selectedRole, currentUser);
+      if (updated) {
+        setUserProfile(updated);
+        setAuditLogs(StorageService.getUserAuditLogs(userProfile.uid));
+        setAdminFeedback({ msg: `Cargo alterado para "${selectedRole}" com sucesso.`, type: 'success' });
+        setTimeout(() => setAdminFeedback(null), 4000);
+      }
+    } catch (err: any) {
+      setAdminFeedback({
+        msg: err?.message || 'Não foi possível alterar o cargo deste usuário.',
+        type: 'error',
+      });
     }
   };
 
@@ -2523,9 +2534,48 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                 ))}
               </div>
 
+              {selectedRole === 'admin' && userProfile.role !== 'admin' && (() => {
+                const elig = checkAdminElectionEligibility(userProfile, {
+                  liveTwoFactorEnrolled:
+                    currentUser?.uid === userProfile.uid ? isTwoFactorEnrolled : undefined,
+                });
+                return (
+                  <div
+                    className={`mb-3 p-2.5 rounded border text-[11px] flex items-start gap-2 ${
+                      elig.eligible
+                        ? elig.isExemptFoundingBureaucrat
+                          ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                          : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                        : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                    }`}
+                  >
+                    {elig.eligible ? (
+                      <ShieldCheck size={14} className="shrink-0 mt-0.5" />
+                    ) : (
+                      <Lock size={14} className="shrink-0 mt-0.5" />
+                    )}
+                    <span>
+                      {elig.eligible
+                        ? elig.isExemptFoundingBureaucrat
+                          ? 'Isento: primeiro burocrata do Wiki-site dispensado da obrigatoriedade do Google Authenticator.'
+                          : 'Requisito atendido: Google Authenticator (2FA) ativo.'
+                        : elig.reason}
+                    </span>
+                  </div>
+                );
+              })()}
+
               <button
                 onClick={handleChangeRole}
-                disabled={selectedRole === userProfile.role}
+                disabled={
+                  selectedRole === userProfile.role ||
+                  (selectedRole === 'admin' &&
+                    userProfile.role !== 'admin' &&
+                    !checkAdminElectionEligibility(userProfile, {
+                      liveTwoFactorEnrolled:
+                        currentUser?.uid === userProfile.uid ? isTwoFactorEnrolled : undefined,
+                    }).eligible)
+                }
                 className="w-full py-2 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded text-xs font-semibold shadow-xs transition flex items-center justify-center gap-1.5"
               >
                 <Check size={13} />
@@ -3494,6 +3544,15 @@ export const UserPageView: React.FC<UserPageViewProps> = ({
                       Sempre que fizer login com o Google, será solicitado o código de 6 dígitos do aplicativo Google Autenticador.
                     </p>
                   </div>
+
+                  {!isFoundingBureaucrat(currentUser || userProfile) && (
+                    <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed flex items-start gap-2">
+                      <AlertTriangle size={14} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                      <span>
+                        <strong>Aviso de elegibilidade:</strong> o Google Authenticator é obrigatório para ser eleito ou promovido ao cargo de Administrador (exceção: primeiros burocratas do Wiki-site).
+                      </span>
+                    </div>
+                  )}
 
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
                     Como o autenticador está em fase experimental, você pode desativá-lo a qualquer momento e voltar a entrar apenas com sua conta Google.

@@ -148,6 +148,7 @@ export interface UserProfile {
   geminiUsage?: UserGeminiUsage;
   twoFactorEnabled?: boolean;
   twoFactorEnrolledAt?: string;
+  isFoundingBureaucrat?: boolean;
   recentActivity?: UserActivityLogEntry[];
   // LGPD Art. 18, VI - Exclusão Definitiva de Conta e Anonimização
   accountDeletedLGPD?: boolean;

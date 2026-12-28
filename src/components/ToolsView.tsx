@@ -35,6 +35,10 @@ import {
   Bot,
   FileJson,
   FileSpreadsheet,
+  FolderOpen,
+  Paintbrush,
+  Music,
+  Film,
 } from 'lucide-react';
 import { AppTheme, CustomToolConfig, UserProfile, WikiArticle, WikiPage } from '../types';
 import { LibreOfficeAppId } from '../types/libreoffice';
@@ -56,6 +60,18 @@ const ImageEditorView = React.lazy(() =>
 );
 const LibreOfficeSuiteView = React.lazy(() =>
   import('./libreoffice/LibreOfficeSuiteView').then((m) => ({ default: m.LibreOfficeSuiteView }))
+);
+const ApplicationsFolderView = React.lazy(() =>
+  import('./apps/ApplicationsFolderView').then((m) => ({ default: m.ApplicationsFolderView }))
+);
+const GimpEditorView = React.lazy(() =>
+  import('./gimp/GimpEditorView').then((m) => ({ default: m.GimpEditorView }))
+);
+const MidiEditorApp = React.lazy(() =>
+  import('./apps/MidiEditorApp').then((m) => ({ default: m.MidiEditorApp }))
+);
+const VideoEditorApp = React.lazy(() =>
+  import('./apps/VideoEditorApp').then((m) => ({ default: m.VideoEditorApp }))
 );
 import { CustomInteractiveToolRunner } from './CustomInteractiveToolRunner';
 import { ExtensionManager } from '../core/ExtensionManager';
@@ -79,7 +95,7 @@ interface ToolsViewProps {
   onOpenBotAudit?: () => void;
 }
 
-export type ToolTab = 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'gemini-assistant' | 'gemini-api-key' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice' | string;
+export type ToolTab = 'aplicativos' | 'gimp-editor' | 'midi-editor' | 'video-editor' | 'weather' | 'scholar' | 'calculator' | 'world-clock' | 'keyboard-checker' | 'chrome-app' | 'gemini-assistant' | 'gemini-api-key' | 'bot-agent' | 'anti-plagio' | 'image-editor' | 'libreoffice' | string;
 
 // ==========================================
 // AVISO DE EXTENSÃO DE FERRAMENTA DESATIVADA
@@ -468,6 +484,7 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
   initialLibreOfficeApp = 'home',
 }) => {
   const [activeTab, setActiveTab] = useState<ToolTab>(initialTab);
+  const [selectedLibreOfficeApp, setSelectedLibreOfficeApp] = useState<LibreOfficeAppId>(initialLibreOfficeApp || 'home');
 
   // Monitoramento dinâmico em tempo real das extensões de ferramentas
   const extensionManager = ExtensionManager.getInstance();
@@ -553,8 +570,21 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
     }
   }, [initialTab]);
 
+  useEffect(() => {
+    if (initialLibreOfficeApp) {
+      setSelectedLibreOfficeApp(initialLibreOfficeApp);
+    }
+  }, [initialLibreOfficeApp]);
+
   return (
-    <div id="tools-view" className="max-w-6xl mx-auto px-4 py-6 space-y-6">
+    <div
+      id="tools-view"
+      className={
+        activeTab === 'midi-editor' || activeTab === 'gimp-editor' || activeTab === 'video-editor'
+          ? 'w-full max-w-none mx-auto px-1 sm:px-2 py-3 space-y-4'
+          : 'max-w-6xl mx-auto px-4 py-6 space-y-6'
+      }
+    >
       {/* Cabeçalho da Página de Ferramentas */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-xs">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1004,6 +1034,122 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
             </div>
           </button>
 
+          {/* Aba 13: Pasta de Aplicativos */}
+          <button
+            id="tab-btn-aplicativos"
+            onClick={() => setActiveTab('aplicativos')}
+            className={`p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+              activeTab === 'aplicativos'
+                ? 'border-amber-500 bg-amber-50/80 dark:bg-amber-950/40 text-amber-950 dark:text-amber-100 ring-2 ring-amber-400/20'
+                : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`p-2 rounded-xl shrink-0 ${
+                  activeTab === 'aplicativos'
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-amber-100 dark:bg-amber-950 text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                <FolderOpen size={18} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold truncate">aplicativos</div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  Texto · Imagem · MIDI
+                </div>
+              </div>
+            </div>
+          </button>
+
+          {/* Aba 14: Editor de Imagem (GIMP Studio) */}
+          <button
+            id="tab-btn-gimp-editor"
+            onClick={() => setActiveTab('gimp-editor')}
+            className={`p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+              activeTab === 'gimp-editor'
+                ? 'border-rose-500 bg-rose-50/80 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100 ring-2 ring-rose-400/20'
+                : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`p-2 rounded-xl shrink-0 ${
+                  activeTab === 'gimp-editor'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                <Paintbrush size={18} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold truncate">GIMP Studio</div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  Camadas · Filtros · Canais
+                </div>
+              </div>
+            </div>
+          </button>
+
+          {/* Aba 15: Editor MIDI */}
+          <button
+            id="tab-btn-midi-editor"
+            onClick={() => setActiveTab('midi-editor')}
+            className={`p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+              activeTab === 'midi-editor'
+                ? 'border-indigo-600 bg-indigo-50/80 dark:bg-indigo-950/40 text-indigo-950 dark:text-indigo-100 ring-2 ring-indigo-400/20'
+                : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`p-2 rounded-xl shrink-0 ${
+                  activeTab === 'midi-editor'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400'
+                }`}
+              >
+                <Music size={18} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold truncate">Editor MIDI</div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  Piano Roll · Exportar .mid
+                </div>
+              </div>
+            </div>
+          </button>
+
+          {/* Aba 16: Editor de Vídeo (Alpha Player V1) */}
+          <button
+            id="tab-btn-video-editor"
+            onClick={() => setActiveTab('video-editor')}
+            className={`p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+              activeTab === 'video-editor'
+                ? 'border-cyan-600 bg-cyan-50/80 dark:bg-cyan-950/40 text-cyan-950 dark:text-cyan-100 ring-2 ring-cyan-400/20'
+                : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/60 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`p-2 rounded-xl shrink-0 ${
+                  activeTab === 'video-editor'
+                    ? 'bg-cyan-600 text-white'
+                    : 'bg-cyan-100 dark:bg-cyan-950 text-cyan-600 dark:text-cyan-400'
+                }`}
+              >
+                <Film size={18} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold truncate">Editor de Vídeo</div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                  Alpha Player V1 · MP4
+                </div>
+              </div>
+            </div>
+          </button>
+
           {/* Abas Dinâmicas de Ferramentas de Extensões Instaladas */}
           {customTools.map((ct) => {
             const isSelected = activeTab === ct.toolId || activeTab === `custom-${ct.toolId}`;
@@ -1195,9 +1341,81 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
           }
         >
           <LibreOfficeSuiteView
-            initialApp={initialLibreOfficeApp}
+            initialApp={selectedLibreOfficeApp}
             onOpenEditor={onOpenEditor}
             onNotify={(msg) => onNotify?.(msg, 'success')}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Pasta de Aplicativos (Texto, Imagem GIMP, Imagem JSON, MIDI e Suíte Office) */}
+      {activeTab === 'aplicativos' && (
+        <React.Suspense
+          fallback={
+            <div className="p-8 text-center text-slate-500 font-mono text-xs">
+              Carregando pasta aplicativos...
+            </div>
+          }
+        >
+          <ApplicationsFolderView
+            onOpenTextEditor={() => onOpenEditor?.()}
+            onOpenGimpEditor={() => setActiveTab('gimp-editor')}
+            onOpenJsonImageEditor={() => setActiveTab('image-editor')}
+            onOpenMidiEditor={() => setActiveTab('midi-editor')}
+            onOpenVideoEditor={() => setActiveTab('video-editor')}
+            onOpenLibreOffice={(app) => {
+              setSelectedLibreOfficeApp(app);
+              setActiveTab('libreoffice');
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Editor de Imagem Raster inspirado no GNOME GIMP */}
+      {activeTab === 'gimp-editor' && (
+        <React.Suspense
+          fallback={
+            <div className="p-8 text-center text-slate-500 font-mono text-xs">
+              Carregando GIMP Studio...
+            </div>
+          }
+        >
+          <GimpEditorView
+            onBackToApps={() => setActiveTab('aplicativos')}
+            onOpenJsonImageEditor={() => setActiveTab('image-editor')}
+            onNotify={onNotify}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Editor MIDI (Piano Roll + Web Audio + exportação .mid) */}
+      {activeTab === 'midi-editor' && (
+        <React.Suspense
+          fallback={
+            <div className="p-8 text-center text-slate-500 font-mono text-xs">
+              Carregando Editor MIDI...
+            </div>
+          }
+        >
+          <MidiEditorApp
+            onBackToApps={() => setActiveTab('aplicativos')}
+            onNotify={onNotify}
+          />
+        </React.Suspense>
+      )}
+
+      {/* Editor de Vídeo (Alpha Player V1 importado do WikiDesktop) */}
+      {activeTab === 'video-editor' && (
+        <React.Suspense
+          fallback={
+            <div className="p-8 text-center text-slate-500 font-mono text-xs">
+              Carregando Editor de Vídeo...
+            </div>
+          }
+        >
+          <VideoEditorApp
+            onBackToApps={() => setActiveTab('aplicativos')}
+            onNotify={onNotify}
           />
         </React.Suspense>
       )}
