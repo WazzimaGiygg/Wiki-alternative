@@ -1069,6 +1069,16 @@ export const ImageEditorView: React.FC<ImageEditorViewProps> = ({
                       <li key={i}>{feat}</li>
                     ))}
                   </ul>
+                  {spec.sourcePdfUrl && /^(\/|https:\/\/)/i.test(spec.sourcePdfUrl) && (
+                    <a
+                      href={spec.sourcePdfUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 dark:text-rose-400 hover:underline pt-1"
+                    >
+                      <span>PDF do update ({spec.sourcePdfLabel || 'Relatório'})</span>
+                    </a>
+                  )}
                 </div>
               ))}
             </div>

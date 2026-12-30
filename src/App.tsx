@@ -57,6 +57,10 @@ const GeminiNotebook = React.lazy(() => import('./components/GeminiNotebook').th
 
 const LgpdConsentModal = React.lazy(() => import('./components/LgpdConsentModal').then((m) => ({ default: m.LgpdConsentModal })));
 const MyDataModal = React.lazy(() => import('./components/MyDataModal').then((m) => ({ default: m.MyDataModal })));
+const BackgroundLogModal = React.lazy(() =>
+  import('./components/BackgroundLogModal').then((m) => ({ default: m.BackgroundLogModal }))
+);
+import { backgroundLogService } from './services/backgroundLogService';
 const LanguageModal = React.lazy(() => import('./components/LanguageModal').then((m) => ({ default: m.LanguageModal })));
 
 const SecurityView = React.lazy(() => import('./components/InformativeViews').then((m) => ({ default: m.SecurityView })));
@@ -365,11 +369,22 @@ export default function App() {
 
   const [isVectorTabTransitioning, setIsVectorTabTransitioning] = useState<boolean>(false);
 
+  const [showBackgroundLogModal, setShowBackgroundLogModal] = useState<boolean>(false);
+
+  useEffect(() => {
+    const onOpenLog = () => setShowBackgroundLogModal(true);
+    window.addEventListener('wikizero:open-background-log', onOpenLog);
+    return () => window.removeEventListener('wikizero:open-background-log', onOpenLog);
+  }, []);
+
   useEffect(() => {
     setIsVectorTabTransitioning(true);
     const timer = setTimeout(() => setIsVectorTabTransitioning(false), 350);
     // 3.05.11: Registra a navegação no serviço de auto-atualização e verificação de extensões
     siteAutoUpdateService.recordNavigation(currentView);
+    backgroundLogService.record('navegacao', 'info', `Visualização alterada para: ${currentView}`, {
+      view: currentView,
+    });
     return () => clearTimeout(timer);
   }, [currentView]);
   const [selectedPageUid, setSelectedPageUid] = useState<string | null>(null);
@@ -3430,6 +3445,7 @@ export default function App() {
         onRebootWin95={() => setShowWin95Boot(true)}
         onOpenLanguagesModal={() => setShowLanguageModal(true)}
         onOpenChromeRecommendation={() => setShowChromeRecommendationModal(true)}
+        onOpenBackgroundLog={() => setShowBackgroundLogModal(true)}
       />
 
       {/* 4. Mobile Bottom Navigation Bar (Fixed at bottom for smartphones) */}
@@ -3606,6 +3622,16 @@ export default function App() {
         onRequestDeletion={handleRequestDeletion}
         onRefreshNotifications={() => setNotifications(StorageService.getNotifications())}
       />
+
+      {/* Background Runtime Log Modal (WAL.1E.C.1304.7EA & WAL.1E.C.130416.7EA) */}
+      {showBackgroundLogModal && (
+        <React.Suspense fallback={null}>
+          <BackgroundLogModal
+            isOpen={showBackgroundLogModal}
+            onClose={() => setShowBackgroundLogModal(false)}
+          />
+        </React.Suspense>
+      )}
 
       {/* Cookie Consent Banner */}
       {!cookieConsent && (

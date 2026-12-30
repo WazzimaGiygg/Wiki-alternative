@@ -25,7 +25,12 @@ import {
   GraduationCap,
   Newspaper,
   Scale,
+  Activity,
 } from 'lucide-react';
+import {
+  BACKGROUND_LOG_UPDATE_ID,
+  openBackgroundLogModal,
+} from '../services/backgroundLogService';
 import { ViewMode, DeviceMode, AppTheme } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 import { playHalfLifeHEVBeep, playHalfLifeGeiger } from '../utils/halfLifeAudio';
@@ -50,6 +55,7 @@ interface FooterProps {
   onRebootWinXP?: () => void;
   onRebootWin95?: () => void;
   onOpenChromeRecommendation?: () => void;
+  onOpenBackgroundLog?: () => void;
 }
 
 export const Footer: React.FC<FooterProps> = ({
@@ -64,6 +70,7 @@ export const Footer: React.FC<FooterProps> = ({
   onRebootWinXP,
   onRebootWin95,
   onOpenChromeRecommendation,
+  onOpenBackgroundLog,
 }) => {
   const { currentLanguage, t } = useLanguage();
   const hooks = ExtensionManager.getInstance().getHooks();
@@ -634,7 +641,20 @@ export const Footer: React.FC<FooterProps> = ({
           </div>
 
           {/* 88x31 px MediaWiki, LGPD & MCI, Google AI Studio, Creative Commons & DeepSeek Badges */}
-          <FooterBadges onNavigate={onNavigate} />
+          <div className="flex flex-col items-center md:items-end gap-2">
+            <button
+              id="btn-footer-background-log"
+              type="button"
+              onClick={() => (onOpenBackgroundLog ? onOpenBackgroundLog() : openBackgroundLogModal())}
+              title={`Abrir log de fundo em tempo real e baixar em .txt (${BACKGROUND_LOG_UPDATE_ID})`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-300/80 dark:border-emerald-800 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-[10px] font-bold transition cursor-pointer"
+            >
+              <Activity size={12} />
+              <span>Log de Fundo</span>
+              <span className="font-mono opacity-80">{BACKGROUND_LOG_UPDATE_ID}</span>
+            </button>
+            <FooterBadges onNavigate={onNavigate} />
+          </div>
         </div>
       </div>
     </footer>

@@ -73,6 +73,31 @@ import {
   sortCommitsByClassification,
   GitHubPdfClassificationMode,
 } from '../utils/githubUpdatesPdfExport';
+import { IMPLEMENTED_UPDATE_SPECS } from '../data/implementedUpdateSpecs';
+import {
+  BACKGROUND_LOG_TXT_UPDATE_ID,
+  BACKGROUND_LOG_UPDATE_ID,
+  backgroundLogService,
+  openBackgroundLogModal,
+} from '../services/backgroundLogService';
+
+function isSafePdfUrl(url: string | undefined): url is string {
+  if (!url) return false;
+  return /^\/(?!\/)/.test(url) || /^https:\/\//i.test(url);
+}
+
+function renderHighlightWithUpdateId(text: string): React.ReactNode {
+  const m = text.match(/^((?:WAL|WZ)[A-Za-z0-9._-]+(?:\s*&\s*(?:WAL|WZ)[A-Za-z0-9._-]+)*)\s*:\s*([\s\S]+)$/);
+  if (!m) return text;
+  return (
+    <span className="leading-snug">
+      <span className="inline-block font-mono text-[10px] font-bold px-1.5 py-0.5 mr-1.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 align-middle">
+        {m[1]}
+      </span>
+      {m[2]}
+    </span>
+  );
+}
 
 interface SiteUpdatesViewProps {
   currentUser: UserProfile | null;
@@ -143,6 +168,7 @@ export const SiteUpdatesView: React.FC<SiteUpdatesViewProps> = ({
   const [pdfIncludeReleases, setPdfIncludeReleases] = useState(true);
   const [pdfOrientation, setPdfOrientation] = useState<'portrait' | 'landscape'>('portrait');
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [previewPdf, setPreviewPdf] = useState<{ url: string; label: string; title: string } | null>(null);
 
   // Exporta as mudanças do GitHub e atualizações em PDF
   const handleExportPdf = async (customClassification?: GitHubPdfClassificationMode) => {
@@ -1404,6 +1430,28 @@ export const SiteUpdatesView: React.FC<SiteUpdatesViewProps> = ({
                   <span className="hidden xs:inline">Exportar</span> JSON
                 </button>
 
+                <button
+                  id="btn-updates-open-background-log"
+                  type="button"
+                  onClick={openBackgroundLogModal}
+                  className="px-3 py-2 text-xs font-semibold rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 flex items-center gap-1.5 transition cursor-pointer"
+                  title={`Abrir visualizador completo do log de fundo (${BACKGROUND_LOG_UPDATE_ID})`}
+                >
+                  <Activity size={14} />
+                  <span>Log de Fundo</span>
+                </button>
+
+                <button
+                  id="btn-updates-download-log-txt"
+                  type="button"
+                  onClick={() => backgroundLogService.downloadAsTxt()}
+                  className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 transition cursor-pointer shadow-xs"
+                  title={`Baixar log de fundo em .txt (${BACKGROUND_LOG_TXT_UPDATE_ID})`}
+                >
+                  <Download size={14} />
+                  <span>Log .txt</span>
+                </button>
+
                 {isAdmin && (
                   <>
                     <button
@@ -1597,6 +1645,55 @@ export const SiteUpdatesView: React.FC<SiteUpdatesViewProps> = ({
                           </p>
                         </div>
 
+                        {/* Update IDs & Origin PDF Link (WAL.1E.C.130426.7EA & WAL.1E.C.1311.7EA) */}
+                        {((item.updateIds && item.updateIds.length > 0) || isSafePdfUrl(item.sourcePdfUrl)) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            {item.updateIds && item.updateIds.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                  IDs Update:
+                                </span>
+                                {item.updateIds.map((uid) => (
+                                  <span
+                                    key={uid}
+                                    className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                                  >
+                                    {uid}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {isSafePdfUrl(item.sourcePdfUrl) && (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewPdf({
+                                      url: item.sourcePdfUrl!,
+                                      label: item.sourcePdfLabel || 'PDF do update',
+                                      title: item.title,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60 transition cursor-pointer"
+                                >
+                                  <Eye size={12} />
+                                  <span>Ver PDF do update</span>
+                                </button>
+                                <a
+                                  href={item.sourcePdfUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                                >
+                                  <FileText size={12} />
+                                  <span>Abrir PDF</span>
+                                  <ExternalLink size={11} />
+                                </a>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {/* Highlights List */}
                         {item.highlights && item.highlights.length > 0 && (
                           <div className="bg-slate-50 dark:bg-slate-800/60 rounded-lg p-3.5 border border-slate-100 dark:border-slate-800 space-y-2">
@@ -1608,7 +1705,7 @@ export const SiteUpdatesView: React.FC<SiteUpdatesViewProps> = ({
                               {item.highlights.map((h, i) => (
                                 <li key={i} className="flex items-start gap-2">
                                   <span className="text-blue-500 font-bold mt-0.5">•</span>
-                                  <span className="leading-snug">{h}</span>
+                                  <span className="leading-snug">{renderHighlightWithUpdateId(h)}</span>
                                 </li>
                               ))}
                             </ul>
@@ -1672,6 +1769,91 @@ export const SiteUpdatesView: React.FC<SiteUpdatesViewProps> = ({
                 })}
               </div>
             )}
+          </div>
+
+          {/* Recursos Implementados por ID Update + Link do PDF de origem (WAL.1E.C.130426.7EA & WAL.1E.C.1311.7EA) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-5 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Tag size={15} className="text-emerald-600 dark:text-emerald-400" />
+                  <span>Recursos Implementados por ID Update</span>
+                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                    WAL.1E.C.130426.7EA
+                  </span>
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Rastreamento direto entre cada recurso entregue, seu ID Update e o PDF de origem do relatório.
+                </p>
+              </div>
+              <span className="font-mono text-[11px] text-slate-400">
+                {IMPLEMENTED_UPDATE_SPECS.length} registro(s)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {IMPLEMENTED_UPDATE_SPECS.map((spec) => (
+                <div
+                  key={spec.updateId}
+                  className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2 flex flex-col justify-between"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white">
+                        {spec.updateId}
+                      </span>
+                      <div className="flex items-center gap-1.5 text-[10px]">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
+                          {spec.category}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400 font-mono">
+                          {spec.registeredAt}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      {spec.title}
+                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                      {spec.summary}
+                    </p>
+                    <ul className="list-disc pl-4 text-[11px] text-slate-600 dark:text-slate-300 space-y-0.5">
+                      {spec.features.map((feat, fi) => (
+                        <li key={fi}>{feat}</li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {isSafePdfUrl(spec.sourcePdfUrl) && (
+                    <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewPdf({
+                            url: spec.sourcePdfUrl!,
+                            label: spec.sourcePdfLabel || 'PDF do update',
+                            title: `${spec.updateId} — ${spec.title}`,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-1 rounded-md bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 dark:hover:bg-rose-900/60 transition cursor-pointer"
+                      >
+                        <Eye size={12} />
+                        <span>Ver PDF de origem</span>
+                      </button>
+                      <a
+                        href={spec.sourcePdfUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 hover:underline font-mono truncate max-w-[220px]"
+                      >
+                        <FileText size={11} className="shrink-0" />
+                        <span className="truncate">{spec.sourcePdfLabel || 'Relatório PDF'}</span>
+                      </a>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}
@@ -2890,6 +3072,69 @@ export const SiteUpdatesView: React.FC<SiteUpdatesViewProps> = ({
                   </button>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Visualização do PDF de Origem do Update (WAL.1E.C.1311.7EA) */}
+      {previewPdf && isSafePdfUrl(previewPdf.url) && (
+        <div
+          id="update-source-pdf-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Visualizar PDF de origem do update"
+          className="fixed inset-0 z-[130] bg-black/70 backdrop-blur-xs flex items-center justify-center p-2 sm:p-5"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewPdf(null);
+          }}
+        >
+          <div className="w-full max-w-5xl h-[90vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 bg-slate-950 text-white border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <FileText size={16} className="text-rose-400 shrink-0" />
+                  <h3 className="text-sm font-bold truncate">{previewPdf.title}</h3>
+                  <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/40 shrink-0">
+                    WAL.1E.C.1311.7EA
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 font-mono truncate">{previewPdf.label}</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewPdf.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white transition"
+                >
+                  <ExternalLink size={13} />
+                  <span className="hidden sm:inline">Abrir aba</span>
+                </a>
+                <a
+                  href={previewPdf.url}
+                  download={previewPdf.label}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-xs font-bold text-white transition"
+                >
+                  <Download size={13} />
+                  <span className="hidden sm:inline">Baixar PDF</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewPdf(null)}
+                  aria-label="Fechar visualizador de PDF"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 min-h-0 bg-slate-200 dark:bg-slate-950">
+              <iframe
+                src={previewPdf.url}
+                title={previewPdf.title}
+                className="w-full h-full border-0"
+              />
             </div>
           </div>
         </div>

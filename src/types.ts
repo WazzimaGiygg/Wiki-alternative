@@ -518,6 +518,9 @@ export interface SystemUpdateEntry {
   badge?: string;
   commitHash?: string;
   affectedComponents?: string[];
+  updateIds?: string[];
+  sourcePdfUrl?: string;
+  sourcePdfLabel?: string;
   isLatest?: boolean;
 }
 

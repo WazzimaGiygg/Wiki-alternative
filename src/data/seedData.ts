@@ -15,6 +15,10 @@ import {
   ArbitrationCase,
   ArbitrationCommitteeMember,
 } from '../types';
+import {
+  UPDATE_2026_12_30_PDF_LABEL,
+  UPDATE_2026_12_30_PDF_URL,
+} from './implementedUpdateSpecs';
 
 /**
  * ============================================================================
@@ -34,6 +38,44 @@ export const MOCK_CHECKUSER_ACCOUNTS: Record<string, CheckUserAccountDetails> = 
 export const INITIAL_PAGES: WikiPage[] = [];
 export const INITIAL_ARTICLES: WikiArticle[] = [];
 export const INITIAL_SYSTEM_UPDATES: SystemUpdateEntry[] = [
+  {
+    id: 'upd-wal-1e-c-2026-12-30',
+    version: 'WAL.1E.C',
+    title: 'Relatório de Atualizações 30/12/2026 — PDF do Update, IDs Update e Log de Fundo (.txt)',
+    date: '2026-12-30',
+    category: 'feature',
+    author: 'Conselho de Burocratas & Engenharia WikiWorldWeb',
+    authorRole: 'Central de Updates · Dia 30/12/2026',
+    summary:
+      'Implementa os 4 registros oficiais do relatório PDF de 30/12/2026: exibição do PDF de origem no link dos updates relacionados, exibição explícita dos recursos com seu ID Update, log de fundo completo em tempo real e download do log em arquivo .txt.',
+    highlights: [
+      'WAL.1E.C.1311.7EA: Exibição e visualização inline do PDF que deu origem ao UPDATE diretamente nos cards e especificações relacionados.',
+      'WAL.1E.C.130426.7EA: Exibição explícita dos recursos junto ao seu respectivo ID Update na Central de Updates, no modal de Log de Fundo e no catálogo.',
+      'WAL.1E.C.130416.7EA: Download do log de fundo (completo ou filtrado) em arquivo .txt estruturado.',
+      'WAL.1E.C.1304.7EA: Log de fundo em tempo real registrando ações, navegação, rede, console e erros durante o uso, com visualizador completo e mascaramento de dados sensíveis.',
+    ],
+    badge: 'Relatório 30/12/2026',
+    updateIds: [
+      'WAL.1E.C.1311.7EA',
+      'WAL.1E.C.130426.7EA',
+      'WAL.1E.C.130416.7EA',
+      'WAL.1E.C.1304.7EA',
+    ],
+    sourcePdfUrl: UPDATE_2026_12_30_PDF_URL,
+    sourcePdfLabel: UPDATE_2026_12_30_PDF_LABEL,
+    affectedComponents: [
+      'backgroundLogService',
+      'BackgroundLogModal',
+      'SiteUpdatesView',
+      'implementedUpdateSpecs',
+      'ImageEditorView',
+      'Footer',
+      'App',
+      'main',
+    ],
+    commitHash: 'wal1ec3012',
+    isLatest: true,
+  },
   {
     id: 'upd-wz6-09',
     version: 'WZ6.09',
@@ -63,7 +105,7 @@ export const INITIAL_SYSTEM_UPDATES: SystemUpdateEntry[] = [
       'server.ts'
     ],
     commitHash: 'wz609rel',
-    isLatest: true,
+    isLatest: false,
   },
   {
     id: 'upd-wz5-07-wikiworldweb',

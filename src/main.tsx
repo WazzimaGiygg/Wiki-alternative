@@ -9,6 +9,7 @@ import { LanguageProvider } from './context/LanguageContext';
 import { ExtensionManager } from './core/ExtensionManager';
 import { StorageService } from './services/storageService';
 import { siteAutoUpdateService } from './services/siteAutoUpdateService';
+import { backgroundLogService } from './services/backgroundLogService';
 import 'katex/dist/katex.min.css';
 import './index.css';
 import './print.css';
@@ -17,6 +18,7 @@ const waybackBlocked = isWaybackEnvironmentBlocked();
 
 // Inicializa o carregamento dinâmico das extensões do WikiWorldWeb apenas se não houver bloqueio pré-extensão
 if (!waybackBlocked) {
+  backgroundLogService.install();
   ExtensionManager.getInstance().loadExtensionsFromGlob().catch((err) => {
     console.error('[WikiWorldWeb] Falha ao carregar extensões:', err);
   });

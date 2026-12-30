@@ -13,9 +13,102 @@ export interface ImplementedUpdateFeatureSpec {
   summary: string;
   features: string[];
   locations: string[];
+  sourcePdfUrl?: string;
+  sourcePdfLabel?: string;
 }
 
+export const UPDATE_2026_12_30_PDF_URL =
+  '/assets/aistudio/relatorio-updates-2026-12-30wikiworldweb_edb7e2fc.pdf';
+export const UPDATE_2026_12_30_PDF_LABEL =
+  'relatorio-updates-2026-12-30wikiworldweb_edb7e2fc.pdf';
+
 export const IMPLEMENTED_UPDATE_SPECS: ImplementedUpdateFeatureSpec[] = [
+  {
+    updateId: 'WAL.1E.C.1311.7EA',
+    project: 'WikiWorldWeb',
+    category: 'Sistema',
+    registeredAt: '30/12/2026, 13:11',
+    status: 'Publicado',
+    title: 'Exibição do PDF de origem no link dos updates relacionados',
+    summary:
+      'Exibe o PDF que deu origem ao UPDATE diretamente nos cards e especificações relacionados, com link direto e visualizador inline.',
+    features: [
+      'Botão "Ver PDF do update" e link direto para o relatório em PDF nos updates e recursos vinculados.',
+      'Visualizador modal integrado do PDF de origem na Central de Updates (SiteUpdatesView).',
+      'Metadados sourcePdfUrl e sourcePdfLabel adicionados a SystemUpdateEntry e ImplementedUpdateFeatureSpec.',
+    ],
+    locations: [
+      'Central de Updates (Notas de Release)',
+      'Central de Updates → Recursos por ID Update',
+      'Editor de Imagens → Especificações por ID Update',
+    ],
+    sourcePdfUrl: UPDATE_2026_12_30_PDF_URL,
+    sourcePdfLabel: UPDATE_2026_12_30_PDF_LABEL,
+  },
+  {
+    updateId: 'WAL.1E.C.130426.7EA',
+    project: 'WikiWorldWeb',
+    category: 'Sistema',
+    registeredAt: '30/12/2026, 13:04',
+    status: 'Publicado',
+    title: 'Exibição dos recursos com o ID Update',
+    summary:
+      'Exibe explicitamente o ID Update correspondente ao lado de cada recurso implementado, tanto na Central de Updates quanto nas ferramentas e no log de fundo.',
+    features: [
+      'Painel "Recursos por ID Update" na Central de Updates exibindo selo, status, PDF de origem e lista de funcionalidades.',
+      'Destaque automático de IDs (WAL.* / WZ*) nos itens e chips de cada atualização.',
+      'Selos WAL.1E.C.1304.7EA e WAL.1E.C.130416.7EA exibidos diretamente no botão e no modal do Log de Fundo.',
+    ],
+    locations: [
+      'Central de Updates (Notas de Release & Recursos por ID Update)',
+      'Modal Log de Fundo',
+      'Rodapé global → Log de Fundo',
+    ],
+    sourcePdfUrl: UPDATE_2026_12_30_PDF_URL,
+    sourcePdfLabel: UPDATE_2026_12_30_PDF_LABEL,
+  },
+  {
+    updateId: 'WAL.1E.C.130416.7EA',
+    project: 'WikiWorldWeb',
+    category: 'Sistema',
+    registeredAt: '30/12/2026, 13:04',
+    status: 'Publicado',
+    title: 'Download do log de fundo em arquivo TXT',
+    summary:
+      'Permite baixar todo o log de fundo (ou apenas os registros filtrados) em arquivo .txt estruturado com cabeçalho de sessão e metadados completos.',
+    features: [
+      'Botão "Baixar .txt" e "Filtrado .txt" dentro do modal do Log de Fundo.',
+      'Atalho direto de download TXT também na Central de Updates.',
+      'Formatação legível contendo timestamp local/ISO, sequência, nível, categoria, ID Update, rota e detalhes JSON.',
+    ],
+    locations: [
+      'Modal Log de Fundo → Baixar .txt',
+      'Central de Updates → Baixar Log .txt',
+    ],
+    sourcePdfUrl: UPDATE_2026_12_30_PDF_URL,
+    sourcePdfLabel: UPDATE_2026_12_30_PDF_LABEL,
+  },
+  {
+    updateId: 'WAL.1E.C.1304.7EA',
+    project: 'WikiWorldWeb',
+    category: 'Sistema',
+    registeredAt: '30/12/2026, 13:04',
+    status: 'Publicado',
+    title: 'Log de fundo em tempo real com visualizador completo',
+    summary:
+      'Registra automaticamente durante o tempo de uso ações, navegações, requisições de rede, console e erros em segundo plano, permitindo abrir o log para inspecionar todos os detalhes.',
+    features: [
+      'Captura contínua de cliques, envios de formulário, atalhos, navegação, chamadas fetch, console, erros e ciclo de vida da aba.',
+      'Persistência local com buffer circular e mascaramento automático de dados sensíveis (senhas, tokens e chaves).',
+      'Visualizador completo com busca, filtros por categoria e nível, pausa/retomada, cópia e expansão de detalhes JSON em cada linha.',
+    ],
+    locations: [
+      'Rodapé global → Log de Fundo',
+      'Central de Updates → Abrir Log de Fundo',
+    ],
+    sourcePdfUrl: UPDATE_2026_12_30_PDF_URL,
+    sourcePdfLabel: UPDATE_2026_12_30_PDF_LABEL,
+  },
   {
     updateId: 'WAL.18.C.123429.7EA',
     project: 'WikiWorldWeb',
