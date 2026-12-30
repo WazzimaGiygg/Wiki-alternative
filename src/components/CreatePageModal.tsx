@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { PlusCircle, X, FolderTree, FolderPlus, Sparkles, Bot, AlertCircle } from 'lucide-react';
 import { WikiPage, UserProfile } from '../types';
 import { GeminiChatbotDrawer } from './GeminiChatbotDrawer';
-import { buildCollectionTree } from '../data/collectionsTaxonomy';
+import { buildCollectionTree, DEFAULT_TAXONOMY_CATEGORIES } from '../data/collectionsTaxonomy';
 
 interface CreatePageModalProps {
   isOpen: boolean;
@@ -13,29 +13,7 @@ interface CreatePageModalProps {
   onCreate: (pageData: Omit<WikiPage, 'criadoEm' | 'articleCount'>) => Promise<void>;
 }
 
-const DEFAULT_CATEGORIES = [
-  'Ciência',
-  'Tecnologia',
-  'Engenharia',
-  'História',
-  'Geografia',
-  'Transporte & Infraestrutura',
-  'Meio Ambiente',
-  'Saúde',
-  'Direito & Legislação',
-  'Economia',
-  'Educação',
-  'Cultura & Tecnologia',
-  'Esportes',
-  'Comunicação',
-  'Gastronomia',
-  'Biografias',
-  'Astronáutica',
-  'Turismo & Lazer',
-  'Segurança',
-  'Referências & Dados',
-  'Geral',
-];
+const DEFAULT_CATEGORIES = DEFAULT_TAXONOMY_CATEGORIES;
 
 export const CreatePageModal: React.FC<CreatePageModalProps> = ({
   isOpen,

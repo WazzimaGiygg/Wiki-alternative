@@ -19,6 +19,7 @@ import {
   AlertCircle,
   Loader2,
   FileText,
+  ShieldCheck,
 } from 'lucide-react';
 import { UserProfile, WikiArticle, WikiPage } from '../types';
 import {
@@ -41,7 +42,7 @@ interface CollectionsDirectoryViewProps {
   onRequireLogin: (message: string) => void;
 }
 
-type FilterMode = 'all' | 'persisted' | 'with-articles' | 'suggested';
+type FilterMode = 'all' | 'administrative' | 'persisted' | 'with-articles' | 'suggested';
 
 export const CollectionsDirectoryView: React.FC<CollectionsDirectoryViewProps> = ({
   pages,
@@ -89,9 +90,15 @@ export const CollectionsDirectoryView: React.FC<CollectionsDirectoryViewProps> =
     return COLLECTION_TAXONOMY_TEMPLATES.filter((t) => !persistedSet.has(t.uid.toLowerCase()));
   }, [pages]);
 
+  const administrativeCount = useMemo(
+    () => tree.entries.filter((e) => Boolean(e.isAdministrative)).length,
+    [tree.entries]
+  );
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
   const matchesFilter = (entry: MergedCollectionEntry, includeSubArticlesCount = false) => {
+    if (filterMode === 'administrative' && !entry.isAdministrative) return false;
     if (filterMode === 'persisted' && !entry.isPersisted) return false;
     if (filterMode === 'suggested' && entry.isPersisted) return false;
     if (filterMode === 'with-articles') {
@@ -129,6 +136,8 @@ export const CollectionsDirectoryView: React.FC<CollectionsDirectoryViewProps> =
         let rootPassesFilter = matchesFilter(node.entry);
         if (filterMode === 'with-articles') {
           rootPassesFilter = node.totalArticleCount > 0;
+        } else if (filterMode === 'administrative') {
+          rootPassesFilter = Boolean(node.entry.isAdministrative) || filteredSubs.length > 0;
         } else if (filterMode === 'persisted') {
           rootPassesFilter = node.entry.isPersisted || filteredSubs.length > 0;
         } else if (filterMode === 'suggested') {
@@ -155,7 +164,7 @@ export const CollectionsDirectoryView: React.FC<CollectionsDirectoryViewProps> =
 
   const isRootExpanded = (uid: string) => {
     if (normalizedQuery) return true;
-    if (filterMode === 'with-articles' || filterMode === 'suggested') return true;
+    if (filterMode === 'administrative' || filterMode === 'with-articles' || filterMode === 'suggested') return true;
     if (expandedRoots[uid] !== undefined) return expandedRoots[uid];
     return false;
   };
@@ -243,17 +252,23 @@ export const CollectionsDirectoryView: React.FC<CollectionsDirectoryViewProps> =
   };
 
   const renderStatusBadge = (entry: MergedCollectionEntry) => {
-    if (entry.isPersisted) {
-      return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-          <Database size={9} /> Salva
-        </span>
-      );
-    }
     return (
-      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-        <Sparkles size={9} /> Padrão
-      </span>
+      <>
+        {entry.isAdministrative && (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+            <ShieldCheck size={9} /> Adm
+          </span>
+        )}
+        {entry.isPersisted ? (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+            <Database size={9} /> Salva
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+            <Sparkles size={9} /> Padrão
+          </span>
+        )}
+      </>
     );
   };
 
@@ -440,6 +455,7 @@ export const CollectionsDirectoryView: React.FC<CollectionsDirectoryViewProps> =
           {(
             [
               { id: 'all', label: 'Todas' },
+              { id: 'administrative', label: `Administrativas (${administrativeCount})` },
               { id: 'persisted', label: 'Salvas no Banco' },
               { id: 'with-articles', label: 'Com Artigos' },
               { id: 'suggested', label: 'Padrão (Não Publicadas)' },

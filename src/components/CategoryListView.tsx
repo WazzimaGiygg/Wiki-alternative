@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Tag, BookOpen, Clock, ArrowLeft, Search, RefreshCw, FilePlus2, FolderOpen } from 'lucide-react';
+import { Tag, BookOpen, Clock, ArrowLeft, Search, RefreshCw, FilePlus2, FolderOpen, FolderTree } from 'lucide-react';
 import { PageService } from '../services/PageService';
 import { Page, WikiArticle } from '../types';
 import { useLanguage } from '../context/LanguageContext';
@@ -14,6 +14,7 @@ import {
   groupCategoryMembersAlphabetically,
   ResolvedCategoryMember,
 } from '../utils/categoryResolver';
+import { findRelatedTaxonomyForCategory } from '../data/collectionsTaxonomy';
 
 interface CategoryListViewProps {
   categoryName: string;
@@ -81,6 +82,11 @@ export const CategoryListView: React.FC<CategoryListViewProps> = ({
   const groupedMembers = useMemo(
     () => groupCategoryMembersAlphabetically(filteredMembers),
     [filteredMembers]
+  );
+
+  const relatedTaxonomy = useMemo(
+    () => findRelatedTaxonomyForCategory(categoryName),
+    [categoryName]
   );
 
   const handleOpenMember = (member: ResolvedCategoryMember) => {
@@ -172,6 +178,50 @@ export const CategoryListView: React.FC<CategoryListViewProps> = ({
           className="w-full pl-9 pr-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
         />
       </div>
+
+      {/* Subcategorias / categoria pai relacionadas da taxonomia */}
+      {(relatedTaxonomy.parent || relatedTaxonomy.subcategories.length > 0) && (
+        <section
+          aria-label="Subcategorias relacionadas"
+          className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
+              <FolderTree className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>
+                {relatedTaxonomy.parent
+                  ? 'Categoria pai e subcategorias relacionadas'
+                  : `Subcategorias (${relatedTaxonomy.subcategories.length})`}
+              </span>
+            </div>
+            {relatedTaxonomy.parent && (
+              <button
+                type="button"
+                onClick={() => onNavigateToArticle(`Categoria:${relatedTaxonomy.parent!.titulo}`)}
+                className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                {relatedTaxonomy.parent.icon} {relatedTaxonomy.parent.titulo} ↑
+              </button>
+            )}
+          </div>
+          {relatedTaxonomy.subcategories.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {relatedTaxonomy.subcategories.map((sub) => (
+                <button
+                  key={sub.uid}
+                  type="button"
+                  onClick={() => onNavigateToArticle(`Categoria:${sub.titulo}`)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 transition cursor-pointer"
+                  title={sub.descricao}
+                >
+                  <span>{sub.icon}</span>
+                  <span>{sub.titulo}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Lista alfabética agrupada */}
       {loading && members.length === 0 ? (

@@ -54,8 +54,39 @@ Acessível pela barra lateral (**Aplicativos**), por **Ferramentas** ou pelo exp
 
 ---
 
+## 🗂️ Categorias & Subcategorias (Taxonomia Hierárquica)
+
+A enciclopédia conta com uma taxonomia curada em `src/data/collectionsTaxonomy.ts` com **68 categorias/coleções principais** e **291 subcategorias/subcoleções** (**359 itens** no total — sendo **56 enciclopédicas + 243 subcategorias** e **12 administrativas + 48 subcategorias**), compartilhada entre o diretório de **Coleções & Subcoleções** (com aba de filtro **Administrativas (60)** e selo **Adm**), o modal de criação de coleções (`CreatePageModal`), o editor **Wikitext** e a navegação automática entre páginas `Categoria:<Nome>`:
+
+- **Exatas, Ciência & Tecnologia**: Ciência & Natureza, Tecnologia & Computação, Ciências Cognitivas & Interação Humano-Computador, Criptografia, Lógica & Computação Teórica, Robótica, IoT & Mecatrônica, Realidade Virtual, Aumentada & Simulação, Engenharia & Indústria, Biotecnologia & Genômica, Astronáutica & Exploração Espacial, Cosmologia, Astrobiologia & Observação do Céu, Telecomunicações & Conectividade, Energia & Recursos Naturais
+- **Terra, Ambiente & Infraestrutura**: Geografia & Territórios, Oceanos, Mares & Hidrologia, Meteorologia, Clima Severo & Ciências Atmosféricas, Silvicultura, Ciências Florestais & Manejo, Meio Ambiente & Sustentabilidade, Urbanismo, Habitação & Cidades Inteligentes, Transporte & Infraestrutura, Logística, Cadeia de Suprimentos & Comércio Exterior
+- **Humanas, História & Sociedade**: História & Civilizações, Arqueologia & Pré-História, Genealogia, Heráldica & Memória Documental, Direito, Política & Sociedade, Defesa, Geopolítica & Estudos Estratégicos, Ciências Sociais, Direitos Humanos & Cidadania, Família, Gerações & Estudos Demográficos, Propriedade Intelectual, Patentes & Normas Técnicas, Economia & Negócios, Seguros, Previdência & Ciências Atuariais, Finanças Pessoais, Contabilidade & Tributação, Filosofia & Religiões, Biografias & Personalidades
+- **Saúde, Educação & Cultura**: Saúde & Medicina, Enfermagem, Socorrismo & Cuidados Paliativos, Saúde Mental, Terapias & Reabilitação, Farmácia, Toxicologia & Química Medicinal, Medicina Veterinária & Bem-Estar Animal, Educação & Academia, Línguas, Idiomas & Tradução, Artes, Cultura & Mídia, Escultura, Design Industrial & Objetos, Música, Acústica & Produção de Áudio *(incl. MIDI)*, Audiovisual, Fotografia & Design Gráfico, Entretenimento, Parques Temáticos & Indústria Criativa, Moda, Têxtil & Indumentária, Comunicação, Jornalismo & Mídia, Esportes & Atividade Física, Agricultura, Alimentação & Gastronomia, Turismo, Lazer & Patrimônio, Hotelaria, Turismo Cultural & Eventos, Ofícios, Artesanato & Cultura Maker
+- **Informação, Segurança & Plataforma**: Ciência da Informação, Arquivos & Identificadores *(incl. ISBN, ISSN, DOI & CID)*, Ciências Forenses & Segurança Pública, Referências, Dados & Enciclopédia, Ecossistema Wiki & Projetos
+
+### 🛡️ Categorias & Subcategorias Administrativas (12 principais + 48 subcategorias = 60 itens)
+
+1. **Administração: Governança, Cargos & Eleições** — Burocratas/Admins e elegibilidade 2FA, Eleições e votações, Matriz de permissões (RBAC) e Estatutos/deliberações.
+2. **Administração: Moderação, Arbitragem & Disciplina** — Bloqueios e pedidos de desbloqueio, Comitê de Arbitragem, CheckUser/prevenção de abuso e Antivandalismo/reversões.
+3. **Administração: Segurança, 2FA & Conformidade LGPD** — Autenticação 2FA (TOTP), LGPD/portabilidade, Auditoria de extensões/quarentena e Regras do Firestore.
+4. **Administração: Políticas Editoriais & Qualidade** — Verificabilidade/fontes, Antiplágio/direitos autorais, Ética de IA e Manutenção/curadoria.
+5. **Administração: Operações Técnicas, Logs & Updates** — Central de Updates/PDFs, Logs de Fundo/TXT, Backups/recuperação e Governança de bots.
+6. **Administração: Comunidade, Transparência & Suporte** — Ouvidoria/denúncias, Relatórios de transparência, Parcerias/termos de uso e Guia de onboarding administrativo.
+7. **Administração: Infraestrutura, Servidores & SRE** — Deploy/build Express, Healthchecks/performance, PWA/Service Worker/cache e Quotas/FinOps.
+8. **Administração: Taxonomia, Categorias & Redirecionamentos** — Árvore de categorias/subcategorias, Padronização de títulos/UIDs, Redirecionamentos/desambiguação e Curadoria de pré-definições/infoboxes.
+9. **Administração: Gestão de Arquivos, Mídia & Licenças** — Moderação de Imagens JSON, Biblioteca de áudio/MP3/vídeo, Licenças livres/DMCA e Retenção/arquivos órfãos.
+10. **Administração: Idiomas, Tradução & Acessibilidade** — Tradução universal (i18n), Conformidade WCAG/ARIA, Compatibilidade Smart TV/mobile e Localização regional.
+11. **Administração: Incidentes, Post-mortems & Continuidade** — Resposta a incidentes/SLA, Post-mortems, Modo de manutenção e Runbooks operacionais.
+12. **Administração: Integrações, APIs & Fontes Externas** — APIs de lookup (ISBN/ISSN/DOI/CID), Gestão server-side de chaves/proxy, Integrações acadêmicas e Webhooks/WZ507.
+
+As listas de **Imagens JSON** (`JSON_IMAGE_CATEGORIES`, 28 categorias) e de **Pré-definições / Templates** (`STANDARD_CATEGORIES` / `CUSTOM_TEMPLATE_CATEGORIES`, 12 categorias) também acompanham a taxonomia expandida.
+
+---
+
 ## 🌟 Outras Funcionalidades Principais
 
+- **Busca Externa por Identificadores (ISBN, ISSN, DOI e CID)** — consulta metadados fora da Wiki em repositórios oficiais (livros, periódicos, artigos científicos, PubChem, CID-10 e IPFS) com suporte a validação e exportação.
+- **Central de Updates com PDF de Origem, IDs Update e Log de Fundo** — exibe os recursos vinculados por ID Update (ex.: `WAL.1E.C.*`), pré-visualização inline do PDF que originou a atualização e registro contínuo de **Log de Fundo** (com mascaramento de dados sensíveis, visualização completa em modal e download em `.txt`).
 - **Gemini Notebook & Assistente IA** — síntese de fontes, geração assistida de artigos e coleções.
 - **Wiki Universitário & Wiki dos Livros** — busca integrada em bases acadêmicas e científicas.
 - **Verificador Antiplágio (TCC)** — análise de similaridade e citações ABNT.
@@ -110,9 +141,10 @@ Acessível pela barra lateral (**Aplicativos**), por **Ferramentas** ou pelo exp
 │   ├── lib/
 │   │   └── alphaPlayerV1/    # Motor de renderização, áudio, templates e exportação de vídeo
 │   ├── core/                 # ExtensionManager e núcleo de extensões
-│   ├── services/             # Integrações Firestore, storage, similaridade, etc.
-│   └── utils/                # Elegibilidade 2FA, exportadores MIDI/MP3/WAV, sanitização
-├── tests/                    # Suíte Vitest (regras Firestore, GIMP, MIDI, LibreOffice, 2FA, etc.)
+│   ├── data/                 # Taxonomia de 68 categorias / 291 subcategorias (60 itens adm.), seeds e specs
+│   ├── services/             # Firestore, storage, log de fundo, identificadores externos, etc.
+│   └── utils/                # Elegibilidade 2FA, exportadores MIDI/MP3/WAV, validação de identificadores, sanitização
+├── tests/                    # Suíte Vitest (regras Firestore, taxonomia, identificadores, updates, GIMP, MIDI, etc.)
 ├── firestore.rules           # Regras de segurança do Cloud Firestore
 ├── server.ts                 # Servidor Express + rotas /api/* + Vite (dev) / estático (prod)
 └── vite.config.ts
@@ -124,6 +156,7 @@ Acessível pela barra lateral (**Aplicativos**), por **Ferramentas** ou pelo exp
 
 - `GET /api/health` e `GET /api/ping` — verificação de disponibilidade
 - `GET /api/music` — lista as trilhas de áudio locais em `public/music/` para o Editor de Vídeo
+- `GET /api/external/lookup-identifier` e `POST /api/external/lookup-identifier` — consulta externa de metadados por `ISBN`, `ISSN`, `DOI` e `CID`
 - `GET /api/firebase/rules` e `POST /api/firebase/rules` — consulta/gerenciamento de regras
 - `POST /api/gemini/*` — status, chat, grounding, síntese do Notebook, geração de artigos e coleções
 - `POST /api/antiplagiarism/*` — coleta de URL e análise de similaridade

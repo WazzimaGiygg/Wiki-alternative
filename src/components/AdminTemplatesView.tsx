@@ -35,9 +35,15 @@ export interface AdminTemplatesViewProps {
 const STANDARD_CATEGORIES = [
   'Formatação',
   'Caixas',
+  'Infoboxes',
   'Avisos',
   'Tabelas',
+  'Tabelas Comparativas',
   'Navegação',
+  'Citações e Fontes',
+  'Metadados e IDs',
+  'Mídia e Galerias',
+  'Matemática e Ciência',
   'Geral',
 ];
 
