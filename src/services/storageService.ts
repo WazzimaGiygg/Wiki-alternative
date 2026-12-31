@@ -3795,6 +3795,19 @@ export const StorageService = {
       localUsers = [];
     }
 
+    const currentUid = getAuthSafe()?.currentUser?.uid || null;
+    const isAdminViewer = isFounderVerifiedAdminAuth();
+    const sanitizeCommunityProfile = (profile: UserProfile): UserProfile => {
+      if (isAdminViewer || (currentUid && profile.uid === currentUid)) {
+        return profile;
+      }
+      const safeProfile: UserProfile = { ...profile, email: '' };
+      delete (safeProfile as any).banReason;
+      delete (safeProfile as any).twoFactorEnrolledAt;
+      delete (safeProfile as any).geminiPlan;
+      return safeProfile;
+    };
+
     if (firebaseActive && db) {
       try {
         const snap = await getDocs(collection(db, 'userpage'));
@@ -3805,38 +3818,45 @@ export const StorageService = {
             delete (u as any).photoURL;
             u.photoURL = undefined;
           }
-          remoteUsers.push(u);
+          remoteUsers.push(sanitizeCommunityProfile(u));
         });
 
-        const usersSnap = await getDocs(collection(db, 'users'));
-        const existingUids = new Set(remoteUsers.map((u) => u.uid));
-        usersSnap.forEach((d) => {
-          if (!existingUids.has(d.id)) {
-            const data = d.data();
-            const isAvatarRemoved = Boolean(data.avatarRemovedByAdmin);
-            const userObj: UserProfile = {
-              uid: d.id,
-              username: data.username || data.displayName || d.id,
-              displayName: data.displayName || data.username || d.id,
-              email: data.email || '',
-              photoURL: isAvatarRemoved ? undefined : data.photoURL,
-              avatarRemovedByAdmin: isAvatarRemoved ? true : undefined,
-              avatarRemovedAt: data.avatarRemovedAt,
-              avatarRemovedReason: data.avatarRemovedReason,
-              avatarRemovedBy: data.avatarRemovedBy,
-              role: data.role || 'leitor',
-              editsCount: data.editsCount || data.editCount || 0,
-              createdAt: data.createdAt || new Date().toISOString(),
-              isBanned: data.isBanned || false,
-              isGuest: false,
-            };
-            if (isAvatarRemoved) {
-              delete (userObj as any).photoURL;
-            }
-            remoteUsers.push(userObj);
-            existingUids.add(d.id);
+        // A coleção 'users' contém PII privada e só pode ser listada por administradores
+        if (isAdminViewer) {
+          try {
+            const usersSnap = await getDocs(collection(db, 'users'));
+            const existingUids = new Set(remoteUsers.map((u) => u.uid));
+            usersSnap.forEach((d) => {
+              if (!existingUids.has(d.id)) {
+                const data = d.data();
+                const isAvatarRemoved = Boolean(data.avatarRemovedByAdmin);
+                const userObj: UserProfile = {
+                  uid: d.id,
+                  username: data.username || data.displayName || d.id,
+                  displayName: data.displayName || data.username || d.id,
+                  email: data.email || '',
+                  photoURL: isAvatarRemoved ? undefined : data.photoURL,
+                  avatarRemovedByAdmin: isAvatarRemoved ? true : undefined,
+                  avatarRemovedAt: data.avatarRemovedAt,
+                  avatarRemovedReason: data.avatarRemovedReason,
+                  avatarRemovedBy: data.avatarRemovedBy,
+                  role: data.role || 'leitor',
+                  editsCount: data.editsCount || data.editCount || 0,
+                  createdAt: data.createdAt || new Date().toISOString(),
+                  isBanned: data.isBanned || false,
+                  isGuest: false,
+                };
+                if (isAvatarRemoved) {
+                  delete (userObj as any).photoURL;
+                }
+                remoteUsers.push(sanitizeCommunityProfile(userObj));
+                existingUids.add(d.id);
+              }
+            });
+          } catch {
+            // Sem permissão para listar 'users' (comportamento esperado para não-admins)
           }
-        });
+        }
 
         if (remoteUsers.length > 0) {
           const mergedMap = new Map<string, UserProfile>();
@@ -3853,7 +3873,7 @@ export const StorageService = {
               u.avatarRemovedByAdmin = true;
               u.genericPseudonymLGPD = u.uid;
             }
-            mergedMap.set(u.uid, u);
+            mergedMap.set(u.uid, sanitizeCommunityProfile(u));
           });
           remoteUsers.forEach((u) => {
             const prev = mergedMap.get(u.uid);
@@ -3872,7 +3892,7 @@ export const StorageService = {
               combined.avatarRemovedByAdmin = true;
               combined.genericPseudonymLGPD = combined.uid;
             }
-            mergedMap.set(u.uid, combined);
+            mergedMap.set(u.uid, sanitizeCommunityProfile(combined));
           });
           const merged = Array.from(mergedMap.values());
           localStorage.setItem(STORAGE_KEYS.COMMUNITY_USERS, JSON.stringify(merged));
@@ -3883,7 +3903,7 @@ export const StorageService = {
       }
     }
 
-    return localUsers;
+    return localUsers.map(sanitizeCommunityProfile);
   },
 
   subscribeToCommunityUsers(callback: (users: UserProfile[]) => void): () => void {
@@ -3903,6 +3923,19 @@ export const StorageService = {
       const unsubscribe = onSnapshot(
         q,
         (snap) => {
+          const currentUid = getAuthSafe()?.currentUser?.uid || null;
+          const isAdminViewer = isFounderVerifiedAdminAuth();
+          const sanitizeSubscribedProfile = (profile: UserProfile): UserProfile => {
+            if (isAdminViewer || (currentUid && profile.uid === currentUid)) {
+              return profile;
+            }
+            const safeProfile: UserProfile = { ...profile, email: '' };
+            delete (safeProfile as any).banReason;
+            delete (safeProfile as any).twoFactorEnrolledAt;
+            delete (safeProfile as any).geminiPlan;
+            return safeProfile;
+          };
+
           const remoteUsers: UserProfile[] = [];
           snap.forEach((d) => {
             const u = d.data() as UserProfile;
@@ -3910,7 +3943,7 @@ export const StorageService = {
               delete (u as any).photoURL;
               u.photoURL = undefined;
             }
-            remoteUsers.push(u);
+            remoteUsers.push(sanitizeSubscribedProfile(u));
           });
 
           initializeLocalStorage();
@@ -3936,7 +3969,7 @@ export const StorageService = {
               u.avatarRemovedByAdmin = true;
               u.genericPseudonymLGPD = u.uid;
             }
-            mergedMap.set(u.uid, u);
+            mergedMap.set(u.uid, sanitizeSubscribedProfile(u));
           });
           remoteUsers.forEach((u) => {
             const prev = mergedMap.get(u.uid);
@@ -3955,7 +3988,7 @@ export const StorageService = {
               combined.avatarRemovedByAdmin = true;
               combined.genericPseudonymLGPD = combined.uid;
             }
-            mergedMap.set(u.uid, combined);
+            mergedMap.set(u.uid, sanitizeSubscribedProfile(combined));
           });
           const merged = Array.from(mergedMap.values());
           localStorage.setItem(STORAGE_KEYS.COMMUNITY_USERS, JSON.stringify(merged));

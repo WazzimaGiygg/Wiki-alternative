@@ -75,7 +75,7 @@ class FirestoreSecurityRulesEngine {
     const auth = this.context.auth!;
     const isOwnerEmail =
       auth.token.email === 'pedrohenriquecardonaperes@gmail.com' &&
-      (auth.token.email_verified === true || auth.token.email_verified === undefined);
+      auth.token.email_verified === true;
     const hasSuperClaim =
       auth.token.superadmin === true || auth.token.role === 'superadmin';
     const inSuperadminsCollection =
@@ -181,6 +181,18 @@ class FirestoreSecurityRulesEngine {
     return true;
   }
 
+  private unchangedOrAbsent(
+    existingData: Record<string, any>,
+    requestData: Record<string, any>,
+    field: string
+  ): boolean {
+    const inExisting = field in existingData;
+    const inRequest = field in requestData;
+    if (!inExisting) return !inRequest;
+    if (!inRequest) return false;
+    return JSON.stringify(requestData[field]) === JSON.stringify(existingData[field]);
+  }
+
   public evaluateUserpageUpdate(
     userId: string,
     existingData: Record<string, any>,
@@ -189,19 +201,98 @@ class FirestoreSecurityRulesEngine {
     if (this.isAdmin()) return true;
     if (!this.isOwner(userId) || !this.isNotBanned()) return false;
 
-    // Impede alteração de role
-    if ('role' in requestData && requestData.role !== existingData.role) return false;
-    // Impede alteração de group
-    if ('group' in requestData && requestData.group !== existingData.group) return false;
-    // Impede alteração de permissões
-    if ('permissions' in requestData && JSON.stringify(requestData.permissions) !== JSON.stringify(existingData.permissions)) return false;
-    // Impede auto-desbloqueio
-    if ('isBanned' in requestData && requestData.isBanned !== existingData.isBanned) return false;
-    // Impede modificação de identificador
-    if ('uid' in requestData && requestData.uid !== existingData.uid) return false;
-    if ('id' in requestData && requestData.id !== existingData.id) return false;
-
+    const immutableFields = [
+      'role',
+      'group',
+      'isFoundingBureaucrat',
+      'permissions',
+      'isBanned',
+      'banReason',
+      'banType',
+      'banExpiresAt',
+      'uid',
+      'id',
+    ];
+    for (const field of immutableFields) {
+      if (!this.unchangedOrAbsent(existingData, requestData, field)) {
+        return false;
+      }
+    }
     return true;
+  }
+
+  public evaluateUsersRead(userId: string, mode: 'get' | 'list'): boolean {
+    if (this.isAdmin()) return true;
+    return mode === 'get' && this.isOwner(userId);
+  }
+
+  public evaluateRoleListRead(userId: string, mode: 'get' | 'list'): boolean {
+    if (this.isAdmin()) return true;
+    return mode === 'get' && this.isOwner(userId);
+  }
+
+  public evaluateBannedUsersRead(userId: string, mode: 'get' | 'list'): boolean {
+    if (this.isAdmin()) return true;
+    if (mode !== 'get') return false;
+    if (this.isOwner(userId)) return true;
+    const auth = this.context.auth;
+    return Boolean(
+      auth &&
+        auth.token.email &&
+        auth.token.email_verified === true &&
+        userId === auth.token.email.toLowerCase()
+    );
+  }
+
+  public evaluateChatUpdate(
+    existingChat: Record<string, any>,
+    requestChat: Record<string, any>
+  ): boolean {
+    if (!this.isRegistered()) return false;
+    if (this.isAdmin()) return true;
+    if (!Array.isArray(existingChat.participants) || !existingChat.participants.includes(this.context.auth!.uid)) {
+      return false;
+    }
+    return this.unchangedOrAbsent(existingChat, requestChat, 'participants');
+  }
+
+  public evaluateChatMessageUpdate(
+    chat: Record<string, any>,
+    existingMsg: Record<string, any>,
+    requestMsg: Record<string, any>
+  ): boolean {
+    if (!this.isRegistered()) return false;
+    if (!this.unchangedOrAbsent(existingMsg, requestMsg, 'senderUid')) return false;
+    if (!this.unchangedOrAbsent(existingMsg, requestMsg, 'chatId')) return false;
+    if (this.isAdmin()) return true;
+    if (!Array.isArray(chat.participants) || !chat.participants.includes(this.context.auth!.uid)) {
+      return false;
+    }
+    if (existingMsg.senderUid === this.context.auth!.uid) return true;
+    const changedKeys = Object.keys({ ...existingMsg, ...requestMsg }).filter(
+      (k) => JSON.stringify(existingMsg[k]) !== JSON.stringify(requestMsg[k])
+    );
+    const allowed = new Set(['readBy', 'status', 'reactions', 'seenAt', 'read']);
+    return changedKeys.every((k) => allowed.has(k));
+  }
+
+  public evaluateNotificationUpdate(
+    existingNotif: Record<string, any>,
+    requestNotif: Record<string, any>
+  ): boolean {
+    if (!this.isAuthenticated()) return false;
+    if (this.isAdmin()) return true;
+    if (
+      existingNotif.userId !== this.context.auth!.uid &&
+      existingNotif.recipientUid !== this.context.auth!.uid
+    ) {
+      return false;
+    }
+    const changedKeys = Object.keys({ ...existingNotif, ...requestNotif }).filter(
+      (k) => JSON.stringify(existingNotif[k]) !== JSON.stringify(requestNotif[k])
+    );
+    const allowed = new Set(['read', 'readAt', 'lida', 'seen', 'seenAt', 'status']);
+    return changedKeys.every((k) => allowed.has(k));
   }
 
   public evaluateCheckuserLogsRead(): boolean {
@@ -595,6 +686,92 @@ describe('Auditoria e Validação de Segurança das Regras do Firestore (firesto
       expect(new FirestoreSecurityRulesEngine(editorUserCtx).evaluateNotificationsRead(notif)).toBe(false);
       expect(new FirestoreSecurityRulesEngine(anonymousCtx).evaluateNotificationsRead(notif)).toBe(false);
       expect(new FirestoreSecurityRulesEngine(adminUserCtx).evaluateNotificationsRead(notif)).toBe(true);
+    });
+
+    it('deve permitir que destinatário marque notificação como lida, mas impedir reescrever mensagem/remetente', () => {
+      const notif = { userId: 'user_123', message: 'Aviso oficial', senderRole: 'admin', read: false };
+      const engine = new FirestoreSecurityRulesEngine(regularUserCtx);
+      expect(engine.evaluateNotificationUpdate(notif, { ...notif, read: true })).toBe(true);
+      expect(engine.evaluateNotificationUpdate(notif, { ...notif, message: 'Mensagem forjada' })).toBe(false);
+      expect(engine.evaluateNotificationUpdate(notif, { ...notif, userId: 'outro_999' })).toBe(false);
+    });
+  });
+
+  describe('7. Correções de Escalação, Vazamento de PII e Integridade de Chats', () => {
+    it('deve NEGAR superadmin se email_verified estiver ausente ou falso', () => {
+      const unverifiedCtx: SecurityContext = {
+        auth: { uid: 'fake_pedro', token: { email: 'pedrohenriquecardonaperes@gmail.com' } },
+        database: {},
+      };
+      expect(new FirestoreSecurityRulesEngine(unverifiedCtx).isSuperAdmin()).toBe(false);
+
+      const falseVerifiedCtx: SecurityContext = {
+        auth: { uid: 'fake_pedro_2', token: { email: 'pedrohenriquecardonaperes@gmail.com', email_verified: false } },
+        database: {},
+      };
+      expect(new FirestoreSecurityRulesEngine(falseVerifiedCtx).isSuperAdmin()).toBe(false);
+    });
+
+    it('deve IMPEDIR bypass por remoção de campos sensíveis (setDoc sem merge)', () => {
+      const engine = new FirestoreSecurityRulesEngine(regularUserCtx);
+      const existing = { uid: 'user_123', role: 'leitor', isBanned: true, bio: 'Antiga' };
+      const stripped = { uid: 'user_123', role: 'leitor', bio: 'Nova' };
+      expect(engine.evaluateUserpageUpdate('user_123', existing, stripped)).toBe(false);
+
+      const injected = { uid: 'user_123', role: 'leitor', isBanned: true, isFoundingBureaucrat: true, bio: 'Nova' };
+      expect(engine.evaluateUserpageUpdate('user_123', existing, injected)).toBe(false);
+    });
+
+    it('deve bloquear listagem pública de users, admins, superadmins e banned_users', () => {
+      const userEngine = new FirestoreSecurityRulesEngine(regularUserCtx);
+      const anonEngine = new FirestoreSecurityRulesEngine(anonymousCtx);
+      const adminEngine = new FirestoreSecurityRulesEngine(adminUserCtx);
+
+      expect(userEngine.evaluateUsersRead('user_123', 'get')).toBe(true);
+      expect(userEngine.evaluateUsersRead('outro_555', 'get')).toBe(false);
+      expect(userEngine.evaluateUsersRead('user_123', 'list')).toBe(false);
+      expect(anonEngine.evaluateUsersRead('user_123', 'get')).toBe(false);
+      expect(adminEngine.evaluateUsersRead('outro_555', 'list')).toBe(true);
+
+      expect(userEngine.evaluateRoleListRead('admin_001', 'get')).toBe(false);
+      expect(userEngine.evaluateRoleListRead('user_123', 'list')).toBe(false);
+      expect(adminEngine.evaluateRoleListRead('admin_001', 'list')).toBe(true);
+
+      expect(anonEngine.evaluateBannedUsersRead('banned_999', 'get')).toBe(false);
+      expect(userEngine.evaluateBannedUsersRead('banned_999', 'get')).toBe(false);
+      expect(userEngine.evaluateBannedUsersRead('user_123', 'get')).toBe(true);
+      expect(userEngine.evaluateBannedUsersRead('user_123', 'list')).toBe(false);
+      expect(adminEngine.evaluateBannedUsersRead('banned_999', 'list')).toBe(true);
+    });
+
+    it('deve permitir consulta individual de banimento por e-mail apenas quando verificado', () => {
+      const verifiedEmailCtx: SecurityContext = {
+        auth: { uid: 'u_ver', token: { email: 'Ban@WikiWorldWeb.org', email_verified: true } },
+        database: {},
+      };
+      const unverifiedEmailCtx: SecurityContext = {
+        auth: { uid: 'u_unver', token: { email: 'ban@wikiworldweb.org', email_verified: false } },
+        database: {},
+      };
+      expect(new FirestoreSecurityRulesEngine(verifiedEmailCtx).evaluateBannedUsersRead('ban@wikiworldweb.org', 'get')).toBe(true);
+      expect(new FirestoreSecurityRulesEngine(unverifiedEmailCtx).evaluateBannedUsersRead('ban@wikiworldweb.org', 'get')).toBe(false);
+    });
+
+    it('deve impedir sequestro de participantes e edição de mensagens de terceiros em user_chats', () => {
+      const engine = new FirestoreSecurityRulesEngine(regularUserCtx);
+      const chat = { participants: ['user_123', 'editor_456'] };
+
+      expect(engine.evaluateChatUpdate(chat, { participants: ['user_123'] })).toBe(false);
+      expect(engine.evaluateChatUpdate(chat, { participants: ['user_123', 'editor_456'], title: 'Novo título' })).toBe(true);
+
+      const otherMsg = { senderUid: 'editor_456', chatId: 'c1', text: 'Original', readBy: [] };
+      expect(engine.evaluateChatMessageUpdate(chat, otherMsg, { ...otherMsg, text: 'Adulterada' })).toBe(false);
+      expect(engine.evaluateChatMessageUpdate(chat, otherMsg, { ...otherMsg, senderUid: 'user_123' })).toBe(false);
+      expect(engine.evaluateChatMessageUpdate(chat, otherMsg, { ...otherMsg, readBy: ['user_123'] })).toBe(true);
+
+      const ownMsg = { senderUid: 'user_123', chatId: 'c1', text: 'Minha' };
+      expect(engine.evaluateChatMessageUpdate(chat, ownMsg, { ...ownMsg, text: 'Corrigida' })).toBe(true);
+      expect(engine.evaluateChatMessageUpdate(chat, ownMsg, { ...ownMsg, senderUid: 'editor_456' })).toBe(false);
     });
   });
 });

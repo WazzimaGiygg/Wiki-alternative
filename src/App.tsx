@@ -121,6 +121,11 @@ const BotIrregularitiesAuditView = React.lazy(() =>
     default: m.BotIrregularitiesAuditView,
   }))
 );
+const AuthorizedAccessView = React.lazy(() =>
+  import('./components/AuthorizedAccessView').then((m) => ({
+    default: m.AuthorizedAccessView,
+  }))
+);
 const FirstVisitNewsPopupModal = React.lazy(() => import('./components/FirstVisitNewsPopupModal').then((m) => ({ default: m.FirstVisitNewsPopupModal })));
 const UserChatModal = React.lazy(() => import('./components/UserChatModal').then((m) => ({ default: m.UserChatModal })));
 const WikiGeneralHelpModal = React.lazy(() => import('./components/WikiGeneralHelpModal').then((m) => ({ default: m.WikiGeneralHelpModal })));
@@ -3412,6 +3417,28 @@ export default function App() {
                   setToolsInitialTab('bot-agent');
                   handleNavigate('tools');
                 }}
+                onNavigateBack={() => handleNavigate('hub')}
+                onLoginClick={handleLoginClick}
+              />
+            </React.Suspense>
+          )}
+
+          {currentView === 'authorized-access' && (
+            <React.Suspense
+              fallback={
+                <div className="flex flex-col items-center justify-center min-h-[400px] space-y-3">
+                  <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin" />
+                  <p className="text-xs text-slate-500 font-mono">
+                    Carregando Link de Acesso Autorizado...
+                  </p>
+                </div>
+              }
+            >
+              <AuthorizedAccessView
+                currentUser={user}
+                articles={allEncyclopediaArticles}
+                pages={pages}
+                onNavigateByUid={(uid) => handleNavigateByUid(uid, 'push')}
                 onNavigateBack={() => handleNavigate('hub')}
                 onLoginClick={handleLoginClick}
               />

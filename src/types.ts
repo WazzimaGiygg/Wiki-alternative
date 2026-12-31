@@ -727,6 +727,7 @@ export type ViewMode =
   | 'antiplagio'
   | 'wz507-importer'
   | 'bot-audit'
+  | 'authorized-access'
   | 'other-rules';
 
 // ==========================================

@@ -55,6 +55,7 @@ import {
   Braces,
   Bot,
   FolderOpen,
+  KeyRound,
 } from 'lucide-react';
 import { ViewMode, DeviceMode, AppTheme } from '../types';
 import { useLanguage } from '../context/LanguageContext';
@@ -640,6 +641,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
             >
               <Star size={15} className="text-amber-500 flex-shrink-0" fill={currentView === 'watchlist' ? 'currentColor' : 'none'} />
               {!isCollapsed && <span className="truncate">Páginas Vigiadas</span>}
+            </button>
+
+            <button
+              onClick={() => onNavigate('authorized-access')}
+              title="Link Dedicado de Acesso Autorizado (Special:AuthorizedAccess)"
+              className={`w-full flex items-center gap-2.5 px-2 py-1.5 rounded text-xs transition ${
+                currentView === 'authorized-access'
+                  ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 font-bold border border-slate-200 dark:border-slate-700 shadow-xs'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+              }`}
+            >
+              <KeyRound size={15} className="text-blue-600 dark:text-blue-400 flex-shrink-0" />
+              {!isCollapsed && <span className="truncate">Link Autorizado</span>}
             </button>
           </nav>
         </div>

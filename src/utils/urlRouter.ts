@@ -180,6 +180,9 @@ export function getFriendlyUidLabel(uid: string | null | undefined): string {
       TCC: 'Análise de TCC (ABNT)',
       Wz507Importer: 'Importador Científico & Wikis (WZ5.07)',
       BibliotecaCientifica: 'Biblioteca Científica WZ5.07',
+      AuthorizedAccess: 'Link de Acesso Autorizado',
+      AccessLink: 'Link de Acesso Autorizado',
+      LinkAutorizado: 'Link de Acesso Autorizado',
     };
     return map[specialPart] || `Especial: ${specialPart}`;
   }
@@ -406,6 +409,9 @@ export function getCanonicalUid(
 
     case 'bot-audit':
       return 'Special:BotIrregularidades';
+
+    case 'authorized-access':
+      return 'Special:AuthorizedAccess';
 
     case 'create-page':
       return 'Special:CreatePage';
@@ -970,6 +976,16 @@ export function resolveNavigationUid(
     'jornal': { view: 'news' },
     'jornal-wazzimagiygg': { view: 'news' },
     'jornalwazzimagiygg': { view: 'news' },
+
+    // Link Dedicado de Acesso Autorizado
+    'special:authorizedaccess': { view: 'authorized-access' },
+    'special:accesslink': { view: 'authorized-access' },
+    'special:linkautorizado': { view: 'authorized-access' },
+    'special:acessoautorizado': { view: 'authorized-access' },
+    'authorized-access': { view: 'authorized-access' },
+    'acesso-autorizado': { view: 'authorized-access' },
+    'link-autorizado': { view: 'authorized-access' },
+    'access-link': { view: 'authorized-access' },
   };
 
   // 2b. Special:NotFound/<query> or Special:404/<query>

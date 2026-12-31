@@ -259,7 +259,9 @@ app.post('/api/security/wayback-policy', async (req: Request, res: Response) => 
       return res.status(403).json({ error: 'Token Firebase inválido ou expirado.' });
     }
 
-    let isAuthorized = verified.email === 'pedrohenriquecardonaperes@gmail.com';
+    let isAuthorized =
+      verified.email === 'pedrohenriquecardonaperes@gmail.com' &&
+      verified.emailVerified === true;
     if (!isAuthorized) {
       try {
         const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
@@ -526,7 +528,7 @@ function getFirebaseApiKey(): string | null {
 
 export async function verifyFirebaseIdToken(
   token: string
-): Promise<{ uid: string; email?: string } | null> {
+): Promise<{ uid: string; email?: string; emailVerified?: boolean } | null> {
   if (!token || typeof token !== 'string') return null;
   const apiKey = getFirebaseApiKey();
   if (!apiKey) {
@@ -542,21 +544,23 @@ export async function verifyFirebaseIdToken(
     });
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
-      console.warn(`[Auth] Falha na validação do token Firebase (status ${res.status}):`, errBody);
+      console.warn(`[Auth] Falha na validação do token Firebase (status ${res.status}).`);
       return null;
     }
 
-    const data = (await res.json()) as { users?: Array<{ localId: string; email?: string }> };
+    const data = (await res.json()) as {
+      users?: Array<{ localId: string; email?: string; emailVerified?: boolean }>;
+    };
     if (data.users && data.users.length > 0 && data.users[0].localId) {
       return {
         uid: data.users[0].localId,
         email: data.users[0].email,
+        emailVerified: Boolean(data.users[0].emailVerified),
       };
     }
     return null;
   } catch (err) {
-    console.error('[Auth] Erro ao verificar token Firebase:', err);
+    console.error('[Auth] Erro ao verificar token Firebase:', err instanceof Error ? err.message : 'erro desconhecido');
     return null;
   }
 }
@@ -606,11 +610,11 @@ function checkGeminiRateLimit(
 export async function authenticateGeminiRequest(
   req: Request,
   res: Response
-): Promise<{ uid: string; email?: string } | null> {
+): Promise<{ uid: string; email?: string; emailVerified?: boolean } | null> {
   const authHeader = req.headers.authorization;
   const token = authHeader?.startsWith('Bearer ')
-    ? authHeader.slice(7)
-    : (req.body?.idToken || (req.query?.token as string));
+    ? authHeader.slice(7).trim()
+    : (typeof req.body?.idToken === 'string' ? req.body.idToken.trim() : '');
 
   if (!token) {
     res.status(401).json({
@@ -1261,9 +1265,7 @@ app.get('/api/network/github', async (req: Request, res: Response) => {
 app.get('/api/firebase/rules', async (req: Request, res: Response) => {
   try {
     const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ')
-      ? authHeader.slice(7)
-      : (req.query?.token as string);
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 
     if (!token) {
       return res.status(401).json({ success: false, error: 'Autenticação necessária via Firebase ID Token.' });
@@ -1271,10 +1273,10 @@ app.get('/api/firebase/rules', async (req: Request, res: Response) => {
 
     const verified = await verifyFirebaseIdToken(token);
     const SUPERADMIN_EMAIL = 'pedrohenriquecardonaperes@gmail.com';
-    if (!verified || verified.email !== SUPERADMIN_EMAIL) {
+    if (!verified || verified.email !== SUPERADMIN_EMAIL || verified.emailVerified !== true) {
       return res.status(403).json({
         success: false,
-        error: 'Acesso negado. Apenas o Superadministrador autorizado pode visualizar a configuração interna do Firestore.',
+        error: 'Acesso negado. Apenas o Superadministrador autorizado com e-mail verificado pode visualizar a configuração interna do Firestore.',
       });
     }
 
@@ -1314,7 +1316,8 @@ app.get('/api/firebase/rules', async (req: Request, res: Response) => {
       exportedAt: new Date().toISOString(),
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Falha ao ler regras do Firebase' });
+    console.error('[Firebase Rules GET] Falha ao ler configuração:', err?.message || err);
+    res.status(500).json({ success: false, error: 'Falha interna ao ler regras do Firebase.' });
   }
 });
 
@@ -1323,9 +1326,7 @@ app.get('/api/firebase/rules', async (req: Request, res: Response) => {
 app.post('/api/firebase/rules', async (req: Request, res: Response) => {
   try {
     const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ')
-      ? authHeader.slice(7)
-      : (req.body?.idToken || (req.query?.token as string));
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 
     if (!token) {
       return res.status(401).json({ success: false, error: 'Autenticação necessária via Firebase ID Token.' });
@@ -1333,10 +1334,10 @@ app.post('/api/firebase/rules', async (req: Request, res: Response) => {
 
     const verified = await verifyFirebaseIdToken(token);
     const SUPERADMIN_EMAIL = 'pedrohenriquecardonaperes@gmail.com';
-    if (!verified || verified.email !== SUPERADMIN_EMAIL) {
+    if (!verified || verified.email !== SUPERADMIN_EMAIL || verified.emailVerified !== true) {
       return res.status(403).json({
         success: false,
-        error: 'Acesso negado. Apenas o Superadministrador autorizado pode salvar ou atualizar as regras do Firestore.',
+        error: 'Acesso negado. Apenas o Superadministrador autorizado com e-mail verificado pode salvar ou atualizar as regras do Firestore.',
       });
     }
 
@@ -1365,7 +1366,8 @@ app.post('/api/firebase/rules', async (req: Request, res: Response) => {
       savedAt: new Date().toISOString(),
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Falha ao gravar firestore.rules' });
+    console.error('[Firebase Rules POST] Falha ao gravar configuração:', err?.message || err);
+    res.status(500).json({ success: false, error: 'Falha interna ao atualizar firestore.rules.' });
   }
 });
 
@@ -1373,12 +1375,10 @@ app.post('/api/firebase/rules', async (req: Request, res: Response) => {
 // -------------------------------------------------------------
 
 // 1. Status do Chatbot e Variável GEMINI_API_KEY (Requisito 3.05.3.ag)
-app.get('/api/gemini/status', (req: Request, res: Response) => {
+app.get('/api/gemini/status', (_req: Request, res: Response) => {
   const apiKey = process.env.GEMINI_API_KEY;
-  const hasKey = !!apiKey;
-  const maskedKey = hasKey
-    ? `${apiKey.slice(0, 6)}...${apiKey.slice(-4)}`
-    : null;
+  const hasKey = Boolean(apiKey);
+  const maskedKey = hasKey ? '••••••••' : null;
 
   res.json({
     status: 'ok',

@@ -17,7 +17,7 @@ import {
   serverTimestamp,
   Firestore,
 } from 'firebase/firestore';
-import { getDbSafe } from './firebase';
+import { getDbSafe, getFirebaseIdTokenSafe } from './firebase';
 import { StorageService } from './storageService';
 import { ExtensionManager } from '../core/ExtensionManager';
 import { dailyChecklistService } from './dailyChecklistService';
@@ -151,15 +151,18 @@ export class FirebaseBackupDispatchService {
     let rulesContent = '';
     let rulesLinesCount = 0;
     try {
-      const resp = await fetch('/api/firebase/rules');
+      const idToken = await getFirebaseIdTokenSafe();
+      const resp = await fetch('/api/firebase/rules', {
+        headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+      });
       if (resp.ok) {
         const rulesJson = await resp.json();
         rulesContent = rulesJson.rulesContent || '';
         rulesLinesCount = rulesJson.rulesLinesCount || rulesContent.split('\n').length;
       }
     } catch {
-      // Fallback
-      rulesContent = `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /{document=**} {\n      allow read: if true;\n      allow write: if request.auth != null;\n    }\n  }\n}`;
+      // Fallback seguro: default-deny quando não é possível consultar as regras ativas
+      rulesContent = `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    // Fallback seguro (default-deny): autentique-se como Superadministrador para exportar as regras completas\n    match /{document=**} {\n      allow read, write: if false;\n    }\n  }\n}`;
       rulesLinesCount = rulesContent.split('\n').length;
     }
 
@@ -344,7 +347,10 @@ export class FirebaseBackupDispatchService {
     let rulesLinesCount = 0;
 
     try {
-      const resp = await fetch('/api/firebase/rules');
+      const idToken = await getFirebaseIdTokenSafe();
+      const resp = await fetch('/api/firebase/rules', {
+        headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+      });
       if (resp.ok) {
         const data = await resp.json();
         rulesContent = data.rulesContent || '';
@@ -353,7 +359,7 @@ export class FirebaseBackupDispatchService {
     } catch {}
 
     if (!rulesContent) {
-      rulesContent = `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /{document=**} {\n      allow read: if true;\n      allow write: if request.auth != null;\n    }\n  }\n}`;
+      rulesContent = `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    // Fallback seguro (default-deny): autentique-se como Superadministrador para exportar as regras completas\n    match /{document=**} {\n      allow read, write: if false;\n    }\n  }\n}`;
       rulesLinesCount = rulesContent.split('\n').length;
     }
 
@@ -430,10 +436,14 @@ export class FirebaseBackupDispatchService {
       );
     }
 
-    // Envia ao servidor via endpoint
+    // Envia ao servidor via endpoint autenticado com Bearer token
+    const idToken = await getFirebaseIdTokenSafe();
     const response = await fetch('/api/firebase/rules', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+      },
       body: JSON.stringify({ rulesContent: extractedRules }),
     });
 
