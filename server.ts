@@ -53,6 +53,7 @@ import { generateAllReferenceFormats, ReferenceSourceInput } from './src/utils/c
 import { standardizeToWikiMarkdown, isBlockedWikipediaUrl } from './src/utils/wikiMarkdownStandardizer';
 import { lookupExternalIdentifier } from './src/services/externalIdentifierService';
 import type { IdentifierMode } from './src/utils/identifierLookup';
+import { createSecurityHeadersMiddlewares } from './src/server/securityHeaders';
 
 dotenv.config();
 
@@ -62,13 +63,10 @@ const PORT = Number(process.env.PORT) || 3000;
 app.use(compression());
 app.use(express.json({ limit: '10mb' }));
 
-// Restringe incorporação em iframe apenas à própria origem e ao Google AI Studio
-const FRAME_ANCESTORS_CSP =
-  "frame-ancestors 'self' https://aistudio.google.com https://*.aistudio.google.com https://*.googleusercontent.com https://*.usercontent.goog";
-app.use((_req, res, next) => {
-  res.setHeader('Content-Security-Policy', FRAME_ANCESTORS_CSP);
-  next();
-});
+// Cabeçalhos HTTP de segurança via Helmet (preserva iframe do Google AI Studio e popups Firebase)
+for (const middleware of createSecurityHeadersMiddlewares()) {
+  app.use(middleware);
+}
 
 // -------------------------------------------------------------
 // Proteção Anti-Wayback Machine (Extensão AntiWaybackMachineExtension)

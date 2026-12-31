@@ -103,6 +103,7 @@ As listas de **Imagens JSON** (`JSON_IMAGE_CATEGORIES`, 28 categorias) e de **Pr
 
 ## 🔐 Segurança & Governança
 
+- **Cabeçalhos HTTP de Segurança (`helmet`)**: `src/server/securityHeaders.ts` remove `X-Powered-By`, aplica `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, `Origin-Agent-Cluster`, `X-DNS-Prefetch-Control`, `Permissions-Policy`, HSTS em produção e `Content-Security-Policy` compatível com o iframe do Google AI Studio.
 - **Autenticação em duas etapas (2FA / TOTP)** via `otpauth` (Google Authenticator).
 - **Elegibilidade para Administrador**: um usuário só pode ser eleito/promovido a administrador se estiver com o **Google Authenticator (2FA)** ativado — com exceção dos primeiros burocratas do Wiki-site (validado tanto na interface em `src/utils/adminEligibility.ts` quanto nas regras do `firestore.rules`).
 - **Políticas e Ética**: painéis de LGPD, ética de IA, governança Firebase, CheckUser, Comitê de Arbitragem e auditoria de bots.
@@ -113,12 +114,12 @@ As listas de **Imagens JSON** (`JSON_IMAGE_CATEGORIES`, 28 categorias) e de **Pr
 ## 🛠 Stack Tecnológica
 
 - **Frontend**: React 19, TypeScript 5.8, Vite 6, Tailwind CSS 4, Lucide React, Motion, Recharts
-- **Backend / Servidor**: Express 4, `compression`, `dotenv`, `tsx` (dev), `esbuild` (bundle de `server.ts` → `dist/server.cjs`)
+- **Backend / Servidor**: Express 4, `helmet`, `compression`, `dotenv`, `tsx` (dev), `esbuild` (bundle de `server.ts` → `dist/server.cjs`)
 - **Dados & Autenticação**: Firebase Authentication + Cloud Firestore
 - **IA**: `@google/genai` (Gemini)
 - **Mídia & Editores**: `mp4-muxer` (MP4), `@breezystack/lamejs` (MP3), Web Audio API, Canvas 2D
 - **Documentos & Utilidades**: `jspdf`, `html2canvas`, `jszip`, `katex`, `mammoth`, `pdfjs-dist`, `minisearch`, `tesseract.js`, `dompurify`, `diff`, `qrcode`, `otpauth`
-- **Testes**: Vitest 5 + `@firebase/rules-unit-testing`
+- **Testes, E2E & Performance**: Vitest 5 (`@vitest/coverage-v8`), Playwright (`@playwright/test`), Lighthouse CI (`.lighthouserc.cjs` + `lighthouserc.budgets.json`) e `@firebase/rules-unit-testing`
 
 ---
 
@@ -200,11 +201,16 @@ npm start
 O comando `npm run build` gera o frontend em `dist/` e o servidor compilado em `dist/server.cjs`.  
 O `npm start` executa `NODE_ENV=production node dist/server.cjs` (e o servidor também detecta automaticamente o bundle `dist/server.cjs` caso `NODE_ENV` não seja informado pelo ambiente de hospedagem).
 
-### 5. Qualidade e testes
+### 5. Qualidade, E2E, segurança e performance
 ```bash
 npm run lint           # Verificação TypeScript (tsc --noEmit)
-npm test               # Executa os testes com Vitest
+npm test               # Executa os testes unitários com Vitest (vitest.config.ts)
+npm run test:watch     # Modo watch do Vitest
+npm run test:coverage  # Executa Vitest com relatório de cobertura v8
+npm run test:e2e       # Executa os testes E2E com Playwright (desktop e mobile)
+npm run test:e2e:smoke # Executa smoke E2E no Chromium (playwright.config.ts)
 npm run test:security  # Testa regras do Firestore no emulador
+npm run lhci:autorun   # Executa auditoria Lighthouse CI (.lighthouserc.cjs)
 ```
 
 ---
