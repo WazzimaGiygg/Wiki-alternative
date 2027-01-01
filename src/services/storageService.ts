@@ -163,9 +163,21 @@ import { checkClientVpnConnection, logVpnBlockAttempt } from '../utils/vpnChecke
 import { validateUserIdentifiersAgainstWikimediaAdmins, checkIfWikimediaAdmin } from '../utils/wikimediaAdminChecker';
 import { ACTIVE_FIREBASE_CONFIG, getActiveFirebaseConfig } from '../config/firebaseCustomConfig';
 import { FirebaseUsageMetricsService } from './firebaseUsageMetricsService';
-import { PushNotificationService } from './pushNotificationService';
+import {
+  PushNotificationService,
+  registerAppNotificationSink,
+} from './pushNotificationService';
 import { CURATED_FEATURED_ARTICLES } from '../data/curatedArticles';
 import { INITIAL_SYSTEM_UPDATES } from '../data/seedData';
+
+// Limites defensivos para proteger a cota diária de leituras do plano Firebase Spark
+const SPARK_QUERY_LIMITS = {
+  CORE_CONTENT: 500,
+  USERS: 500,
+  MODERATION_QUEUE: 250,
+  LOGS: 200,
+  COMPACT_LIST: 150,
+} as const;
 
 // Configuração ativa do Firebase derivada do arquivo de configuração do desenvolvedor (src/config/firebaseCustomConfig.ts)
 export const firebaseConfig = {
@@ -357,7 +369,7 @@ export const StorageService = {
 
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'documentos'));
+        const snap = await getDocs(query(collection(db, 'documentos'), limit(SPARK_QUERY_LIMITS.CORE_CONTENT)));
         const remotePages: WikiPage[] = [];
         snap.forEach((d) => {
           const data = d.data();
@@ -495,7 +507,7 @@ export const StorageService = {
 
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'articles'));
+        const snap = await getDocs(query(collection(db, 'articles'), limit(SPARK_QUERY_LIMITS.CORE_CONTENT)));
         const remoteArticles: WikiArticle[] = [];
         snap.forEach((d) => {
           const data = d.data();
@@ -1797,23 +1809,29 @@ export const StorageService = {
       // fallback
     }
 
-    // Se ainda não achou, consultar diretamente nas coleções 'userpage' e 'users' do Firestore por email
+    // Se ainda não achou, consultar diretamente nas coleções 'userpage' (pública) e 'users' (restrita a admin/titular) do Firestore por email
     if (!existingProfile && firebaseActive && db && u.email) {
+      const emailLower = u.email.toLowerCase().trim();
       try {
-        const emailLower = u.email.toLowerCase().trim();
-        const qUsers = query(collection(db, 'users'), where('email', '==', emailLower));
-        const snapUsers = await getDocs(qUsers);
-        if (!snapUsers.empty) {
-          existingProfile = snapUsers.docs[0].data() as UserProfile;
-        } else {
-          const qUserpage = query(collection(db, 'userpage'), where('email', '==', emailLower));
-          const snapUserpage = await getDocs(qUserpage);
-          if (!snapUserpage.empty) {
-            existingProfile = snapUserpage.docs[0].data() as UserProfile;
-          }
+        const qUserpage = query(collection(db, 'userpage'), where('email', '==', emailLower));
+        const snapUserpage = await getDocs(qUserpage);
+        if (!snapUserpage.empty) {
+          existingProfile = snapUserpage.docs[0].data() as UserProfile;
         }
       } catch (err) {
-        console.warn('[StorageService] Erro ao consultar registro prévio no Firestore:', err);
+        console.warn('[StorageService] Erro ao consultar userpage por email no Firestore:', err);
+      }
+
+      if (!existingProfile && isFounderVerifiedAdminAuth()) {
+        try {
+          const qUsers = query(collection(db, 'users'), where('email', '==', emailLower));
+          const snapUsers = await getDocs(qUsers);
+          if (!snapUsers.empty) {
+            existingProfile = snapUsers.docs[0].data() as UserProfile;
+          }
+        } catch (err) {
+          console.warn('[StorageService] Erro ao consultar users por email no Firestore:', err);
+        }
       }
     }
 
@@ -3810,7 +3828,7 @@ export const StorageService = {
 
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'userpage'));
+        const snap = await getDocs(query(collection(db, 'userpage'), limit(SPARK_QUERY_LIMITS.USERS)));
         const remoteUsers: UserProfile[] = [];
         snap.forEach((d) => {
           const u = d.data() as UserProfile;
@@ -3824,7 +3842,7 @@ export const StorageService = {
         // A coleção 'users' contém PII privada e só pode ser listada por administradores
         if (isAdminViewer) {
           try {
-            const usersSnap = await getDocs(collection(db, 'users'));
+            const usersSnap = await getDocs(query(collection(db, 'users'), limit(SPARK_QUERY_LIMITS.USERS)));
             const existingUids = new Set(remoteUsers.map((u) => u.uid));
             usersSnap.forEach((d) => {
               if (!existingUids.has(d.id)) {
@@ -4805,7 +4823,7 @@ export const StorageService = {
     initializeLocalStorage();
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'lgpd_deletion_requests'));
+        const snap = await getDocs(query(collection(db, 'lgpd_deletion_requests'), limit(SPARK_QUERY_LIMITS.MODERATION_QUEUE)));
         const list: LgpdAccountDeletionRequest[] = [];
         snap.forEach((d) => list.push(d.data() as LgpdAccountDeletionRequest));
         localStorage.setItem(STORAGE_KEYS.LGPD_DELETION_REQUESTS, JSON.stringify(list));
@@ -6759,13 +6777,32 @@ export const StorageService = {
     try {
       await ensureFirebaseAuth();
 
-      // Consultar coleções reais do Firestore
+      const currentUid = getAuthSafe()?.currentUser?.uid || null;
+      const isAdminViewer = isFounderVerifiedAdminAuth();
+      const sanitizeStatsProfile = (profile: UserProfile): UserProfile => {
+        if (isAdminViewer || (currentUid && profile.uid === currentUid)) {
+          return profile;
+        }
+        const safeProfile: UserProfile = { ...profile, email: '' };
+        delete (safeProfile as any).banReason;
+        delete (safeProfile as any).twoFactorEnrolledAt;
+        delete (safeProfile as any).geminiPlan;
+        return safeProfile;
+      };
+
+      const emptySnap = { size: 0, forEach: (_cb: (d: any) => void) => {} };
+
+      // Consultar coleções reais do Firestore respeitando as regras de acesso
       const [artSnap, userSnap, usersCollSnap, docSnap, auditSnap] = await Promise.all([
-        getDocs(collection(db, 'articles')),
-        getDocs(collection(db, 'userpage')),
-        getDocs(collection(db, 'users')),
-        getDocs(collection(db, 'documentos')),
-        getDocs(collection(db, 'audit_logs')).catch(() => ({ size: 0, forEach: () => {} })),
+        getDocs(query(collection(db, 'articles'), limit(SPARK_QUERY_LIMITS.CORE_CONTENT))),
+        getDocs(query(collection(db, 'userpage'), limit(SPARK_QUERY_LIMITS.USERS))),
+        isAdminViewer
+          ? getDocs(query(collection(db, 'users'), limit(SPARK_QUERY_LIMITS.USERS))).catch(() => emptySnap)
+          : Promise.resolve(emptySnap),
+        getDocs(query(collection(db, 'documentos'), limit(SPARK_QUERY_LIMITS.CORE_CONTENT))),
+        isAdminViewer
+          ? getDocs(query(collection(db, 'audit_logs'), limit(SPARK_QUERY_LIMITS.LOGS))).catch(() => emptySnap)
+          : Promise.resolve(emptySnap),
       ]);
 
       const latencyMs = Date.now() - start;
@@ -6794,25 +6831,29 @@ export const StorageService = {
         });
       });
 
-      // Mapear usuários únicos entre userpage e users
+      // Mapear usuários únicos entre userpage e users (com PII sanitizada para não-admins)
       const userMap = new Map<string, UserProfile>();
       userSnap.forEach((d) => {
         const u = d.data() as UserProfile;
-        userMap.set(u.uid || d.id, { ...u, uid: u.uid || d.id });
+        const normalized = { ...u, uid: u.uid || d.id };
+        userMap.set(normalized.uid, sanitizeStatsProfile(normalized));
       });
-      usersCollSnap.forEach((d) => {
+      usersCollSnap.forEach((d: any) => {
         if (!userMap.has(d.id)) {
           const data = d.data();
-          userMap.set(d.id, {
-            uid: d.id,
-            username: data.username || data.displayName || d.id,
-            displayName: data.displayName || data.username || d.id,
-            email: data.email || '',
-            role: data.role || 'leitor',
-            createdAt: data.createdAt || new Date().toISOString(),
-            isBanned: data.isBanned || false,
-            isGuest: false,
-          });
+          userMap.set(
+            d.id,
+            sanitizeStatsProfile({
+              uid: d.id,
+              username: data.username || data.displayName || d.id,
+              displayName: data.displayName || data.username || d.id,
+              email: data.email || '',
+              role: data.role || 'leitor',
+              createdAt: data.createdAt || new Date().toISOString(),
+              isBanned: data.isBanned || false,
+              isGuest: false,
+            })
+          );
         }
       });
       const users = Array.from(userMap.values());
@@ -6949,9 +6990,21 @@ export const StorageService = {
       unsubUsers = onSnapshot(
         collection(db, 'userpage'),
         (snap) => {
+          const currentUid = getAuthSafe()?.currentUser?.uid || null;
+          const isAdminViewer = isFounderVerifiedAdminAuth();
           const list: UserProfile[] = [];
           snap.forEach((d) => {
-            list.push(d.data() as UserProfile);
+            const raw = d.data() as UserProfile;
+            const normalized = { ...raw, uid: raw.uid || d.id };
+            if (isAdminViewer || (currentUid && normalized.uid === currentUid)) {
+              list.push(normalized);
+            } else {
+              const safeProfile: UserProfile = { ...normalized, email: '' };
+              delete (safeProfile as any).banReason;
+              delete (safeProfile as any).twoFactorEnrolledAt;
+              delete (safeProfile as any).geminiPlan;
+              list.push(safeProfile);
+            }
           });
           currentUsers = list;
           notify();
@@ -7081,7 +7134,7 @@ export const StorageService = {
     initializeLocalStorage();
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'sockpuppet_cases'));
+        const snap = await getDocs(query(collection(db, 'sockpuppet_cases'), limit(SPARK_QUERY_LIMITS.MODERATION_QUEUE)));
         const list: SockpuppetCase[] = [];
         snap.forEach((d) => list.push(d.data() as SockpuppetCase));
         localStorage.setItem(STORAGE_KEYS.SOCKPUPPET_CASES, JSON.stringify(list));
@@ -7153,7 +7206,7 @@ export const StorageService = {
     initializeLocalStorage();
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'checkuser_logs'));
+        const snap = await getDocs(query(collection(db, 'checkuser_logs'), limit(SPARK_QUERY_LIMITS.LOGS)));
         const list: CheckUserLogEntry[] = [];
         snap.forEach((d) => list.push(d.data() as CheckUserLogEntry));
         localStorage.setItem(STORAGE_KEYS.CHECKUSER_LOGS, JSON.stringify(list));
@@ -7434,7 +7487,7 @@ export const StorageService = {
 
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'system_updates'));
+        const snap = await getDocs(query(collection(db, 'system_updates'), limit(SPARK_QUERY_LIMITS.COMPACT_LIST)));
         const list: SystemUpdateEntry[] = [];
         snap.forEach((d) => list.push(d.data() as SystemUpdateEntry));
         if (list.length > 0) {
@@ -7804,7 +7857,7 @@ export const StorageService = {
         if (options.replaceAll) {
           // Se solicitado substituir todo histórico, limpa os documentos anteriores no Firestore
           try {
-            const oldDocsSnap = await getDocs(collection(db, 'system_updates'));
+            const oldDocsSnap = await getDocs(query(collection(db, 'system_updates'), limit(SPARK_QUERY_LIMITS.COMPACT_LIST)));
             oldDocsSnap.forEach((oldDoc) => {
               batch.delete(oldDoc.ref);
             });
@@ -7993,7 +8046,7 @@ export const StorageService = {
     initializeLocalStorage();
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'unblock_requests'));
+        const snap = await getDocs(query(collection(db, 'unblock_requests'), limit(SPARK_QUERY_LIMITS.MODERATION_QUEUE)));
         const list: UnblockRequest[] = [];
         snap.forEach((d) => list.push(d.data() as UnblockRequest));
         localStorage.setItem(STORAGE_KEYS.UNBLOCK_REQUESTS, JSON.stringify(list));
@@ -8192,7 +8245,7 @@ export const StorageService = {
     initializeLocalStorage();
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'promotion_requests'));
+        const snap = await getDocs(query(collection(db, 'promotion_requests'), limit(SPARK_QUERY_LIMITS.MODERATION_QUEUE)));
         const list: PromotionRequest[] = [];
         snap.forEach((d) => list.push(d.data() as PromotionRequest));
         localStorage.setItem(STORAGE_KEYS.PROMOTION_REQUESTS, JSON.stringify(list));
@@ -8492,7 +8545,7 @@ export const StorageService = {
 
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'admin_tickets'));
+        const snap = await getDocs(query(collection(db, 'admin_tickets'), limit(SPARK_QUERY_LIMITS.MODERATION_QUEUE)));
         const list: AdminContactTicket[] = [];
         snap.forEach((d) => list.push(d.data() as AdminContactTicket));
         localStorage.setItem(STORAGE_KEYS.ADMIN_TICKETS, JSON.stringify(list));
@@ -8771,7 +8824,7 @@ export const StorageService = {
     initializeLocalStorage();
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'arbitration_cases'));
+        const snap = await getDocs(query(collection(db, 'arbitration_cases'), limit(SPARK_QUERY_LIMITS.MODERATION_QUEUE)));
         const list: ArbitrationCase[] = [];
         snap.forEach((d) => list.push(d.data() as ArbitrationCase));
         localStorage.setItem(STORAGE_KEYS.ARBITRATION_CASES, JSON.stringify(list));
@@ -9064,7 +9117,7 @@ export const StorageService = {
     initializeLocalStorage();
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'arbitration_members'));
+        const snap = await getDocs(query(collection(db, 'arbitration_members'), limit(SPARK_QUERY_LIMITS.COMPACT_LIST)));
         const list: ArbitrationCommitteeMember[] = [];
         snap.forEach((d) => list.push(d.data() as ArbitrationCommitteeMember));
         localStorage.setItem(STORAGE_KEYS.ARBITRATION_MEMBERS, JSON.stringify(list));
@@ -9171,7 +9224,7 @@ export const StorageService = {
 
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'emergency_reports'));
+        const snap = await getDocs(query(collection(db, 'emergency_reports'), limit(SPARK_QUERY_LIMITS.MODERATION_QUEUE)));
         const reports: EmergencyReport[] = [];
         snap.forEach((d) => reports.push(d.data() as EmergencyReport));
         if (reports.length > 0) {
@@ -9743,7 +9796,7 @@ export const StorageService = {
 
     if (firebaseActive && db) {
       try {
-        const snap = await getDocs(collection(db, 'ucoc_reports'));
+        const snap = await getDocs(query(collection(db, 'ucoc_reports'), limit(SPARK_QUERY_LIMITS.MODERATION_QUEUE)));
         const reports: UcocReport[] = [];
         snap.forEach((d) => reports.push(d.data() as UcocReport));
         if (reports.length > 0) {
@@ -10321,6 +10374,8 @@ export const StorageService = {
     initializeLocalStorage();
   },
 };
+
+registerAppNotificationSink((entry) => StorageService.addNotification(entry));
 
 function escapeRegex(string: string) {
   return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

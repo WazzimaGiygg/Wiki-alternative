@@ -32,11 +32,23 @@ import {
   saveLibreOfficeDocs,
 } from '../../services/libreOfficeService';
 import { sanitizeFilename, triggerTextDownload } from '../../utils/writerHelpers';
-import { LibreOfficeCalcApp } from './LibreOfficeCalcApp';
-import { LibreOfficeImpressApp } from './LibreOfficeImpressApp';
-import { LibreOfficeDrawApp } from './LibreOfficeDrawApp';
-import { LibreOfficeMathApp } from './LibreOfficeMathApp';
-import { LibreOfficeBaseApp } from './LibreOfficeBaseApp';
+import { ModuleLoadingFallback } from '../ModuleLoadingFallback';
+
+const LibreOfficeCalcApp = React.lazy(() =>
+  import('./LibreOfficeCalcApp').then((m) => ({ default: m.LibreOfficeCalcApp }))
+);
+const LibreOfficeImpressApp = React.lazy(() =>
+  import('./LibreOfficeImpressApp').then((m) => ({ default: m.LibreOfficeImpressApp }))
+);
+const LibreOfficeDrawApp = React.lazy(() =>
+  import('./LibreOfficeDrawApp').then((m) => ({ default: m.LibreOfficeDrawApp }))
+);
+const LibreOfficeMathApp = React.lazy(() =>
+  import('./LibreOfficeMathApp').then((m) => ({ default: m.LibreOfficeMathApp }))
+);
+const LibreOfficeBaseApp = React.lazy(() =>
+  import('./LibreOfficeBaseApp').then((m) => ({ default: m.LibreOfficeBaseApp }))
+);
 
 interface LibreOfficeSuiteViewProps {
   initialApp?: LibreOfficeAppId;
@@ -413,6 +425,7 @@ export const LibreOfficeSuiteView: React.FC<LibreOfficeSuiteViewProps> = ({
             </div>
           </div>
 
+          <React.Suspense fallback={<ModuleLoadingFallback label="Carregando módulo LibreOffice..." />}>
           {currentDoc && activeApp === 'calc' && (
             <LibreOfficeCalcApp
               title={currentDoc.title}
@@ -458,6 +471,7 @@ export const LibreOfficeSuiteView: React.FC<LibreOfficeSuiteViewProps> = ({
               onNotify={onNotify}
             />
           )}
+          </React.Suspense>
         </div>
       )}
     </div>

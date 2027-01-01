@@ -18,7 +18,10 @@ import {
   SyncSecurityAuditLog,
   SyncIntegrityState,
 } from '../types';
-import { ExtensionManager, isUserBureaucrat } from '../core/ExtensionManager';
+import {
+  getRegisteredExtensionManager,
+  isUserBureaucrat,
+} from '../core/extensionManagerRegistry';
 
 const STORAGE_KEYS = {
   CHECKPOINTS: 'wikizero_sync_checkpoints_v1',
@@ -208,7 +211,7 @@ export class ExtensionSyncSecurityDevice {
     operator: UserProfile | null,
     note: string = 'Snapshot de Segurança Pré-Sincronia'
   ): Promise<SyncSecurityCheckpoint> {
-    const extManager = ExtensionManager.getInstance();
+    const extManager = getRegisteredExtensionManager();
     const installed = extManager.getAllInstalledExtensions();
     const states = (extManager as any).extensionStates || {};
 
@@ -264,7 +267,7 @@ export class ExtensionSyncSecurityDevice {
       return { success: false, message: `Checkpoint '${checkpointId}' não foi localizado no dispositivo de segurança.` };
     }
 
-    const extManager = ExtensionManager.getInstance();
+    const extManager = getRegisteredExtensionManager();
     let restoredCount = 0;
 
     // Restaura os estados do snapshot
@@ -347,7 +350,7 @@ export class ExtensionSyncSecurityDevice {
 
     // Desativa a extensão imediatamente no manager
     try {
-      ExtensionManager.getInstance().deactivateExtension(extensionName, operator || null);
+      getRegisteredExtensionManager().deactivateExtension(extensionName, operator || null);
     } catch {}
 
     this.logSecurityEvent(
@@ -421,7 +424,7 @@ export class ExtensionSyncSecurityDevice {
 
     // Remove a extensão do ExtensionManager e do armazenamento
     try {
-      ExtensionManager.getInstance().removeExtension(item.extensionName, operator);
+      getRegisteredExtensionManager().removeExtension(item.extensionName, operator);
     } catch {}
 
     list = list.filter((q) => q.id !== quarantineId);

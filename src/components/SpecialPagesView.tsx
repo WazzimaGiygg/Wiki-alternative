@@ -58,8 +58,11 @@ import {
   isCategoryPageTitle,
   normalizeCategoryKey,
 } from '../utils/categoryResolver';
-import { PdfExportModal } from './PdfExportModal';
 import { StandardUidDictionaryModal } from './StandardUidDictionaryModal';
+
+const PdfExportModal = React.lazy(() =>
+  import('./PdfExportModal').then((m) => ({ default: m.PdfExportModal }))
+);
 const WikiStatisticsPanel = React.lazy(() =>
   import('./WikiStatisticsPanel').then((m) => ({ default: m.WikiStatisticsPanel }))
 );
@@ -1594,12 +1597,14 @@ export const SpecialPagesView: React.FC<SpecialPagesViewProps> = ({
 
       {/* PDF Export Modal */}
       {selectedArticleForPdf && (
-        <PdfExportModal
-          article={selectedArticleForPdf}
-          pageName={pages.find((p) => p.uid === selectedArticleForPdf.pageUid)?.titulo || 'WikiWorldWeb'}
-          isOpen={!!selectedArticleForPdf}
-          onClose={() => setSelectedArticleForPdf(null)}
-        />
+        <React.Suspense fallback={null}>
+          <PdfExportModal
+            article={selectedArticleForPdf}
+            pageName={pages.find((p) => p.uid === selectedArticleForPdf.pageUid)?.titulo || 'WikiWorldWeb'}
+            isOpen={!!selectedArticleForPdf}
+            onClose={() => setSelectedArticleForPdf(null)}
+          />
+        </React.Suspense>
       )}
 
       {/* Dicionário Oficial de UIDs Padronizados (4.1.1.54.7) */}

@@ -44,5 +44,35 @@ describe('Configurações de Qualidade e CI (Lighthouse CI, Vitest, Playwright)'
     expect(pkg.scripts['test:e2e']).toContain('playwright test');
     expect(pkg.scripts['test:e2e:smoke']).toContain('--project=chromium');
     expect(pkg.scripts['lhci:autorun']).toContain('@lhci/cli');
+
+    const devOnlyPackages = [
+      '@playwright/test',
+      '@tailwindcss/vite',
+      '@types/qrcode',
+      '@vitejs/plugin-react',
+      '@vitest/coverage-v8',
+      'vite',
+    ];
+    for (const name of devOnlyPackages) {
+      expect(pkg.dependencies[name]).toBeUndefined();
+      expect(pkg.devDependencies[name]).toBeDefined();
+    }
+  });
+
+  it('valida fonte única de configuração PWA entre vite.config.ts e scripts/build.mjs', async () => {
+    const pwaConfigPath = path.join(ROOT, 'scripts', 'pwa-config.mjs');
+    expect(fs.existsSync(pwaConfigPath)).toBe(true);
+
+    const pwaConfig = await import('../scripts/pwa-config.mjs');
+    expect(pwaConfig.PWA_MANIFEST.lang).toBe('pt-BR');
+    expect(pwaConfig.PWA_MANIFEST.icons.length).toBeGreaterThanOrEqual(3);
+    expect(pwaConfig.PWA_MANIFEST.shortcuts.length).toBeGreaterThanOrEqual(5);
+    expect(pwaConfig.PWA_RUNTIME_CACHING.length).toBeGreaterThanOrEqual(3);
+    expect(pwaConfig.PWA_NAVIGATE_FALLBACK_DENYLIST.length).toBeGreaterThan(0);
+
+    const viteSrc = fs.readFileSync(path.join(ROOT, 'vite.config.ts'), 'utf8');
+    const buildSrc = fs.readFileSync(path.join(ROOT, 'scripts', 'build.mjs'), 'utf8');
+    expect(viteSrc).toContain("./scripts/pwa-config.mjs");
+    expect(buildSrc).toContain("./pwa-config.mjs");
   });
 });

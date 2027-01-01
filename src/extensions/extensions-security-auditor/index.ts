@@ -10,7 +10,7 @@
 
 import { HookRegistry, WikiExtension } from '../../core/Extension';
 import { CustomToolConfig, ExtensionCategory, ExtensionSettingField, InstalledExtensionMeta } from '../../types';
-import { ExtensionManager } from '../../core/ExtensionManager';
+import { getRegisteredExtensionManager } from '../../core/extensionManagerRegistry';
 
 export interface ExtensionSecurityItemAudit {
   name: string;
@@ -176,7 +176,7 @@ export default class ExtensionsSecurityAuditorExtension implements WikiExtension
       heapBytes = (performance as any).memory.usedJSHeapSize;
     } else {
       // Cálculo aproximado de memória baseado nas extensões e dados em execução
-      const extManager = ExtensionManager.getInstance();
+      const extManager = getRegisteredExtensionManager();
       const loadedCount = extManager.getLoadedExtensions().length;
       const baseAppMemory = 68 * 1024 * 1024; // 68 MB de baseline
       const perExtensionMemory = loadedCount * 2.8 * 1024 * 1024;
@@ -210,7 +210,7 @@ export default class ExtensionsSecurityAuditorExtension implements WikiExtension
    * Realiza a auditoria de segurança completa de todas as extensões carregadas e checa atualizações
    */
   public runFullAudit(): SecurityAuditReport {
-    const extManager = ExtensionManager.getInstance();
+    const extManager = getRegisteredExtensionManager();
     const loadedExtensions = extManager.getLoadedExtensions();
     const allInstalled = extManager.getAllInstalledExtensions();
 

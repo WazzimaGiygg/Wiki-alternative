@@ -103,20 +103,12 @@ import OnlineStatusExtension from './extensions/OnlineStatusExtension';
 import AntiWaybackMachineExtension from '../extensions/anti-wayback-machine';
 import { NetworkStatusService } from '../services/networkStatusService';
 import { runPreExtensionWaybackGuard } from '../utils/preExtensionWaybackGuard';
+import {
+  isUserBureaucrat,
+  registerExtensionManagerAccessor,
+} from './extensionManagerRegistry';
 
-/**
- * Função utilitária central para validar se um usuário possui o status de Burocrata.
- */
-export function isUserBureaucrat(user: UserProfile | null): boolean {
-  if (!user) return false;
-  // Sysop fundador e e-mail institucional mestre
-  if (user.email === 'pedrohenriquecardonaperes@gmail.com') return true;
-  // Usuário associado explicitamente ao grupo 'burocrata'
-  if (user.group && user.group.toLowerCase().includes('burocrata')) return true;
-  // Administradores plenos da Wiki
-  if (user.role === 'admin') return true;
-  return false;
-}
+export { isUserBureaucrat };
 
 export class ExtensionManager {
   private static instance: ExtensionManager;
@@ -2579,3 +2571,4 @@ ${tc.customCss || ''}
 }
 
 export const extensionManager = ExtensionManager.getInstance();
+registerExtensionManagerAccessor(() => extensionManager);

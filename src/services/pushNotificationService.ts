@@ -9,7 +9,18 @@
  * 4. Permitir testes imediatos e personalização das preferências do usuário
  */
 
-import { StorageService } from './storageService';
+export type AppNotificationSink = (notification: {
+  title: string;
+  message: string;
+  type: 'edit' | 'info' | 'success';
+  link?: string;
+}) => unknown;
+
+let appNotificationSink: AppNotificationSink | null = null;
+
+export function registerAppNotificationSink(sink: AppNotificationSink): void {
+  appNotificationSink = sink;
+}
 
 export interface PushPreferences {
   enabled: boolean;
@@ -240,13 +251,26 @@ export class PushNotificationService {
    * Sincroniza a notificação com a central de notificações interna do usuário
    */
   private static syncToAppNotifications(payload: PushNotificationPayload): void {
+    const entry = {
+      title: payload.title,
+      message: payload.body,
+      type: (payload.type === 'pending_edit'
+        ? 'edit'
+        : payload.type === 'comment'
+          ? 'info'
+          : 'success') as 'edit' | 'info' | 'success',
+      link: payload.url,
+    };
     try {
-      StorageService.addNotification({
-        title: payload.title,
-        message: payload.body,
-        type: payload.type === 'pending_edit' ? 'edit' : payload.type === 'comment' ? 'info' : 'success',
-        link: payload.url,
-      });
+      if (appNotificationSink) {
+        appNotificationSink(entry);
+        return;
+      }
+      void import('./storageService')
+        .then(({ StorageService }) => {
+          StorageService.addNotification(entry);
+        })
+        .catch(() => {});
     } catch (_) {}
   }
 

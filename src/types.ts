@@ -1068,7 +1068,8 @@ export interface UpdateTemplateInput {
 // SISTEMA DE PERMISSÕES E RBAC
 // ==========================================
 export * from './types/Permissions';
-export * from './types/Watchlist';
+import type { WatchedPageDetail as BaseWatchedPageDetail } from './types/Watchlist';
+export type WatchedPageDetail = BaseWatchedPageDetail<Page, PageVersion>;
 
 
 export interface PageVersion {

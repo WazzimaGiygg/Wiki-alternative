@@ -43,15 +43,33 @@ import {
 import { AppTheme, CustomToolConfig, UserProfile, WikiArticle, WikiPage } from '../types';
 import { LibreOfficeAppId } from '../types/libreoffice';
 import { StorageService } from '../services/storageService';
-import { WeatherTool } from './WeatherTool';
-import { GoogleScholarTool } from './GoogleScholarTool';
-import { ChromeAppTool } from './ChromeAppTool';
 import { ChromeLogoIcon } from './PWAInstallPrompt';
-import { CalculatorTool } from './CalculatorTool';
-import { WorldClockTool } from './WorldClockTool';
-import { GeminiAssistantTool } from './GeminiAssistantTool';
-import { GeminiApiKeyTool } from './GeminiApiKeyTool';
-import { BotAgentDashboard } from './BotAgentDashboard';
+import { ModuleLoadingFallback } from './ModuleLoadingFallback';
+
+const WeatherTool = React.lazy(() =>
+  import('./WeatherTool').then((m) => ({ default: m.WeatherTool }))
+);
+const GoogleScholarTool = React.lazy(() =>
+  import('./GoogleScholarTool').then((m) => ({ default: m.GoogleScholarTool }))
+);
+const ChromeAppTool = React.lazy(() =>
+  import('./ChromeAppTool').then((m) => ({ default: m.ChromeAppTool }))
+);
+const CalculatorTool = React.lazy(() =>
+  import('./CalculatorTool').then((m) => ({ default: m.CalculatorTool }))
+);
+const WorldClockTool = React.lazy(() =>
+  import('./WorldClockTool').then((m) => ({ default: m.WorldClockTool }))
+);
+const GeminiAssistantTool = React.lazy(() =>
+  import('./GeminiAssistantTool').then((m) => ({ default: m.GeminiAssistantTool }))
+);
+const GeminiApiKeyTool = React.lazy(() =>
+  import('./GeminiApiKeyTool').then((m) => ({ default: m.GeminiApiKeyTool }))
+);
+const BotAgentDashboard = React.lazy(() =>
+  import('./BotAgentDashboard').then((m) => ({ default: m.BotAgentDashboard }))
+);
 const AntiplagiarismTccView = React.lazy(() =>
   import('./AntiplagiarismTccView').then((m) => ({ default: m.AntiplagiarismTccView }))
 );
@@ -76,7 +94,9 @@ const VideoEditorApp = React.lazy(() =>
 const IdentifierLookupTool = React.lazy(() =>
   import('./IdentifierLookupTool').then((m) => ({ default: m.IdentifierLookupTool }))
 );
-import { CustomInteractiveToolRunner } from './CustomInteractiveToolRunner';
+const CustomInteractiveToolRunner = React.lazy(() =>
+  import('./CustomInteractiveToolRunner').then((m) => ({ default: m.CustomInteractiveToolRunner }))
+);
 import { ExtensionManager } from '../core/ExtensionManager';
 
 interface ToolsViewProps {
@@ -1225,7 +1245,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       {/* Conteúdo da Ferramenta Selecionada (com verificação de extensão ativa) */}
       {activeTab === 'weather' && (
         isWeatherActive ? (
-          <WeatherTool theme={theme} />
+          <React.Suspense fallback={<ModuleLoadingFallback label="Carregando previsão do tempo..." />}>
+            <WeatherTool theme={theme} />
+          </React.Suspense>
         ) : (
           <DeactivatedToolNotice
             toolName="Previsão do Tempo"
@@ -1236,7 +1258,11 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
         )
       )}
 
-      {activeTab === 'scholar' && <GoogleScholarTool theme={theme} onOpenEditor={onOpenEditor} />}
+      {activeTab === 'scholar' && (
+        <React.Suspense fallback={<ModuleLoadingFallback label="Carregando Google Scholar..." />}>
+          <GoogleScholarTool theme={theme} onOpenEditor={onOpenEditor} />
+        </React.Suspense>
+      )}
 
       {activeTab === 'identifier-lookup' && (
         <React.Suspense
@@ -1257,7 +1283,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
       {activeTab === 'calculator' && (
         isCalculatorActive ? (
-          <CalculatorTool theme={theme} />
+          <React.Suspense fallback={<ModuleLoadingFallback label="Carregando calculadora..." />}>
+            <CalculatorTool theme={theme} />
+          </React.Suspense>
         ) : (
           <DeactivatedToolNotice
             toolName="Calculadora Multiuso"
@@ -1270,7 +1298,9 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
 
       {activeTab === 'world-clock' && (
         isWorldClockActive ? (
-          <WorldClockTool theme={theme} />
+          <React.Suspense fallback={<ModuleLoadingFallback label="Carregando relógio mundial..." />}>
+            <WorldClockTool theme={theme} />
+          </React.Suspense>
         ) : (
           <DeactivatedToolNotice
             toolName="Horário Certo Mundial"
@@ -1282,19 +1312,25 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       )}
 
       {activeTab === 'keyboard-checker' && <KeyboardCheckerTab theme={theme} />}
-      {activeTab === 'chrome-app' && <ChromeAppTool theme={theme} />}
+      {activeTab === 'chrome-app' && (
+        <React.Suspense fallback={<ModuleLoadingFallback label="Carregando Chrome App..." />}>
+          <ChromeAppTool theme={theme} />
+        </React.Suspense>
+      )}
 
       {/* Renderização do Assistente IA Gemini Studio (com verificação de extensão ativa) */}
       {activeTab === 'gemini-assistant' && (
         isGeminiAssistantActive ? (
-          <GeminiAssistantTool
-            theme={theme}
-            currentUser={currentUser}
-            onOpenEditor={onOpenEditor}
-            onOpenNotebook={onOpenNotebook}
-            onOpenPremiumModal={onOpenPremiumModal}
-            onNavigateToExtensions={onNavigateToExtensions}
-          />
+          <React.Suspense fallback={<ModuleLoadingFallback label="Carregando Assistente Gemini..." />}>
+            <GeminiAssistantTool
+              theme={theme}
+              currentUser={currentUser}
+              onOpenEditor={onOpenEditor}
+              onOpenNotebook={onOpenNotebook}
+              onOpenPremiumModal={onOpenPremiumModal}
+              onNavigateToExtensions={onNavigateToExtensions}
+            />
+          </React.Suspense>
         ) : (
           <DeactivatedToolNotice
             toolName="Assistente IA Gemini Studio"
@@ -1308,12 +1344,14 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       {/* Renderização da Variável GEMINI_API_KEY (Extensão Nativa 3.05.3.ag) */}
       {activeTab === 'gemini-api-key' && (
         isGeminiApiKeyActive ? (
-          <GeminiApiKeyTool
-            theme={theme}
-            onNavigateToExtensions={onNavigateToExtensions}
-            onOpenNotebook={onOpenNotebook}
-            onOpenEditor={() => onOpenEditor && onOpenEditor()}
-          />
+          <React.Suspense fallback={<ModuleLoadingFallback label="Carregando configuração Gemini..." />}>
+            <GeminiApiKeyTool
+              theme={theme}
+              onNavigateToExtensions={onNavigateToExtensions}
+              onOpenNotebook={onOpenNotebook}
+              onOpenEditor={() => onOpenEditor && onOpenEditor()}
+            />
+          </React.Suspense>
         ) : (
           <DeactivatedToolNotice
             toolName="Variável GEMINI_API_KEY"
@@ -1327,14 +1365,16 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       {/* Renderização do Agente de Bots (4.1.1.8T.1, 4.1.1.PN.1, 4.1.1.1JE.1) */}
       {activeTab === 'bot-agent' && (
         isBotAgentActive ? (
-          <BotAgentDashboard
-            articles={loadedArticles}
-            pages={loadedPages}
-            currentUser={currentUser}
-            onOpenArticle={onSelectArticle}
-            onOpenEditor={onOpenEditor}
-            onOpenManualAudit={onOpenBotAudit}
-          />
+          <React.Suspense fallback={<ModuleLoadingFallback label="Carregando Agente de Bots..." />}>
+            <BotAgentDashboard
+              articles={loadedArticles}
+              pages={loadedPages}
+              currentUser={currentUser}
+              onOpenArticle={onSelectArticle}
+              onOpenEditor={onOpenEditor}
+              onOpenManualAudit={onOpenBotAudit}
+            />
+          </React.Suspense>
         ) : (
           <DeactivatedToolNotice
             toolName="Agente de BOTS & Robôs de Varredura"
@@ -1473,12 +1513,13 @@ export const ToolsView: React.FC<ToolsViewProps> = ({
       {customTools.map((ct) => {
         if (activeTab === ct.toolId || activeTab === `custom-${ct.toolId}`) {
           return (
-            <CustomInteractiveToolRunner
-              key={ct.toolId}
-              tool={ct}
-              theme={theme}
-              onNavigateToExtensions={onNavigateToExtensions}
-            />
+            <React.Suspense key={ct.toolId} fallback={<ModuleLoadingFallback label="Carregando ferramenta..." />}>
+              <CustomInteractiveToolRunner
+                tool={ct}
+                theme={theme}
+                onNavigateToExtensions={onNavigateToExtensions}
+              />
+            </React.Suspense>
           );
         }
         return null;

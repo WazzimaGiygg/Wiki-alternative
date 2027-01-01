@@ -40,10 +40,20 @@ import { StorageService } from '../services/storageService';
 import { GeminiChatbotService, DEFAULT_GEMINI_CHATBOT_CONFIG } from '../services/geminiChatbotService';
 import { JsonImageService, JSON_IMAGE_UPDATE_ID } from '../services/jsonImageService';
 import { IMPLEMENTED_UPDATE_SPECS } from '../data/implementedUpdateSpecs';
-import { FirebaseConsoleManager } from './FirebaseConsoleManager';
-import { VpnSecurityChecker } from './VpnSecurityChecker';
-import { FirebaseUsageTelemetryCard } from './FirebaseUsageTelemetryCard';
-import { FirebaseJsonDispatchManager } from './FirebaseJsonDispatchManager';
+import { ModuleLoadingFallback } from './ModuleLoadingFallback';
+
+const FirebaseConsoleManager = React.lazy(() =>
+  import('./FirebaseConsoleManager').then((m) => ({ default: m.FirebaseConsoleManager }))
+);
+const VpnSecurityChecker = React.lazy(() =>
+  import('./VpnSecurityChecker').then((m) => ({ default: m.VpnSecurityChecker }))
+);
+const FirebaseUsageTelemetryCard = React.lazy(() =>
+  import('./FirebaseUsageTelemetryCard').then((m) => ({ default: m.FirebaseUsageTelemetryCard }))
+);
+const FirebaseJsonDispatchManager = React.lazy(() =>
+  import('./FirebaseJsonDispatchManager').then((m) => ({ default: m.FirebaseJsonDispatchManager }))
+);
 import { OsFileExplorer, OsExplorerNode, formatBytesLabel } from './OsFileExplorer';
 import baseAppletConfig from '../../firebase-applet-config.json';
 import baseBlueprintJson from '../../firebase-blueprint.json';
@@ -917,12 +927,14 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
           </div>
 
           {/* Monitor de Consumo: Leituras, Gravações e Memória Usada do Firebase */}
-          <FirebaseUsageTelemetryCard
-            articles={articles}
-            pages={pages}
-            currentUser={currentUser}
-            onRefresh={loadAuxData}
-          />
+          <React.Suspense fallback={<ModuleLoadingFallback label="Carregando telemetria..." />}>
+            <FirebaseUsageTelemetryCard
+              articles={articles}
+              pages={pages}
+              currentUser={currentUser}
+              onRefresh={loadAuxData}
+            />
+          </React.Suspense>
 
           {/* Configuration Parameters Panel */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 shadow-xs">
@@ -995,49 +1007,59 @@ export const FirebaseAdminDashboard: React.FC<FirebaseAdminDashboardProps> = ({
 
       {/* TAB: DESPACHO & BACKUP JSON DO SISTEMA E FIREBASE (REQUISITOS 3.05.9.a - 3.05.9.f) */}
       {activeTab === 'json-dispatch' && (
-        <FirebaseJsonDispatchManager
-          currentUser={currentUser}
-          onDataRestored={loadAuxData}
-        />
+        <React.Suspense fallback={<ModuleLoadingFallback label="Carregando gerenciador JSON..." />}>
+          <FirebaseJsonDispatchManager
+            currentUser={currentUser}
+            onDataRestored={loadAuxData}
+          />
+        </React.Suspense>
       )}
 
       {/* TAB: LEITURAS, GRAVAÇÕES E MEMÓRIA USADA (TELEMETRIA DO FIREBASE) */}
       {activeTab === 'telemetry' && (
-        <FirebaseUsageTelemetryCard
-          articles={articles}
-          pages={pages}
-          currentUser={currentUser}
-          onRefresh={loadAuxData}
-        />
+        <React.Suspense fallback={<ModuleLoadingFallback label="Carregando telemetria..." />}>
+          <FirebaseUsageTelemetryCard
+            articles={articles}
+            pages={pages}
+            currentUser={currentUser}
+            onRefresh={loadAuxData}
+          />
+        </React.Suspense>
       )}
 
       {/* TAB: FIREBASE AUTOMATED BACKUP & PITR (PLANO BLAZE) */}
       {activeTab === 'firebase-backup' && (
-        <FirebaseConsoleManager
-          currentUser={currentUser}
-          pages={pages}
-          articles={articles}
-          initialSubTab="backup"
-        />
+        <React.Suspense fallback={<ModuleLoadingFallback label="Carregando console Firebase..." />}>
+          <FirebaseConsoleManager
+            currentUser={currentUser}
+            pages={pages}
+            articles={articles}
+            initialSubTab="backup"
+          />
+        </React.Suspense>
       )}
 
       {/* TAB: FIREBASE CONSOLE COMPREHENSIVE SETTINGS */}
       {activeTab === 'firebase-console' && (
-        <FirebaseConsoleManager
-          currentUser={currentUser}
-          pages={pages}
-          articles={articles}
-          initialSubTab="firestore"
-        />
+        <React.Suspense fallback={<ModuleLoadingFallback label="Carregando console Firebase..." />}>
+          <FirebaseConsoleManager
+            currentUser={currentUser}
+            pages={pages}
+            articles={articles}
+            initialSubTab="firestore"
+          />
+        </React.Suspense>
       )}
 
       {/* TAB: SEGURANÇA DE REDE & VERIFICADOR DE VPN */}
       {activeTab === 'vpn-security' && (
         <div className="space-y-4">
-          <VpnSecurityChecker
-            currentUser={currentUser}
-            onBack={() => setActiveTab('overview')}
-          />
+          <React.Suspense fallback={<ModuleLoadingFallback label="Carregando verificador de VPN..." />}>
+            <VpnSecurityChecker
+              currentUser={currentUser}
+              onBack={() => setActiveTab('overview')}
+            />
+          </React.Suspense>
         </div>
       )}
 

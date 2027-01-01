@@ -78,8 +78,11 @@ import { ArticleHistoryView } from './ArticleHistoryView';
 import { TalkPageView } from './TalkPageView';
 import { WhatLinksHereView } from './WhatLinksHereView';
 import { MobileArticleTOC } from './MobileArticleTOC';
-import { PdfExportModal } from './PdfExportModal';
 import { ModerationLockModal } from './ModerationLockModal';
+
+const PdfExportModal = React.lazy(() =>
+  import('./PdfExportModal').then((m) => ({ default: m.PdfExportModal }))
+);
 import { dailyChecklistService } from '../services/dailyChecklistService';
 import { WazzimaGiyggTimeline } from './WazzimaGiyggTimeline';
 import { IrregularidadesDossierModal, DossierDocType } from './IrregularidadesDossierModal';
@@ -1659,13 +1662,15 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
 
         {/* Modals if opened while in Reader Mode */}
         {showPdfModal && (
-          <PdfExportModal
-            article={localArticle}
-            pageName={page?.titulo || 'WikiWorldWeb'}
-            articleContentRef={readerContentRef}
-            isOpen={showPdfModal}
-            onClose={() => setShowPdfModal(false)}
-          />
+          <React.Suspense fallback={null}>
+            <PdfExportModal
+              article={localArticle}
+              pageName={page?.titulo || 'WikiWorldWeb'}
+              articleContentRef={readerContentRef}
+              isOpen={showPdfModal}
+              onClose={() => setShowPdfModal(false)}
+            />
+          </React.Suspense>
         )}
       </div>
     );
@@ -2953,13 +2958,15 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
 
       {/* PDF Export Modal */}
       {showPdfModal && (
-        <PdfExportModal
-          article={localArticle}
-          pageName={page?.titulo || 'WikiWorldWeb'}
-          articleContentRef={contentRef}
-          isOpen={showPdfModal}
-          onClose={() => setShowPdfModal(false)}
-        />
+        <React.Suspense fallback={null}>
+          <PdfExportModal
+            article={localArticle}
+            pageName={page?.titulo || 'WikiWorldWeb'}
+            articleContentRef={contentRef}
+            isOpen={showPdfModal}
+            onClose={() => setShowPdfModal(false)}
+          />
+        </React.Suspense>
       )}
 
       {/* Moderation Lock Modal */}

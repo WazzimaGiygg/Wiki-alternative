@@ -7,85 +7,17 @@ import * as esbuild from 'esbuild';
 import { compile as compileTailwind, optimize as optimizeCss } from '@tailwindcss/node';
 import { Scanner } from '@tailwindcss/oxide';
 import { generateSW } from 'workbox-build';
+import {
+  PWA_MANIFEST,
+  PWA_NAVIGATE_FALLBACK_DENYLIST,
+  PWA_RUNTIME_CACHING,
+} from './pwa-config.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = process.cwd();
 const DIST = path.join(ROOT, 'dist');
 const ASSETS = path.join(DIST, 'assets');
 const PUBLIC_DIR = path.join(ROOT, 'public');
-
-const PWA_MANIFEST = {
-  id: '/',
-  name: 'WikiWorldWeb - Enciclopédia Livre',
-  short_name: 'WikiWorldWeb',
-  description:
-    'WikiWorldWeb - A Enciclopédia Livre, Rápida e Sem Anúncios. Aplicativo oficial para Google Chrome, Computadores (PC/Mac/Linux) e Dispositivos Móveis.',
-  theme_color: '#2563eb',
-  background_color: '#ffffff',
-  display: 'standalone',
-  orientation: 'any',
-  start_url: '/',
-  scope: '/',
-  lang: 'pt-BR',
-  categories: ['education', 'books', 'reference', 'entertainment', 'lifestyle'],
-  shortcuts: [
-    {
-      name: 'Página Inicial',
-      short_name: 'Início',
-      description: 'Abrir a página principal da WikiWorldWeb',
-      url: '/',
-      icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
-    },
-    {
-      name: 'Pesquisar Artigos',
-      short_name: 'Pesquisar',
-      description: 'Buscar verbetes e documentos da enciclopédia',
-      url: '/?uid=search',
-      icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
-    },
-    {
-      name: 'Previsão do Tempo',
-      short_name: 'Tempo',
-      description: 'Previsão meteorológica global em tempo real',
-      url: '/?uid=Special:Weather',
-      icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
-    },
-    {
-      name: 'Google Acadêmico',
-      short_name: 'Acadêmico',
-      description: 'Pesquisa acadêmica e científica avançada',
-      url: '/?uid=Special:Scholar',
-      icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
-    },
-    {
-      name: 'Caderno IA Gemini',
-      short_name: 'Caderno IA',
-      description: 'Síntese de fontes com inteligência artificial',
-      url: '/?view=notebook',
-      icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
-    },
-  ],
-  icons: [
-    {
-      src: '/pwa-192x192.png',
-      sizes: '192x192',
-      type: 'image/png',
-      purpose: 'any',
-    },
-    {
-      src: '/pwa-512x512.png',
-      sizes: '512x512',
-      type: 'image/png',
-      purpose: 'any',
-    },
-    {
-      src: '/pwa-maskable-512x512.png',
-      sizes: '512x512',
-      type: 'image/png',
-      purpose: 'maskable',
-    },
-  ],
-};
 
 function shortHash(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 8);
@@ -378,53 +310,10 @@ async function buildServiceWorker() {
     clientsClaim: true,
     cleanupOutdatedCaches: true,
     navigateFallback: '/index.html',
-    navigateFallbackDenylist: [/^\/api/],
+    navigateFallbackDenylist: PWA_NAVIGATE_FALLBACK_DENYLIST,
     mode: 'production',
     sourcemap: false,
-    runtimeCaching: [
-      {
-        urlPattern: /\/assets\/.*(?:\.js|\.css)$/i,
-        handler: 'StaleWhileRevalidate',
-        options: {
-          cacheName: 'wikiworldweb-chunks-cache',
-          expiration: {
-            maxEntries: 100,
-            maxAgeSeconds: 60 * 60 * 24 * 30,
-          },
-          cacheableResponse: {
-            statuses: [0, 200],
-          },
-        },
-      },
-      {
-        urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-        handler: 'CacheFirst',
-        options: {
-          cacheName: 'google-fonts-cache',
-          expiration: {
-            maxEntries: 10,
-            maxAgeSeconds: 60 * 60 * 24 * 365,
-          },
-          cacheableResponse: {
-            statuses: [0, 200],
-          },
-        },
-      },
-      {
-        urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-        handler: 'CacheFirst',
-        options: {
-          cacheName: 'gstatic-fonts-cache',
-          expiration: {
-            maxEntries: 10,
-            maxAgeSeconds: 60 * 60 * 24 * 365,
-          },
-          cacheableResponse: {
-            statuses: [0, 200],
-          },
-        },
-      },
-    ],
+    runtimeCaching: PWA_RUNTIME_CACHING,
   });
 }
 

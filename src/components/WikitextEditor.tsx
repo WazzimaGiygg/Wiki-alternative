@@ -79,8 +79,6 @@ import { BotAgentService } from '../services/botAgentService';
 import type { BotFinding } from '../types/bots';
 import { FULL_MODEL_ARTICLE_WIKITEXT } from '../data/curatedArticles';
 import { SaveReasonModal } from './SaveReasonModal';
-import { PdfExportModal } from './PdfExportModal';
-import { PdfPreviewModal } from './PdfPreviewModal';
 import { buildCollectionTree, getCollectionPathLabel } from '../data/collectionsTaxonomy';
 import {
   extractUserMentionTokens,
@@ -88,8 +86,17 @@ import {
   resolveMentionedUsers,
 } from '../utils/userMentions';
 import { UnsavedChangesModal } from './UnsavedChangesModal';
-import { GeminiChatbotDrawer } from './GeminiChatbotDrawer';
 import { ResearchEthicsFormSection } from './ResearchEthicsFormSection';
+
+const PdfExportModal = React.lazy(() =>
+  import('./PdfExportModal').then((m) => ({ default: m.PdfExportModal }))
+);
+const PdfPreviewModal = React.lazy(() =>
+  import('./PdfPreviewModal').then((m) => ({ default: m.PdfPreviewModal }))
+);
+const GeminiChatbotDrawer = React.lazy(() =>
+  import('./GeminiChatbotDrawer').then((m) => ({ default: m.GeminiChatbotDrawer }))
+);
 import { ResearchEthicsCommitteeInfo } from '../types/ethics';
 import { CitationModal, ExistingNamedRef } from './CitationModal';
 import { CitationValidatorPanel } from './CitationValidatorPanel';
@@ -4473,66 +4480,74 @@ Escreva aqui o contexto e os principais conceitos. Utilize a sintaxe MediaWiki p
 
       {/* PDF Export Modal for Draft / Editing Article */}
       {showPdfModal && (
-        <PdfExportModal
-          article={{
-            id: initialArticle?.id || 'draft-article',
-            titulo: titulo || 'Artigo Sem Título',
-            descricao: descricao,
-            categoria: categoria || 'Geral',
-            pageUid: pageUid || 'geral',
-            idioma: idioma || 'Português',
-            autor: user?.displayName || user?.username || 'Editor WikiWorldWeb',
-            dataCriacao: initialArticle?.dataCriacao || new Date().toISOString(),
-            dataEdicao: new Date().toISOString(),
-            versao: initialArticle?.versao || 1,
-          }}
-          pageName={pages.find((p) => p.uid === pageUid)?.titulo || 'WikiWorldWeb'}
-          isOpen={showPdfModal}
-          onClose={() => setShowPdfModal(false)}
-        />
+        <React.Suspense fallback={null}>
+          <PdfExportModal
+            article={{
+              id: initialArticle?.id || 'draft-article',
+              titulo: titulo || 'Artigo Sem Título',
+              descricao: descricao,
+              categoria: categoria || 'Geral',
+              pageUid: pageUid || 'geral',
+              idioma: idioma || 'Português',
+              autor: user?.displayName || user?.username || 'Editor WikiWorldWeb',
+              dataCriacao: initialArticle?.dataCriacao || new Date().toISOString(),
+              dataEdicao: new Date().toISOString(),
+              versao: initialArticle?.versao || 1,
+            }}
+            pageName={pages.find((p) => p.uid === pageUid)?.titulo || 'WikiWorldWeb'}
+            isOpen={showPdfModal}
+            onClose={() => setShowPdfModal(false)}
+          />
+        </React.Suspense>
       )}
 
       {/* PDF Preview Modal with Standard Header & Metrics */}
       {showPdfPreviewModal && (
-        <PdfPreviewModal
-          article={{
-            id: initialArticle?.id || 'draft-article',
-            titulo: titulo || 'Artigo Sem Título',
-            descricao: descricao,
-            categoria: categoria || 'Geral',
-            pageUid: pageUid || 'geral',
-            idioma: idioma || 'Português',
-            autor: user?.displayName || user?.username || 'Editor WikiWorldWeb',
-            dataCriacao: initialArticle?.dataCriacao || new Date().toISOString(),
-            dataEdicao: new Date().toISOString(),
-            versao: initialArticle?.versao || 1,
-          }}
-          pageName={pages.find((p) => p.uid === pageUid)?.titulo || 'WikiWorldWeb Enciclopédia'}
-          isOpen={showPdfPreviewModal}
-          onClose={() => setShowPdfPreviewModal(false)}
-        />
+        <React.Suspense fallback={null}>
+          <PdfPreviewModal
+            article={{
+              id: initialArticle?.id || 'draft-article',
+              titulo: titulo || 'Artigo Sem Título',
+              descricao: descricao,
+              categoria: categoria || 'Geral',
+              pageUid: pageUid || 'geral',
+              idioma: idioma || 'Português',
+              autor: user?.displayName || user?.username || 'Editor WikiWorldWeb',
+              dataCriacao: initialArticle?.dataCriacao || new Date().toISOString(),
+              dataEdicao: new Date().toISOString(),
+              versao: initialArticle?.versao || 1,
+            }}
+            pageName={pages.find((p) => p.uid === pageUid)?.titulo || 'WikiWorldWeb Enciclopédia'}
+            isOpen={showPdfPreviewModal}
+            onClose={() => setShowPdfPreviewModal(false)}
+          />
+        </React.Suspense>
       )}
 
       {/* Assistente Chatbot Gemini em Modo Artigo */}
-      <GeminiChatbotDrawer
-        isOpen={showGeminiDrawer}
-        onClose={() => setShowGeminiDrawer(false)}
-        currentUser={user}
-        contextMode="article"
-        currentArticle={{
-          titulo: titulo || 'Novo Artigo',
-          categoria: categoria || 'Geral',
-          pageUid: pageUid || 'geral',
-          descricao,
-        }}
-        onApplyToArticle={handleApplyFromGemini}
-        onOpenLoginModal={onOpenLoginModal}
-        onOpenPremiumModal={onOpenPremiumModal}
-        onOpenNotebook={() => {
-          setShowGeminiDrawer(false);
-          if (onOpenNotebookModal) onOpenNotebookModal();
-        }}
-      />
+      {showGeminiDrawer && (
+        <React.Suspense fallback={null}>
+          <GeminiChatbotDrawer
+            isOpen={showGeminiDrawer}
+            onClose={() => setShowGeminiDrawer(false)}
+            currentUser={user}
+            contextMode="article"
+            currentArticle={{
+              titulo: titulo || 'Novo Artigo',
+              categoria: categoria || 'Geral',
+              pageUid: pageUid || 'geral',
+              descricao,
+            }}
+            onApplyToArticle={handleApplyFromGemini}
+            onOpenLoginModal={onOpenLoginModal}
+            onOpenPremiumModal={onOpenPremiumModal}
+            onOpenNotebook={() => {
+              setShowGeminiDrawer(false);
+              if (onOpenNotebookModal) onOpenNotebookModal();
+            }}
+          />
+        </React.Suspense>
+      )}
 
       {/* Modal de Confirmação de Alterações Não Salvas */}
       <UnsavedChangesModal

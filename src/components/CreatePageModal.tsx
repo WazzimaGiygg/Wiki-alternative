@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { PlusCircle, X, FolderTree, FolderPlus, Sparkles, Bot, AlertCircle } from 'lucide-react';
 import { WikiPage, UserProfile } from '../types';
-import { GeminiChatbotDrawer } from './GeminiChatbotDrawer';
 import { buildCollectionTree, DEFAULT_TAXONOMY_CATEGORIES } from '../data/collectionsTaxonomy';
+
+const GeminiChatbotDrawer = React.lazy(() =>
+  import('./GeminiChatbotDrawer').then((m) => ({ default: m.GeminiChatbotDrawer }))
+);
 
 interface CreatePageModalProps {
   isOpen: boolean;
@@ -383,19 +386,23 @@ export const CreatePageModal: React.FC<CreatePageModalProps> = ({
       </div>
 
       {/* Assistente Chatbot Gemini em Modo Coleção */}
-      <GeminiChatbotDrawer
-        isOpen={showGeminiChat}
-        onClose={() => setShowGeminiChat(false)}
-        currentUser={user}
-        contextMode="collection"
-        currentCollection={{
-          titulo,
-          uid,
-          descricao,
-          categoria,
-        }}
-        onApplyToCollection={handleApplyFromGemini}
-      />
+      {showGeminiChat && (
+        <React.Suspense fallback={null}>
+          <GeminiChatbotDrawer
+            isOpen={showGeminiChat}
+            onClose={() => setShowGeminiChat(false)}
+            currentUser={user}
+            contextMode="collection"
+            currentCollection={{
+              titulo,
+              uid,
+              descricao,
+              categoria,
+            }}
+            onApplyToCollection={handleApplyFromGemini}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 };

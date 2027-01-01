@@ -36,15 +36,33 @@ import { UserProfile, WikiArticle, WikiPage } from '../types';
 import { StorageService } from '../services/storageService';
 import { ExtensionManager } from '../core/ExtensionManager';
 import { TemplateService } from '../services/templateService';
-import { AdminUsersManagementView } from './AdminUsersManagementView';
-import { AdminCouncilView } from './AdminCouncilView';
-import { AdminDataRemovalRequestsView } from './AdminDataRemovalRequestsView';
-import { UnblockRequestsView } from './UnblockRequestsView';
-import { AdminExtensionsManagementView } from './AdminExtensionsManagementView';
-import { AdminTemplatesView } from './AdminTemplatesView';
-import { AdminNotificationsView } from './AdminNotificationsView';
-import { Wz507ArticleImporterView } from './Wz507ArticleImporterView';
+import { ModuleLoadingFallback } from './ModuleLoadingFallback';
 import { OsFileExplorer, OsExplorerNode } from './OsFileExplorer';
+
+const AdminUsersManagementView = React.lazy(() =>
+  import('./AdminUsersManagementView').then((m) => ({ default: m.AdminUsersManagementView }))
+);
+const AdminCouncilView = React.lazy(() =>
+  import('./AdminCouncilView').then((m) => ({ default: m.AdminCouncilView }))
+);
+const AdminDataRemovalRequestsView = React.lazy(() =>
+  import('./AdminDataRemovalRequestsView').then((m) => ({ default: m.AdminDataRemovalRequestsView }))
+);
+const UnblockRequestsView = React.lazy(() =>
+  import('./UnblockRequestsView').then((m) => ({ default: m.UnblockRequestsView }))
+);
+const AdminExtensionsManagementView = React.lazy(() =>
+  import('./AdminExtensionsManagementView').then((m) => ({ default: m.AdminExtensionsManagementView }))
+);
+const AdminTemplatesView = React.lazy(() =>
+  import('./AdminTemplatesView').then((m) => ({ default: m.AdminTemplatesView }))
+);
+const AdminNotificationsView = React.lazy(() =>
+  import('./AdminNotificationsView').then((m) => ({ default: m.AdminNotificationsView }))
+);
+const Wz507ArticleImporterView = React.lazy(() =>
+  import('./Wz507ArticleImporterView').then((m) => ({ default: m.Wz507ArticleImporterView }))
+);
 
 export type AdminDashboardTab =
   | 'users'
@@ -1017,6 +1035,7 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
               </div>
             )}
 
+        <React.Suspense fallback={<ModuleLoadingFallback label="Carregando painel administrativo..." />}>
         {activeTab === 'users' && (
           <div className="animate-in fade-in duration-200">
             <AdminUsersManagementView
@@ -1116,6 +1135,7 @@ export const UnifiedAdminDashboard: React.FC<UnifiedAdminDashboardProps> = ({
             />
           </div>
         )}
+        </React.Suspense>
           </>
         )}
       </main>

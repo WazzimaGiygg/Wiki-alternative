@@ -3,8 +3,6 @@
  * @description Tipos para a funcionalidade de Lista de Vigilância (Watchlist) do WikiWorldWeb.
  */
 
-import type { Page, PageVersion } from '../types';
-
 export interface WatchlistItem {
   id?: string;
   userId: string;
@@ -12,10 +10,10 @@ export interface WatchlistItem {
   createdAt: string;
 }
 
-export interface WatchedPageDetail {
+export interface WatchedPageDetail<TPage = unknown, TPageVersion = unknown> {
   pageId: string;
-  page?: Page | null;
+  page?: TPage | null;
   watchlistEntry: WatchlistItem;
-  latestVersion?: PageVersion | null;
-  recentVersions?: PageVersion[];
+  latestVersion?: TPageVersion | null;
+  recentVersions?: TPageVersion[];
 }
