@@ -18,11 +18,11 @@
 
 O **WikiWorldWeb** é uma plataforma colaborativa de nova geração que combina edição enciclopédica, pesquisa acadêmica, governança comunitária e estúdios multimídia:
 
-- **Frontend**: React 19 + TypeScript + Vite 6 + Tailwind CSS 4
-- **Backend / Servidor**: Express (`server.ts`) compilado para `dist/server.cjs` em produção
-- **Dados & Auth**: Firebase (Authentication + Cloud Firestore com `firestore.rules`)
+- **Frontend**: React 19 + TypeScript + Vite 6 + Tailwind CSS 4 (domínios em `src/features/` com `React.lazy` + `Suspense`)
+- **Backend / Servidor**: Express (`server.ts` modularizado com `src/server/` e `src/server/routes/`), compilado para `dist/server.cjs` em produção
+- **Dados & Auth**: Firebase (Authentication + Cloud Firestore com `firestore.rules` e limites `SPARK_QUERY_LIMITS` compatíveis com o plano Spark)
 - **IA nativa**: Integração server-side com Google Gemini (`@google/genai`)
-- **PWA**: Suporte instalável e offline via `vite-plugin-pwa` / Workbox
+- **PWA & i18n**: Suporte instalável e offline via `vite-plugin-pwa` / Workbox e internacionalização com tag HTML BCP-47 (`pt-BR` padrão via `getDocumentLangTag`, preservando variantes regionais e `dir="rtl"`)
 
 ---
 
@@ -97,7 +97,7 @@ As listas de **Imagens JSON** (`JSON_IMAGE_CATEGORIES`, 28 categorias) e de **Pr
 - **Sistema de reputação e checklist diário** (gamificação).
 - **Central de Dados (Meus Dados)** — portabilidade, retificação e anonimização (LGPD / Lei nº 13.709/2018).
 - **Mensagens diretas** e chat entre usuários em tempo real.
-- **Tradução universal** (i18n) e modo **Smart TV**.
+- **Tradução universal** (i18n) com preservação da tag HTML `lang="pt-BR"` para o português do Brasil (evitando sobrescrita por `pt` genérico), suporte a variantes regionais (`pt-PT`, `en`, `es`, etc.), escrita `RTL` (`ar`) e modo **Smart TV**.
 
 ---
 
@@ -127,6 +127,8 @@ As listas de **Imagens JSON** (`JSON_IMAGE_CATEGORIES`, 28 categorias) e de **Pr
 
 ```text
 .
+├── .github/workflows/
+│   └── ci.yml                # Pipeline CI: lint, Vitest + cobertura, build, Playwright e Lighthouse CI
 ├── public/
 │   └── music/                # Trilhas MP3 locais usadas pelo Editor de Vídeo (ambiente, cinema, eletronica, lofi)
 ├── scripts/
@@ -137,32 +139,38 @@ As listas de **Imagens JSON** (`JSON_IMAGE_CATEGORIES`, 28 categorias) e de **Pr
 │   │   ├── gimp/             # GIMP Studio (editor de imagem raster)
 │   │   ├── libreoffice/      # Calc, Impress, Draw, Math e Base
 │   │   ├── AlphaPlayerV1Window.tsx
+│   │   ├── ModuleLoadingFallback.tsx
 │   │   ├── VegasInspectorPanels.tsx
 │   │   └── ToolsView.tsx
-│   ├── lib/
-│   │   └── alphaPlayerV1/    # Motor de renderização, áudio, templates e exportação de vídeo
+│   ├── context/              # Contextos React (incluindo LanguageContext com getDocumentLangTag)
 │   ├── core/                 # ExtensionManager e núcleo de extensões
 │   ├── data/                 # Taxonomia de 68 categorias / 291 subcategorias (60 itens adm.), seeds e specs
-│   ├── services/             # Firestore, storage, log de fundo, identificadores externos, etc.
-│   └── utils/                # Elegibilidade 2FA, exportadores MIDI/MP3/WAV, validação de identificadores, sanitização
-├── tests/                    # Suíte Vitest (regras Firestore, taxonomia, identificadores, updates, GIMP, MIDI, etc.)
+│   ├── features/             # Barrels por domínio (academic, admin, documents, editor, encyclopedia, gemini, graphics, multimedia, search, settings)
+│   ├── lib/
+│   │   └── alphaPlayerV1/    # Motor de renderização, áudio, templates e exportação de vídeo
+│   ├── server/               # Módulos do servidor Express (auth, geminiClient, httpSecurity, securityHeaders)
+│   │   └── routes/           # Rotas modularizadas (academic, antiplagiarism, firebaseRules, gemini, healthAndMedia, securityAndWayback, wz507)
+│   ├── services/             # Firestore (SPARK_QUERY_LIMITS), storage, log de fundo, identificadores externos, i18n universal, etc.
+│   └── utils/                # Idiomas/BCP-47, elegibilidade 2FA, exportadores PDF/MIDI/MP3/WAV, roteador de URL, SEO, VPN e sanitização
+├── tests/                    # Suíte Vitest (regras Firestore, segurança/auth server, i18n, SEO, PDF, taxonomia, GIMP, MIDI, etc.)
+│   └── e2e/                  # Testes E2E Playwright (app-smoke, health-and-security, identifier-and-updates)
 ├── firestore.rules           # Regras de segurança do Cloud Firestore
-├── server.ts                 # Servidor Express + rotas /api/* + Vite (dev) / estático (prod)
-└── vite.config.ts
+├── server.ts                 # Ponto de entrada enxuto do Express + Vite (dev) / estático (prod)
+├── vite.config.ts
+└── vitest.config.ts          # Configuração Vitest e limites globais de cobertura v8
 ```
 
 ---
 
-## 🌐 Principais Endpoints da API (`server.ts`)
+## 🌐 Principais Endpoints da API (`server.ts` + `src/server/routes/`)
 
-- `GET /api/health` e `GET /api/ping` — verificação de disponibilidade
-- `GET /api/music` — lista as trilhas de áudio locais em `public/music/` para o Editor de Vídeo
-- `GET /api/external/lookup-identifier` e `POST /api/external/lookup-identifier` — consulta externa de metadados por `ISBN`, `ISSN`, `DOI` e `CID`
-- `GET /api/firebase/rules` e `POST /api/firebase/rules` — consulta/gerenciamento de regras
-- `POST /api/gemini/*` — status, chat, grounding, síntese do Notebook, geração de artigos e coleções
-- `POST /api/antiplagiarism/*` — coleta de URL e análise de similaridade
-- `POST /api/academic/*` — integração com Google Scholar, arXiv e demais repositórios científicos
-- `POST /api/wz507/*` — importação de artigos externos e adaptação com IA
+- **Saúde, rede e mídia (`healthAndMedia.ts`)**: `GET /api/health`, `GET /api/ping`, `GET /api/network/github`, `GET /api/music` (trilhas locais em `public/music/`) e `GET|POST /api/external/lookup-identifier` (`ISBN`, `ISSN`, `DOI` e `CID`).
+- **Segurança & anti-arquivamento (`securityAndWayback.ts`)**: `GET|POST /api/security/wayback-policy`.
+- **Regras Firestore (`firebaseRules.ts`)**: `GET|POST /api/firebase/rules`.
+- **Google Gemini (`gemini.ts`)**: `GET /api/gemini/status`, `POST /api/gemini/search-grounding`, `POST /api/gemini/test-ping`, `POST /api/gemini/chat`, `POST /api/gemini/notebook-synthesize`, `POST /api/gemini/generate-article` e `POST /api/gemini/generate-collection`.
+- **Antiplágio (`antiplagiarism.ts`)**: `POST /api/antiplagiarism/fetch-url` e `POST /api/antiplagiarism/analyze`.
+- **Pesquisa acadêmica (`academic.ts`)**: `POST /api/academic/scholar/detect-url`, `POST /api/academic/scholar/search`, `POST /api/academic/repos/arxiv` e `POST /api/academic/repos/:repoId`.
+- **Integração WZ507 (`wz507.ts`)**: `POST /api/wz507/scientific/trending`, `POST /api/wz507/external-wiki/fetch` e `POST /api/wz507/gemini-adapt-article`.
 
 ---
 
@@ -203,15 +211,20 @@ O `npm start` executa `NODE_ENV=production node dist/server.cjs` (e o servidor t
 
 ### 5. Qualidade, E2E, segurança e performance
 ```bash
-npm run lint           # Verificação TypeScript (tsc --noEmit)
-npm test               # Executa os testes unitários com Vitest (vitest.config.ts)
-npm run test:watch     # Modo watch do Vitest
-npm run test:coverage  # Executa Vitest com relatório de cobertura v8
-npm run test:e2e       # Executa os testes E2E com Playwright (desktop e mobile)
-npm run test:e2e:smoke # Executa smoke E2E no Chromium (playwright.config.ts)
-npm run test:security  # Testa regras do Firestore no emulador
-npm run lhci:autorun   # Executa auditoria Lighthouse CI (.lighthouserc.cjs)
+npm run lint              # Verificação TypeScript (tsc --noEmit)
+npm test                  # Executa os testes unitários com Vitest (vitest.config.ts)
+npm run test:watch        # Modo watch do Vitest
+npm run test:coverage     # Executa Vitest com cobertura v8 (mínimos: 20% lines/statements/functions, 15% branches)
+npm run test:e2e          # Executa os testes E2E com Playwright (desktop e mobile)
+npm run test:e2e:smoke    # Executa smoke E2E no Chromium (playwright.config.ts)
+npm run test:e2e:report   # Abre o relatório HTML do Playwright
+npm run test:security     # Testa regras do Firestore no emulador
+npm run test:sanitization # Valida sanitização de conteúdo HTML/Wikitext
+npm run test:similarity   # Valida cálculo de similaridade do verificador antiplágio
+npm run lhci:autorun      # Executa auditoria Lighthouse CI (.lighthouserc.cjs)
 ```
+
+O pipeline de CI em `.github/workflows/ci.yml` executa automaticamente `build-and-test` (`lint`, `test:coverage` e `build`), seguido em paralelo por `e2e-playwright` (com `PLAYWRIGHT_USE_PROD=true` sobre o `dist/server.cjs`) e `lighthouse-ci`.
 
 ---
 
