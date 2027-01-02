@@ -1032,7 +1032,7 @@ export function resolveNavigationUid(
   }
 
   // 3. User namespace prefix: User:name, @name, Usuario:name, user:name, user-uid
-  const userMatch = uid.match(/^(?:User|Usuario|Usuário|user|usuario|@):?(.*)$/i);
+  const userMatch = uid.match(/^(?:(?:User|Usuario|Usuário|user|usuario):|@)(.*)$/i);
   if (userMatch && userMatch[1]) {
     const rawTarget = userMatch[1].trim();
     // Check if subtab specified (e.g. User:Celso/talk)
@@ -1048,20 +1048,20 @@ export function resolveNavigationUid(
     return { type: 'user', username: uid.trim(), initialTab: 'profile' };
   }
 
-  // 4. File namespace prefix or file extensions: File:..., Arquivo:..., Ficheiro:...
-  const fileMatch = uid.match(/^(?:File|Arquivo|Ficheiro|Imagem|Image):?(.*)$/i);
+  // 4. Upload target prefix: Upload:name (must precede bare extension match)
+  const uploadMatch = uid.match(/^(?:Upload|Carregar):(.*)$/i);
+  if (uploadMatch) {
+    return { type: 'upload', targetName: uploadMatch[1]?.trim() };
+  }
+
+  // 5. File namespace prefix or file extensions: File:..., Arquivo:..., Ficheiro:...
+  const fileMatch = uid.match(/^(?:File|Arquivo|Ficheiro|Imagem|Image):(.*)$/i);
   if (fileMatch && fileMatch[1]) {
     const fname = fileMatch[1].trim().replace(/\s+/g, '_');
     return { type: 'file', fileName: fname };
   }
   if (/\.(?:png|svg|jpg|jpeg|gif|webp|pdf|mp4|webm)$/i.test(uid)) {
     return { type: 'file', fileName: uid.trim().replace(/\s+/g, '_') };
-  }
-
-  // 5. Upload target prefix: Upload:name
-  const uploadMatch = uid.match(/^(?:Upload|Carregar):?(.*)$/i);
-  if (uploadMatch) {
-    return { type: 'upload', targetName: uploadMatch[1]?.trim() };
   }
 
   // 6. CheckUser target prefix: CheckUser:name, SPI:name
@@ -1080,7 +1080,7 @@ export function resolveNavigationUid(
   }
 
   // 7b. UCoC Protocol: UCOC-..., UCoC:...
-  const ucocMatch = uid.match(/^(?:UCoC|Ucoc):?(.*)$/i);
+  const ucocMatch = uid.match(/^(?:UCoC|Ucoc):(.*)$/i);
   if (ucocMatch && ucocMatch[1]) {
     return { type: 'view', view: 'ucoc', initialProtocol: ucocMatch[1].trim() };
   }
