@@ -452,11 +452,34 @@ export const ALL_LANGUAGES: Language[] = [
   },
 ];
 
-export const DEFAULT_LANGUAGE: Language = ALL_LANGUAGES[0]; // pt
+export const DEFAULT_LANGUAGE: Language = ALL_LANGUAGES[0]; // pt (Português do Brasil)
+
+/**
+ * Retorna a tag BCP-47 correta para o atributo HTML `lang` (SEO e acessibilidade).
+ * Mantém `pt-BR` para o código interno `pt` (Português do Brasil), evitando que
+ * a preferência genérica `pt` sobrescreva `pt-BR`, e preserva as demais variantes.
+ */
+export const getDocumentLangTag = (lang: Language | string): string => {
+  const code = typeof lang === 'string' ? lang.trim() : lang.code;
+  const normalized = code.toLowerCase();
+  if (normalized === 'pt' || normalized === 'pt-br') return 'pt-BR';
+  return code;
+};
 
 export const getLanguageByCode = (code: string): Language => {
-  const found = ALL_LANGUAGES.find(
-    (l) => l.code.toLowerCase() === code.toLowerCase() || l.code.split('-')[0] === code.toLowerCase()
-  );
-  return found || DEFAULT_LANGUAGE;
+  const normalized = (code || '').trim().toLowerCase();
+  if (!normalized) return DEFAULT_LANGUAGE;
+
+  // 1. Match exato por código interno (ex.: 'pt', 'pt-PT', 'en-GB', 'es-MX')
+  const exact = ALL_LANGUAGES.find((l) => l.code.toLowerCase() === normalized);
+  if (exact) return exact;
+
+  // 2. Match exato por tag BCP-47 / speechLang (ex.: 'pt-BR' -> pt, 'en-US' -> en)
+  const byLocale = ALL_LANGUAGES.find((l) => l.speechLang.toLowerCase() === normalized);
+  if (byLocale) return byLocale;
+
+  // 3. Match pelo idioma base (ex.: 'pt-AO' -> pt, 'fr-CA' -> fr)
+  const baseCode = normalized.split('-')[0];
+  const byBase = ALL_LANGUAGES.find((l) => l.code.toLowerCase() === baseCode);
+  return byBase || DEFAULT_LANGUAGE;
 };

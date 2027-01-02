@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import { Language, ALL_LANGUAGES, DEFAULT_LANGUAGE, getLanguageByCode } from '../utils/languages';
+import {
+  Language,
+  ALL_LANGUAGES,
+  DEFAULT_LANGUAGE,
+  getLanguageByCode,
+  getDocumentLangTag,
+} from '../utils/languages';
 import { TranslationKey, getTranslation } from '../utils/translations';
 import { ExtensionManager } from '../core/ExtensionManager';
 import {
@@ -92,7 +98,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const newLang = getLanguageByCode(defaultCode);
           setCurrentLanguageState(newLang);
           localStorage.setItem('wikizero_language', newLang.code);
-          document.documentElement.lang = newLang.code;
+          document.documentElement.lang = getDocumentLangTag(newLang);
           document.documentElement.dir = newLang.dir || 'ltr';
         }
       } catch (e) {
@@ -122,7 +128,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       // Sincroniza imediatamente os atributos HTML e direção do documento
       const direction = targetLang.dir || 'ltr';
-      document.documentElement.lang = targetLang.code;
+      document.documentElement.lang = getDocumentLangTag(targetLang);
       document.documentElement.dir = direction;
       if (document.body) {
         document.body.dir = direction;
@@ -132,7 +138,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setCurrentLanguageState(targetLang);
       localStorage.setItem('wikizero_language', targetLang.code);
       const direction = targetLang.dir || 'ltr';
-      document.documentElement.lang = targetLang.code;
+      document.documentElement.lang = getDocumentLangTag(targetLang);
       document.documentElement.dir = direction;
       if (document.body) {
         document.body.dir = direction;
@@ -146,7 +152,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   useEffect(() => {
     const direction = currentLanguage.dir || 'ltr';
-    document.documentElement.lang = currentLanguage.code;
+    document.documentElement.lang = getDocumentLangTag(currentLanguage);
     document.documentElement.dir = direction;
     if (document.body) {
       document.body.dir = direction;
